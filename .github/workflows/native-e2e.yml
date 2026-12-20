@@ -101,7 +101,7 @@ jobs:
 
       - name: Upload Maestro artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: maestro-android
           path: apps/mobile/maestro-artifacts
@@ -179,7 +179,7 @@ jobs:
 
       - name: Upload Maestro artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: maestro-ios
           path: apps/mobile/maestro-artifacts
