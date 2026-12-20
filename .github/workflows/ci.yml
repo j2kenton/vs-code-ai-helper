@@ -10,7 +10,7 @@ jobs:
     name: Typecheck, lint, tests, web smoke
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # pnpm version comes from the root package.json "packageManager" pin.
       - uses: pnpm/action-setup@v4
@@ -95,7 +95,7 @@ jobs:
     name: Extension unit tests (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # pnpm version comes from the root package.json "packageManager" pin.
       - uses: pnpm/action-setup@v4

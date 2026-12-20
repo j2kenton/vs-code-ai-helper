@@ -27,7 +27,7 @@ jobs:
       MAESTRO_DRIVER_STARTUP_TIMEOUT: '300000'
       MAESTRO_CLI_NO_ANALYTICS: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # pnpm version comes from the root package.json "packageManager" pin.
       - uses: pnpm/action-setup@v4
@@ -122,7 +122,7 @@ jobs:
       MAESTRO_DRIVER_STARTUP_TIMEOUT: '300000'
       MAESTRO_CLI_NO_ANALYTICS: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # pnpm version comes from the root package.json "packageManager" pin.
       - uses: pnpm/action-setup@v4
