@@ -66,7 +66,7 @@ jobs:
 
       # Full history and tags: release.ps1 finds the newest release tag, and
       # the promote options build from it.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
