@@ -40,7 +40,7 @@ import { postWorkflowDecisionV1 } from "../utils/workflowDecisionDispatchV1";
 import { ChatTarget } from "../views/chatView";
 import { readTaskProgressStrictV1 } from "../services/taskProgressReaderV1";
 import { patchTaskProgressStrictV1 } from "../services/taskProgressWriterV1";
-import { recordPlanItemOwnerDecisionV1 } from "../utils/taskProgressTransforms";
+import { carryPlanItemEvidenceAcrossPlanEditV1, recordPlanItemOwnerDecisionV1 } from "../utils/taskProgressTransforms";
 import { withTaskLock } from "../state/taskStateStore";
 import { clearFormPlanWriteMarkerV1, markFormPlanWriteV1 } from "../utils/formPlanWriteMarkerV1";
 import { POST_OWNER_TEST_RUN_CARD_COMMAND_V1, partitionItemsByNamedCommandV1 } from "./ownerTestRunCardV1";
@@ -380,7 +380,10 @@ async function recordOwnerDecisionsV1(
     const patched = await patchTaskProgressStrictV1(
       vscode.Uri.file(taskFolderPath),
       (progress) => {
-        let next = progress;
+        // 1.19.8 report item 4: when this write changes the plan revision (an exclusion does), carry
+        // reviewer verifications for items whose text is unchanged to the new revision, as card approval does
+        // (bugs6 item 12). Without this one form answer dropped a task from 91/133 to 16/133.
+        let next = carryPlanItemEvidenceAcrossPlanEditV1(progress, priorContent, applied.content);
         // The write above can change the plan revision (a note on a tick, an
         // exclusion), and decisions are only read for the current revision.
         // Carry the owner's decisions from the revision this write started
@@ -395,8 +398,8 @@ async function recordOwnerDecisionsV1(
             });
           }
         }
-        // Keyed by the text as written: a note appended to a ticked line changes
-        // the key the gate looks the item up by.
+        // Keyed by the text as written: the item's own text for a tick, and the
+        // annotated text for an exclusion (whose line now carries its reason).
         for (const itemText of applied.tickedWritten) {
           next = recordPlanItemOwnerDecisionV1(next, { planRevision, itemText, at, formId, decision: "tick" });
         }

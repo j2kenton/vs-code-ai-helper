@@ -67,6 +67,17 @@ void describe("classifyOpenPlanItemV1", () => {
     const result = classifyOpenPlanItemV1({ itemText: "Rename the helper.", roundReason: "" });
     assert.equal(result.category, "not-reached");
   });
+
+  void it("1.19.8 item 4: an item the round reported built is never 'not reached'", () => {
+    const result = classifyOpenPlanItemV1({
+      itemText: "Rename the helper.",
+      roundReason: "",
+      builtClaimedKeys: claimed("Rename the helper."),
+    });
+    assert.equal(result.category, "claimed-built");
+    assert.doesNotMatch(result.reason, /not reached/);
+    assert.match(result.reason, /reported it built/);
+  });
 });
 
 void describe("open-items card for items waiting only for test evidence (item 5 replay)", () => {
