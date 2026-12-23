@@ -636,6 +636,11 @@ export interface ImplementationRunResult {
   summaryIsSynthetic?: boolean;
   errorMessage?: string;
   /**
+   * 1.19.8 report item 10, part 2: a failed CLI round's exit code or signal and the last lines of
+   * stderr and stdout. Written to the Implementation run log; nothing decides anything from it.
+   */
+  exitDiagnosticsV1?: import("../utils/cliExitDiagnosticsV1").CliExitDiagnosticsV1;
+  /**
    * bugs4 item 31/62: when a stage's chain failed after trying more than one model, every model
    * it tried or skipped in order — the primary first — each with its own outcome. Cards read this
    * instead of parsing `errorMessage`.

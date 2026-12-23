@@ -527,6 +527,46 @@ const CODEX_EFFORT_LOW_TO_XHIGH = [
 export const CODEX_MODEL_CAPABILITIES: Readonly<
   Record<string, CodexModelCapability>
 > = {
+  // Codex models page (learn.chatgpt.com/docs/models, checked 2026-12-23): GPT-6.3 Astra, GPT-6.2 Sol,
+  // GPT-6.2 Astra and GPT-6.1 Terra are available in Codex. The page names the CLI efforts Low to Extra High plus
+  // Max and Ultra, and a Fast mode for Astra; it gives no per-model effort table, so these follow the same
+  // family's existing entries (Astra and Sol: six efforts; Terra: as GPT-5.6-Terra).
+  "gpt-6.3-astra": {
+    label: "GPT-6.3-Astra",
+    efforts: [
+      ...CODEX_EFFORT_LOW_TO_XHIGH,
+      ["max", "Max"],
+      ["ultra", "Ultra"],
+    ],
+    supportsFast: true,
+  },
+  "gpt-6.2-sol": {
+    label: "GPT-6.2-Sol",
+    efforts: [
+      ...CODEX_EFFORT_LOW_TO_XHIGH,
+      ["max", "Max"],
+      ["ultra", "Ultra"],
+    ],
+    supportsFast: false,
+  },
+  "gpt-6.2-astra": {
+    label: "GPT-6.2-Astra",
+    efforts: [
+      ...CODEX_EFFORT_LOW_TO_XHIGH,
+      ["max", "Max"],
+      ["ultra", "Ultra"],
+    ],
+    supportsFast: true,
+  },
+  "gpt-6.1-terra": {
+    label: "GPT-6.1-Terra",
+    efforts: [
+      ...CODEX_EFFORT_LOW_TO_XHIGH,
+      ["max", "Max"],
+      ["ultra", "Ultra"],
+    ],
+    supportsFast: false,
+  },
   // Codex session model catalog, 2026-10-21: six efforts and priority tier.
   "gpt-6.1-sol": {
     label: "GPT-6.1-Sol",
@@ -641,7 +681,10 @@ const CLAUDE_REASONING_EFFORT_TO_MAX_THINKING_TOKENS = new Map<
 // are accepted for claude-sonnet-5-5, `--max-thinking-tokens` is no longer
 // listed in `claude --help`, and the CLI ignores an unknown `--effort` value
 // with a warning instead of rejecting it, so the level is validated here.
-const CLAUDE_EFFORT_FLAG_MODELS = new Set<string>(["claude-sonnet-5-5"]);
+// claude-sonnet-5-6 / claude-opus-5-6: Claude Code's model configuration page (checked 2026-12-23) lists
+// low/medium/high/xhigh/max `--effort` for Sonnet 5 and later and Opus 4.7 and later, and Anthropic's models
+// overview says later models no longer accept a manual thinking budget.
+const CLAUDE_EFFORT_FLAG_MODELS = new Set<string>(["claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5-6"]);
 
 /**
  * Codex's discovered list, keeping only entries `parseCodexModelSelection`

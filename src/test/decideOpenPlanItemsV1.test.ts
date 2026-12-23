@@ -37,8 +37,11 @@ import {
   applyOpenPlanItemsFormV1,
   computeOpenPlanItemIdV1,
   countChecklistEvidenceProgressV1,
+  getPlanRevisionV1,
   listOpenPlanItemRecordsV1,
 } from "../utils/implementationChecklist";
+import { patchTaskProgressStrictV1 } from "../services/taskProgressWriterV1";
+import { recordPlanItemReviewerVerificationV1 } from "../utils/taskProgressTransforms";
 import { parseAcceptedNonGoalsV1 } from "../utils/reviewEvidenceNormalizerV1";
 import {
   StatusSurface,
@@ -196,7 +199,25 @@ void describe("applyOpenPlanItemsFormV1", () => {
     const lines = result.content.split("\n").filter((l) => l.includes("Add error handling"));
     assert.equal(lines.length, 2);
     assert.match(lines[0]!, /^- \[x\] Add error handling$/);
-    assert.match(lines[1]!, /^- \[x\] Add error handling — Checked: verified in the run log\.$/);
+    // 1.19.8 report item 4: a form tick writes only the tick, never its note.
+    assert.match(lines[1]!, /^- \[x\] Add error handling$/);
+    assert.equal(getPlanRevisionV1(result.content) === getPlanRevisionV1(DUP_PLAN), false, "the exclusion changes the revision");
+  });
+
+  void it("1.19.8 item 4: ticking through the form leaves the plan revision unchanged and writes no display note", () => {
+    const records = listOpenPlanItemRecordsV1(DUP_PLAN);
+    const openDup = records.find((r) => r.itemText === "Add error handling" && !r.settled)!;
+    const result = applyOpenPlanItemsFormV1(
+      DUP_PLAN,
+      new Set(records.map((r) => r.itemId)),
+      [{ itemId: openDup.itemId, choice: "tick", note: "not reached: the round did not report it built or unbuildable" }],
+      "2026-11-26"
+    );
+    assert.ok(result.ok);
+    if (!result.ok) return;
+    assert.doesNotMatch(result.content, /Checked:|not reached/);
+    assert.equal(getPlanRevisionV1(result.content), getPlanRevisionV1(DUP_PLAN));
+    assert.deepEqual(result.tickedWritten, ["Add error handling"], "the owner decision is keyed to the item's own text");
   });
 
   void it("applies a partial answer set, leaving unanswered items open", () => {
@@ -595,7 +616,7 @@ void describe("decideOpenPlanItemsV1 command flow", () => {
     ]);
     assert.equal(result.kind, "applied");
     const content = readPlan(folder);
-    assert.match(content, /- \[x\] Owner item four — Checked: checked\./);
+    assert.match(content, /^- \[x\] Owner item four$/m);
     assert.equal([...content.matchAll(/<!-- ensemble:excluded -->/g)].length, 3);
     assert.equal([...content.matchAll(/### Open items settled by the owner/g)].length, 1);
     const stored = (await readOpenPlanItemsFormsV1(folder, folder)).find((f) => f.formId === form.formId);
@@ -621,8 +642,8 @@ void describe("decideOpenPlanItemsV1 command flow", () => {
       { itemId: idOf(second, "Owner item four"), choice: "tick", note: "and this" },
     ]);
     assert.equal(secondResult.kind, "applied");
-    // The second write changed the plan revision (notes change item text); the
-    // first form's decisions must still count.
+    // Ticks no longer change the plan revision (1.19.8 report item 4); the first
+    // form's decisions must still count either way.
     assert.match(secondResult.message, /Gate: 4 ticked, 0 verified by review, 4 settled by you; 4 of 4 settled/);
 
     const progress = await readTaskProgressForTest(vscode.Uri.file(folder));
@@ -635,6 +656,46 @@ void describe("decideOpenPlanItemsV1 command flow", () => {
     assert.ok(decisions.length >= 4);
     assert.ok((progress?.planItemEvidence ?? []).every((entry) => !("ownerDecisions" in entry)));
     assert.ok(decisions.every((d) => d.source === "owner" && d.decision === "tick" && d.formId.length > 0));
+  });
+
+  void it("1.19.8 item 4: a form answer that changes the plan revision keeps reviewer verifications for untouched items", async () => {
+    const plan = [
+      "<!-- ensemble:implementation-checklist -->",
+      "",
+      "## Build",
+      "",
+      "- [x] Already verified item",
+      "- [ ] Owner item one",
+      "- [ ] Owner item two",
+      "",
+    ].join("\n");
+    const folder = makeTaskFolder("flow-carry", plan);
+    await patchTaskProgressStrictV1(vscode.Uri.file(folder), (progress) =>
+      recordPlanItemReviewerVerificationV1(progress, {
+        planRevision: getPlanRevisionV1(plan),
+        itemText: "Already verified item",
+        at: "2026-11-26T15:49:05Z",
+        evidence: "verified by reviewer",
+      })
+    );
+    const form = await postForm(folder, [
+      { itemText: "Owner item one", reason: "not reached: the round did not report it built or unbuildable" },
+      { itemText: "Owner item two", reason: "needs the owner" },
+    ]);
+    const result = await submit(folder, form, [
+      { itemId: idOf(form, "Owner item one"), choice: "tick", note: "not reached: the round did not report it built or unbuildable" },
+      { itemId: idOf(form, "Owner item two"), choice: "exclude", note: "owner hand-off" },
+    ]);
+    assert.equal(result.kind, "applied");
+    const written = readPlan(folder);
+    assert.match(written, /^- \[x\] Owner item one$/m, "only the tick reaches plan-final.md");
+    assert.notEqual(getPlanRevisionV1(written), getPlanRevisionV1(plan), "the exclusion changed the revision");
+    const progress = await readTaskProgressForTest(vscode.Uri.file(folder));
+    const gate = countChecklistEvidenceProgressV1(written, progress?.planItemEvidence ?? [], progress?.planItemOwnerDecisions ?? []);
+    assert.ok(gate);
+    assert.equal(gate.verified, 1, "the reviewer verification moved to the new revision");
+    assert.equal(gate.ownerSettled, 1);
+    assert.equal(gate.gate.settled, 3, "verified + owner tick + exclusion");
   });
 
   void it("bugs4 Step 20: 'Tick all N' ticks every listed item in one pass with owner provenance and one outcome message", async () => {
@@ -652,7 +713,7 @@ void describe("decideOpenPlanItemsV1 command flow", () => {
     assert.match(outcome.message, /4 settled by you/);
     const content = readPlan(folder);
     assert.equal([...content.matchAll(/- \[x\] Owner item/g)].length, 4);
-    assert.match(content, /settled by your decision; no test report recorded/);
+    assert.doesNotMatch(content, /settled by your decision|Checked:/, "a form tick writes only the tick (1.19.8 item 4)");
     const progress = await readTaskProgressForTest(vscode.Uri.file(folder));
     const gate = countChecklistEvidenceProgressV1(content, progress?.planItemEvidence ?? [], progress?.planItemOwnerDecisions ?? []);
     assert.ok(gate);
@@ -708,7 +769,7 @@ void describe("decideOpenPlanItemsV1 command flow", () => {
     const content = readPlan(folder);
     assert.match(content, /- \[ \] Owner item three\n/);
     assert.match(content, /- \[ \] Owner item four\n/);
-    assert.match(content, /- \[x\] Owner item two — Checked: done\./);
+    assert.match(content, /^- \[x\] Owner item two$/m);
     assert.match(content, /Owner item one — Excluded by you: hand-off\./);
   });
 
@@ -756,7 +817,7 @@ void describe("decideOpenPlanItemsV1 command flow", () => {
     assert.match(result.message, /already settled/);
     const content = readPlan(folder);
     assert.match(content, /- \[ \] Owner item 2 \(reworded\)\n/, "the reworded line is untouched");
-    assert.match(content, /- \[x\] Owner item three — Checked: ok\./);
+    assert.match(content, /^- \[x\] Owner item three$/m);
     assert.ok(!content.includes("ensemble:excluded"));
   });
 
@@ -781,7 +842,7 @@ void describe("decideOpenPlanItemsV1 command flow", () => {
     assert.equal(result.kind, "applied");
     const lines = readPlan(folder).split("\n");
     assert.equal(lines[2], "- [ ] Add error handling");
-    assert.match(lines[3]!, /^- \[x\] Add error handling — Checked: second\./);
+    assert.match(lines[3]!, /^- \[x\] Add error handling$/);
   });
 
   void it("a 40-item form renders 40 rows and applies each answer", async () => {

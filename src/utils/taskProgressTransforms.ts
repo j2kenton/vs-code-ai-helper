@@ -10,6 +10,7 @@
  * outside the reader/writer boundary ("the pure in-memory transformers ...
  * are not part of this boundary").
  */
+import { capPausedReasonV1 } from "./pausedReasonCapV1";
 import {
   BlockerSupersessionRecordV1,
   ChecklistChangeProposalV1,
@@ -496,7 +497,8 @@ export function pauseTaskWithReason(
 ): TaskProgress {
   return {
     ...updateTaskStatus(progress, "paused"),
-    pausedReason: reason,
+    // bugs10 item 6: never write more than the loader accepts.
+    pausedReason: capPausedReasonV1(reason),
     // This pause's own record replaces any prior one; a pause with no
     // record of its own (this exhaustion wasn't quota/entitlement-shaped)
     // must not leave a stale record from an earlier, unrelated pause behind.

@@ -29,7 +29,7 @@ void describe("running row hover (bugs6 item 43)", () => {
       op.setModel?.("claude-cli:sonnet@high");
       const node = operationNodes(provider).find((n) => n.taskName === "hover_plain");
       assert.ok(node);
-      const item = provider.getTreeItem(node);
+      const item = provider.resolveTreeItem(provider.getTreeItem(node), node);
       const tooltip = String(item.tooltip ?? "");
       assert.match(tooltip, /^Apply Review — /);
       assert.match(tooltip, /^Stage: Implementation$/m);
@@ -60,7 +60,7 @@ void describe("running row hover (bugs6 item 43)", () => {
     try {
       const node = operationNodes(provider).find((n) => n.taskName === "hover_nomodel");
       assert.ok(node);
-      const item = provider.getTreeItem(node);
+      const item = provider.resolveTreeItem(provider.getTreeItem(node), node);
       const tooltip = String(item.tooltip ?? "");
       assert.match(tooltip, /^Model: not reported yet$/m);
       assert.match(tooltip, /^Doing: /m);
@@ -111,5 +111,70 @@ void describe("running row hover (bugs6 item 43)", () => {
     assert.equal(formatDurationV1(168_000), "2m 48s");
     assert.equal(formatDurationV1(7_320_000), "2h 2m");
     assert.equal(formatDurationV1(-5), "0s");
+  });
+
+  void it("1.19.8 item 1: the running row's hover is resolved on hover, not baked into every repaint", () => {
+    const provider = new StatusTreeProvider();
+    const taskPath = `/dev/hover_lazy_${Math.floor(Math.random() * 1e9)}`;
+    const op = taskOperations.begin(taskPath, { label: "Review", taskName: "hover_lazy", stage: "impl" });
+    assert.ok(op);
+    try {
+      const node = operationNodes(provider).find((n) => n.taskName === "hover_lazy");
+      assert.ok(node);
+      const item = provider.getTreeItem(node);
+      assert.equal(item.tooltip, undefined, "left for resolveTreeItem, so VS Code asks for it when the pointer rests on the row");
+      assert.equal(item.id, `running:${node.id}`);
+      const resolved = provider.resolveTreeItem(item, node);
+      assert.match(String(resolved.tooltip), /^Doing: /m);
+    } finally {
+      taskOperations.end(op);
+      provider.dispose();
+    }
+  });
+
+  void it("1.19.8 item 1: while a running row is hovered, the tick leaves it alone so the hover stays open", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.UTC(2026, 10, 26, 15, 43) });
+    const provider = new StatusTreeProvider();
+    const events: unknown[] = [];
+    const sub = provider.onDidChangeTreeData((payload) => { events.push(payload); });
+    const hoveredPath = `/dev/hover_hold_a_${Math.floor(Math.random() * 1e9)}`;
+    const otherPath = `/dev/hover_hold_b_${Math.floor(Math.random() * 1e9)}`;
+    const hovered = taskOperations.begin(hoveredPath, { label: "Review", taskName: "hover_hold_a", stage: "impl" });
+    const other = taskOperations.begin(otherPath, { label: "Plan", taskName: "hover_hold_b", stage: "plan" });
+    assert.ok(hovered && other);
+    try {
+      await Promise.resolve();
+      const nodes = operationNodes(provider);
+      const hoveredNode = nodes.find((n) => n.taskName === "hover_hold_a");
+      const otherNode = nodes.find((n) => n.taskName === "hover_hold_b");
+      assert.ok(hoveredNode && otherNode);
+      const tooltip = String(provider.resolveTreeItem(provider.getTreeItem(hoveredNode), hoveredNode).tooltip);
+      events.length = 0;
+
+      // Ten seconds of ticking, plus an activity-only update on the hovered row.
+      for (let i = 0; i < 5; i++) t.mock.timers.tick(1000);
+      hovered.reportActivity("reading files");
+      await Promise.resolve();
+      for (let i = 0; i < 5; i++) t.mock.timers.tick(1000);
+
+      assert.ok(events.length >= 10, "the other row keeps ticking");
+      for (const payload of events) {
+        assert.ok(Array.isArray(payload), "no whole-tree repaint while the hover is open");
+        assert.ok(!(payload as StatusTreeNode[]).includes(hoveredNode), "the hovered row is never replaced");
+        assert.ok((payload as StatusTreeNode[]).includes(otherNode));
+      }
+      assert.match(tooltip, /^Started: /m);
+
+      // Once the hold ends the hovered row catches up in one repaint.
+      events.length = 0;
+      t.mock.timers.tick(StatusTreeProvider.HOVER_HOLD_MS);
+      assert.ok(events.some((payload) => payload === undefined || (Array.isArray(payload) && payload.includes(hoveredNode))));
+      assert.equal(provider.getTreeItem(hoveredNode).description?.toString().includes("reading files"), true);
+    } finally {
+      taskOperations.end(hovered);
+      taskOperations.end(other);
+      sub.dispose();
+      provider.dispose();
+    }
   });
 });

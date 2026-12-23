@@ -15,7 +15,7 @@ import { armDeferredOptionRunV1 } from "../utils/deferredOptionRunV1";
 import { taskOperations } from "../utils/taskOperations";
 import { withTaskLock } from "../state/taskStateStore";
 import { patchTaskProgressStrictV1 } from "../services/taskProgressWriterV1";
-import { updateImplReviewFiles } from "../utils/taskProgressTransforms";
+import { IMPL_REVIEW_FILES_MAX_ENTRIES_V1, updateImplReviewFiles } from "../utils/taskProgressTransforms";
 import { appendChatMessageV1 } from "../utils/chatHistoryStore";
 import { postWorkflowDecisionV1, PostWorkflowDecisionInputV1 } from "../utils/workflowDecisionDispatchV1";
 import {
@@ -142,6 +142,14 @@ export function buildPartialScopeDecisionInputV1(options: {
     missingFiles: scope.files,
     hash: scope.hash,
   });
+  // 1.19.8 report item 5: a review's file list is capped at IMPL_REVIEW_FILES_MAX_ENTRIES_V1. When the whole change
+  // is bigger than that, "Add the missing files" evicts as many files as it adds, so the card came back for the
+  // files just dropped, forever. It is then not recommended, and the card says why.
+  const changedTotal = changedTotalFromSummaryV1(scope.summary) ?? scope.missingCount;
+  const addCanCloseGap = changedTotal <= IMPL_REVIEW_FILES_MAX_ENTRIES_V1;
+  const capNote =
+    `A review can take at most ${IMPL_REVIEW_FILES_MAX_ENTRIES_V1} files and this change has ${changedTotal}, ` +
+    "so adding the missing files pushes out as many others and the review still covers only part of the change.";
   return {
     decisionKey: `partialReviewScope:${stage}:${scope.hash}`,
     taskCanonicalId: canonicalId,
@@ -156,9 +164,12 @@ export function buildPartialScopeDecisionInputV1(options: {
     options: [
       {
         optionId: "addAndRereview",
-        label: `Add the ${scope.missingCount} missing files and review again (Recommended)`,
-        consequence:
-          `Adds the ${scope.missingCount} files to this review's scope and runs the review again, so its score covers the whole change.`,
+        label: addCanCloseGap
+          ? `Add the ${scope.missingCount} missing files and review again (Recommended)`
+          : `Add the ${scope.missingCount} missing files and review again`,
+        consequence: addCanCloseGap
+          ? `Adds the ${scope.missingCount} files to this review's scope and runs the review again, so its score covers the whole change.`
+          : `Adds the ${scope.missingCount} files to this review's scope and runs the review again. ${capNote}`,
         resumeKind: "continue",
         effect: { kind: "command", command: RESOLVE_PARTIAL_REVIEW_SCOPE_COMMAND_V1, args: [arg("addAndRereview")] },
       },
@@ -179,11 +190,16 @@ export function buildPartialScopeDecisionInputV1(options: {
         effect: { kind: "doNothing" },
       },
     ],
-    recommendation: {
-      kind: "option",
-      optionId: "addAndRereview",
-      reasoning: "A review of part of the change can only vouch for that part; reviewing all of it is the only way the score means the task.",
-    },
+    recommendation: addCanCloseGap
+      ? {
+          kind: "option",
+          optionId: "addAndRereview",
+          reasoning: "A review of part of the change can only vouch for that part; reviewing all of it is the only way the score means the task.",
+        }
+      : {
+          kind: "none",
+          reasoning: `${capNote} Neither option gets one review of the whole change; review the rest yourself or accept the partial scope.`,
+        },
     gating: {
       holdsTaskPaused: false,
       unblocksProgress: true,
@@ -205,4 +221,14 @@ export async function postPartialScopeDecisionV1(options: {
     taskFolderPath: options.taskFolderPath,
     stage: options.stage,
   });
+}
+
+/** The "of Y" total in a scope summary ("Reviewed 40 of 77 changed files …"), or undefined. */
+function changedTotalFromSummaryV1(summary: string): number | undefined {
+  const match = /\bReviewed\s+\d+\s+of\s+(\d+)\s+changed files\b/i.exec(summary);
+  if (!match) {
+    return undefined;
+  }
+  const total = Number.parseInt(match[1] ?? "", 10);
+  return Number.isInteger(total) ? total : undefined;
 }

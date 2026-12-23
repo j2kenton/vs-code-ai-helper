@@ -1198,7 +1198,7 @@ export type ApplyOpenPlanItemsFormResultV1 =
       readonly content: string;
       readonly ticked: readonly string[];
       readonly excluded: readonly string[];
-      /** Each ticked item's text as written (with its `— Checked:` note) — the gate's lookup key after the write. */
+      /** Each ticked item's text as written — the item's own text, since a form tick adds no note (1.19.8 report item 4). */
       readonly tickedWritten: readonly string[];
       /** Each excluded item's text as written (with its `— Excluded by you:` note). */
       readonly excludedWritten: readonly string[];
@@ -1367,8 +1367,12 @@ function settleChecklistItemAtOccurrenceV1(
             return whole;
           }
           settledItemText = unescapeChecklistItemTextV1(text);
+          // 1.19.8 report item 4: a form tick writes only the tick. Its note (often the card's own display
+          // reason, pre-filled in the form) went into plan-final.md, changed the item text and so the plan
+          // revision, and every reviewer verification keyed to the old revision stopped counting. The owner's
+          // tick is recorded as an owner decision keyed to the item's own text instead.
           const noteSuffix = mode === "tick"
-            ? (cleanNote ? ` — Checked: ${cleanNote}.` : "")
+            ? ""
             : (cleanNote ? ` — Excluded by you: ${cleanNote}.` : "");
           writtenItemText = unescapeChecklistItemTextV1(`${text}${noteSuffix}`);
           if (mode === "tick") {

@@ -376,7 +376,12 @@ void describe("orphaned-decision tombstone (rejected dismissal write)", () => {
     }
   });
 
-  void it("retries a failed dismissal write in the background and clears the tombstone once it succeeds", async () => {
+  void it("retries a failed dismissal write in the background and clears the tombstone once it succeeds", async (t) => {
+    // retryOrphanDismissV1 unrefs its backoff timer so it never holds the host open. Awaiting it is then the only
+    // pending work, and on Node 22 the runner cancels the test with "Promise resolution is still pending but the
+    // event loop has already resolved". A ref'd timer, in the test only, keeps the loop alive until it ends.
+    const keepEventLoopAlive = setInterval(() => undefined, 1_000);
+    t.after(() => clearInterval(keepEventLoopAlive));
     const memento = new FlakyMemento();
     const state = memento as unknown as vscode.Memento;
     const store = new WorkflowDecisionStoreV1(state);
@@ -406,7 +411,12 @@ void describe("orphaned-decision tombstone (rejected dismissal write)", () => {
     }
   });
 
-  void it("gives up after exhausting the retry schedule, leaving the tombstone in place", async () => {
+  void it("gives up after exhausting the retry schedule, leaving the tombstone in place", async (t) => {
+    // retryOrphanDismissV1 unrefs its backoff timer so it never holds the host open. Awaiting it is then the only
+    // pending work, and on Node 22 the runner cancels the test with "Promise resolution is still pending but the
+    // event loop has already resolved". A ref'd timer, in the test only, keeps the loop alive until it ends.
+    const keepEventLoopAlive = setInterval(() => undefined, 1_000);
+    t.after(() => clearInterval(keepEventLoopAlive));
     const memento = new FlakyMemento();
     const state = memento as unknown as vscode.Memento;
     const store = new WorkflowDecisionStoreV1(state);

@@ -25,7 +25,8 @@ import { TaskInventory } from "../state/taskInventory";
 import { CurrentTaskStore } from "../utils/currentTaskStore";
 import { taskOperations, type CancelRunningOperationsResultV1 } from "../utils/taskOperations";
 import { patchTaskProgressStrictV1 } from "../services/taskProgressWriterV1";
-import type { TaskProgress, TaskStage } from "../types/taskProgress";
+import { normalizeRequestedStageV1, type TaskProgress, type TaskStage } from "../types/taskProgress";
+import { decodeTaskProgressTextV1 } from "../services/taskProgressDecoderV1";
 import { configureWorkflowPrivateStorageRootV1 } from "../services/workflowRuntimeServicesV1";
 import { fixtureOwnershipFor } from "./taskFolderFixture";
 import { safeRemoveDir } from "./testFsUtils";
@@ -210,6 +211,64 @@ void describe("setTaskStage routed through enterStageV1 (Part 1, item 15 reroute
       wsStub.restore();
       fsBridge.restore();
     }
+  });
+
+  void it("1.19.8 item 8: the legacy name \"implementation\" is written as \"impl\", and the task still decodes", async () => {
+    const { folderPath } = makeTaskFolder("publish");
+    fs.writeFileSync(path.join(folderPath, "plan-final.md"), SIMPLE_PLAN, "utf8");
+    const fsBridge = installFsBridge();
+    const wsStub = installWorkspaceFoldersStub();
+    const provider = new StatusTreeProvider();
+    initNotificationRouter(provider);
+    const inv = makeInventoryStub(folderPath, "publish");
+    const currentStore = makeCurrentTaskStoreStub();
+    try {
+      await setTaskStage(inv, currentStore, { taskFolderPath: folderPath, stage: "implementation" as TaskStage }, "jump");
+      const raw = fs.readFileSync(path.join(folderPath, "task-progress.json"), "utf8");
+      assert.match(raw, /"currentStage": "impl"/);
+      assert.doesNotMatch(raw, /"currentStage": "implementation"/);
+      const decoded = decodeTaskProgressTextV1(raw);
+      assert.equal(decoded.ok, true, decoded.ok ? "" : decoded.reason);
+    } finally {
+      provider.dispose();
+      deactivateNotificationRouter();
+      wsStub.restore();
+      fsBridge.restore();
+    }
+  });
+
+  void it("1.19.8 item 8: an unknown stage is refused before anything is written", async () => {
+    const { folderPath } = makeTaskFolder("publish");
+    const before = fs.readFileSync(path.join(folderPath, "task-progress.json"), "utf8");
+    const fsBridge = installFsBridge();
+    const wsStub = installWorkspaceFoldersStub();
+    const provider = new StatusTreeProvider();
+    initNotificationRouter(provider);
+    const inv = makeInventoryStub(folderPath, "publish");
+    const currentStore = makeCurrentTaskStoreStub();
+    try {
+      const moved = await setTaskStage(inv, currentStore, { taskFolderPath: folderPath, stage: "build-it" as TaskStage }, "jump");
+      assert.equal(moved, false);
+      assert.equal(fs.readFileSync(path.join(folderPath, "task-progress.json"), "utf8"), before);
+      assert.ok(provider.getEntries().some((entry) => /not a stage Ensemble knows/.test(entry.message ?? "")));
+    } finally {
+      provider.dispose();
+      deactivateNotificationRouter();
+      wsStub.restore();
+      fsBridge.restore();
+    }
+  });
+
+  void it("1.19.8 item 8: the Publish Checks and Fix Linting cards pass a current stage id", () => {
+    for (const file of ["runPublishChecks.ts", "runLintingFixes.ts"]) {
+      const source = fs.readFileSync(path.resolve(__dirname, "..", "..", "src", "commands", file), "utf8");
+      assert.doesNotMatch(source, /stage: "implementation"/, file);
+    }
+    assert.equal(normalizeRequestedStageV1("implementation"), "impl");
+    assert.equal(normalizeRequestedStageV1("impl"), "impl");
+    assert.equal(normalizeRequestedStageV1("plan-final"), "impl");
+    assert.equal(normalizeRequestedStageV1("publish"), "publish");
+    assert.equal(normalizeRequestedStageV1("nonsense"), undefined);
   });
 
   void it("jumping onto impl with no plan.md is refused and leaves the stage unchanged", async () => {

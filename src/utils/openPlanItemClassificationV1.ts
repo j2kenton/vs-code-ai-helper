@@ -13,6 +13,8 @@
  *   editing round that runs the tests, not hand-settling the checklist.
  * - `verified-by-review-no-report`: the latest review verified the item built,
  *   but the test-evidence rule (or an unticked box) still holds it back.
+ * - `claimed-built`: the round reported the item built (it is not test-dependent), but it is not ticked or
+ *   verified yet. Never shown as "not reached" (1.19.8 report item 4).
  * - `not-reached`: the round neither reported the item built nor unbuildable.
  *
  * Pure: no I/O. The test-evidence rule itself is not touched.
@@ -23,6 +25,7 @@ export type OpenPlanItemCategoryV1 =
   | "refused-by-round"
   | "awaiting-test-report"
   | "verified-by-review-no-report"
+  | "claimed-built"
   | "not-reached";
 
 export interface ClassifiedOpenPlanItemV1 {
@@ -53,6 +56,8 @@ const AWAITING_TEST_REPORT_REASON_V1 =
 const VERIFIED_NO_REPORT_TEST_REASON_V1 =
   "verified built by the review; held back only because no passing test report is recorded";
 const VERIFIED_NO_REPORT_REASON_V1 = "verified built by the review; not yet ticked";
+const CLAIMED_BUILT_NOT_TICKED_REASON_V1 =
+  "the round reported it built; not yet ticked or verified";
 const NOT_REACHED_REASON_V1 = "not reached: the round did not report it built or unbuildable";
 
 export function classifyOpenPlanItemV1(input: ClassifyOpenPlanItemInputV1): ClassifiedOpenPlanItemV1 {
@@ -84,6 +89,10 @@ export function classifyOpenPlanItemV1(input: ClassifyOpenPlanItemInputV1): Clas
       reason: AWAITING_TEST_REPORT_REASON_V1,
     };
   }
+  if (builtClaimed) {
+    // 1.19.8 report item 4: an item the round reported built is never "not reached".
+    return { itemText: input.itemText, category: "claimed-built", testDependent, reason: CLAIMED_BUILT_NOT_TICKED_REASON_V1 };
+  }
   return { itemText: input.itemText, category: "not-reached", testDependent, reason: NOT_REACHED_REASON_V1 };
 }
 
@@ -106,6 +115,7 @@ const CATEGORY_HEADINGS_V1: Readonly<Record<OpenPlanItemCategoryV1, string>> = {
   "refused-by-round": "The round could not build these",
   "awaiting-test-report": "Waiting for a passing test report",
   "verified-by-review-no-report": "Verified built by the review",
+  "claimed-built": "Reported built by the round",
   "not-reached": "Not reached by the round",
 };
 
@@ -113,6 +123,7 @@ const CATEGORY_ORDER_V1: readonly OpenPlanItemCategoryV1[] = [
   "refused-by-round",
   "not-reached",
   "awaiting-test-report",
+  "claimed-built",
   "verified-by-review-no-report",
 ];
 

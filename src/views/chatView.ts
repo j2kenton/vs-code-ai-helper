@@ -5664,8 +5664,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
               lab.appendChild(r); lab.appendChild(span); row.appendChild(lab);
             }
             const ta=document.createElement('textarea'); ta.rows=2; ta.maxLength=${DEFAULT_TEXT_ANSWER_MAX_LENGTH_V1};
-            ta.setAttribute('aria-label','Reason or note for item '+(index+1)+': '+item.itemText);
-            ta.placeholder='Reason (needed to exclude) or note';
+            ta.setAttribute('aria-label','Reason to exclude item '+(index+1)+': '+item.itemText);
+            ta.placeholder='Reason (needed to exclude; not saved when ticked)';
             ta.value=item.reason||''; ta.setAttribute('data-prefill','1');
             row.appendChild(ta);
             box.appendChild(row);

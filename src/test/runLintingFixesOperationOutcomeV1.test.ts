@@ -163,7 +163,7 @@ void describe("runLintingFixes tracked-operation outcome (RC3 item 11 / Step 9)"
       assert.deepEqual(decision.options[1]?.effect, {
         kind: "command",
         command: "vs-code-ai-helper.setTaskStage",
-        args: [{ taskFolderPath, stage: "implementation" }],
+        args: [{ taskFolderPath, stage: "impl" }],
       });
     } finally {
       rf.restore();
@@ -334,7 +334,7 @@ void describe("runLintingFixes tracked-operation outcome (RC3 item 11 / Step 9)"
       assert.deepEqual(decision.options[1]?.effect, {
         kind: "command",
         command: "vs-code-ai-helper.setTaskStage",
-        args: [{ taskFolderPath, stage: "implementation" }],
+        args: [{ taskFolderPath, stage: "impl" }],
       });
       assert.notEqual(
         endedSnapshots[0]?.state,

@@ -39,6 +39,11 @@ void describe("stage-aware round wording (bugs3 Step 4)", () => {
   void it("describes the same internal mode differently at a plan stage and an implementation stage", () => {
     assert.match(describeRoundActionV1("implementation", "plan"), /plan\.md; it does not edit code/);
     assert.match(describeRoundActionV1("implementation", "impl"), /builds the plan's open items in code/);
+    // 1.19.8 report item 9: a Publish Checks auto-start is recorded under the same mode, and must not read as
+    // building plan items.
+    assert.match(describeRoundActionV1("implementation", "publish"), /runs Publish Checks or a final-fixes round/);
+    assert.doesNotMatch(describeRoundActionV1("implementation", "publish"), /plan's open items/);
+    assert.match(describeLastRoundV1("implementation", "Publish", "publish"), /^a round that runs Publish Checks/);
     assert.match(describeRoundActionV1("apply-review", "plan-low-review"), /revises plan\.md; it does not edit code/);
     assert.match(describeRoundActionV1("apply-review", "impl-low-review"), /edits code/);
     assert.match(describeRoundActionV1("review", "plan-high-review"), /does not edit anything/);

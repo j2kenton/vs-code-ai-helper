@@ -24,6 +24,60 @@ void describe("isProductionSourceFileV1", () => {
     assert.equal(isProductionSourceFileV1("packages/x/src/a.test.ts"), false);
     assert.equal(isProductionSourceFileV1("docs/a.md"), false);
   });
+
+  void it("1.19.8 item 6: production files are recognised anywhere in a monorepo, not only under src/ or packages/", () => {
+    for (const file of [
+      "apps/server/lib/otp.ts",
+      "apps/server/lib/schema.ts",
+      "apps/server/src/processor.ts",
+      "apps/server/drizzle/0042_identity_aliases.sql",
+      "amplify/backend.ts",
+      "amplify/functions/catchallDigest/jokeOfTheYear.ts",
+    ]) {
+      assert.equal(isProductionSourceFileV1(file), true, file);
+    }
+    for (const file of [
+      "apps/server/src/processor.identity-aliases.test.ts",
+      "apps/server/lib/competition/joke-of-the-year.test.ts",
+      "apps/server/test/helpers.ts",
+      "apps/web/e2e/login.spec.ts",
+      "apps/server/README.md",
+      "docs/architecture/overview.ts",
+      "apps/web/dist/main.js",
+      "apps/web/public/app.min.js",
+      "apps/server/src/__snapshots__/a.snap",
+    ]) {
+      assert.equal(isProductionSourceFileV1(file), false, file);
+    }
+  });
+
+  void it("PR #15 review item 6: docs, build, coverage and e2e folders below a package root are source folders", () => {
+    for (const file of [
+      "src/docs/renderDocsPage.ts",
+      "src/build/compileTemplates.ts",
+      "src/coverage/coverageReporter.ts",
+      "src/e2e/harnessServer.ts",
+      "lib/e2e/runner.ts",
+      "apps/web/src/build/bundleConfig.ts",
+      "packages/core/src/out/writer.ts",
+    ]) {
+      assert.equal(isProductionSourceFileV1(file), true, file);
+    }
+    for (const file of [
+      "docs/guide/example.ts",
+      "build/bundle.js",
+      "coverage/lcov-report/index.js",
+      "e2e/login.ts",
+      "apps/web/e2e/checkout.ts",
+      "apps/web/build/main.js",
+      "packages/core/dist/index.js",
+      "packages/core/docs/api.ts",
+      "out/extension.js",
+      "src/generated/client.ts",
+    ]) {
+      assert.equal(isProductionSourceFileV1(file), false, file);
+    }
+  });
 });
 
 void describe("computeReviewScopeGapV1", () => {
@@ -109,5 +163,26 @@ void describe("computeReviewScopeGapV1", () => {
   void it("caps the listed files and says how many more", () => {
     const gap = computeReviewScopeGapV1({ ledgerFiles: prod(200), workingTreeFiles: [], scopeFiles: [] });
     assert.match(formatMissingFilesSectionV1(gap), /… and 80 more/);
+  });
+});
+
+void describe("1.19.8 item 6: the card's production count", () => {
+  void it("counts a monorepo's production files, and leaves the count out when there are none", () => {
+    const gap = computeReviewScopeGapV1({
+      ledgerFiles: [],
+      workingTreeFiles: ["apps/server/src/index.ts", "apps/server/src/index.test.ts", "amplify/backend.ts", "README.md"],
+      scopeFiles: ["apps/server/src/index.test.ts", "README.md"],
+    });
+    assert.equal(gap.productionChangedCount, 2);
+    assert.deepEqual(gap.missingProduction, ["amplify/backend.ts", "apps/server/src/index.ts"]);
+    assert.equal(describeReviewedCountV1(gap), "Reviewed 2 of 4 changed files (0 of 2 production files)");
+
+    const testsOnly = computeReviewScopeGapV1({
+      ledgerFiles: [],
+      workingTreeFiles: ["src/test/a.test.ts", "docs/notes.md"],
+      scopeFiles: [],
+    });
+    assert.equal(describeReviewedCountV1(testsOnly), "Reviewed 0 of 2 changed files");
+    assert.doesNotMatch(describeReviewedCountV1(testsOnly), /0 of 0/);
   });
 });

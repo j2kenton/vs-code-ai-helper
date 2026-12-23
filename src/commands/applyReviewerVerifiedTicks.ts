@@ -24,7 +24,9 @@ import {
   POST_EDIT_STATEMENT_V1,
   reportCommandCoversTestIdentityV1,
   TEST_EVIDENCE_SATISFYING_COMMAND_HINT_V1,
+  countChecklistEvidenceProgressV1,
 } from "../utils/implementationChecklist";
+import { annotateReviewCoverageAfterRoundV1 } from "../utils/reviewCoverageAfterRoundV1";
 import { parseReviewVerifiedCompleteV1 } from "../utils/reviewReadiness";
 import { writeTextFileIfUnchangedV1 } from "../utils/fileUtils";
 import { PlanItemEvidenceV1, PlanItemOwnerTestRunV1, PlanItemTestReportV1, STAGE_ARTIFACT_FILENAMES, TaskStage, isReviewStage } from "../types/taskProgress";
@@ -481,6 +483,30 @@ export async function recordReviewerVerificationOfTickedItemsV1(
       });
     }, progress)
   );
+  // 1.19.8 report item 2: the review's coverage line and marker were written from the count BEFORE these
+  // verifications. Bring the marker to the after-review count and say both numbers at the top of the review,
+  // so the review text, its marker and the gate agree.
+  try {
+    const ownerDecisions = progressRead.decoded.progress.planItemOwnerDecisions ?? [];
+    const before = countChecklistEvidenceProgressV1(plan.text, evidenceRecords, ownerDecisions);
+    const afterRead = await readTaskProgressStrictV1(folderUri);
+    const after = afterRead.ok
+      ? countChecklistEvidenceProgressV1(plan.text, afterRead.decoded.progress.planItemEvidence ?? [], afterRead.decoded.progress.planItemOwnerDecisions ?? [])
+      : undefined;
+    if (before && after) {
+      const annotated = annotateReviewCoverageAfterRoundV1(reviewContent, {
+        before: { settled: before.gate.settled, total: before.gate.total },
+        after: { settled: after.gate.settled, total: after.gate.total },
+        verifiedThisRound: Math.max(0, after.verified - before.verified),
+        provisionalAfter: after.provisional,
+      });
+      if (annotated !== reviewContent) {
+        await writeTextFileIfUnchangedV1(vscode.Uri.joinPath(folderUri, reviewFilename), reviewContent, annotated, { skipBackup: true });
+      }
+    }
+  } catch (error) {
+    console.warn("Could not bring the review's coverage line up to date after recording its verifications", error);
+  }
   return accepted.length;
 }
 

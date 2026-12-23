@@ -1143,6 +1143,11 @@ void describe("recordReviewerVerificationOfTickedItemsV1 — verifying items an 
         "only the ticked, code-observable item is verified; the unticked one is left to Apply Ticks"
       );
       assert.equal(readPlan(folder), plan, "recording verification never changes plan-final.md");
+      // 1.19.8 report item 2: the review's marker and coverage note show the count AFTER its own verifications.
+      const annotatedReview = nodeFs.readFileSync(nodePath.join(folder, "impl-high-review.md"), "utf8");
+      assert.match(annotatedReview, /<!-- progress: 1\/3 -->\s*$/);
+      assert.match(annotatedReview, /Coverage after this review: 1\/3\.\*\* It was 0\/3 before this review; this review verified 1 item\. Ticked items still provisional: 1\./);
+      assert.match(annotatedReview, /^Readiness: 10\/10$/m, "the review's own text is kept");
 
       assert.equal(
         await recordReviewerVerificationOfTickedItemsV1(folderUri, "impl-high-review"),

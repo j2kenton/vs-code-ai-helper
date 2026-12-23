@@ -58,6 +58,34 @@ void describe("partial review scope", () => {
   });
 
   void it("the card offers add-and-review-again (recommended), accept, and not now, each naming the count", () => {
+    const smallMissing = ["apps/server/lib/a.ts", "apps/server/lib/b.ts", "apps/server/lib/c.ts"];
+    const scope = partialScopeFromVariablesV1(
+      partialScopeVariablesV1(smallMissing, "Reviewed 6 of 9 changed files (2 of 5 production files)"),
+      "impl-high-review"
+    );
+    assert.ok(scope);
+    const input = buildPartialScopeDecisionInputV1({
+      taskFolderPath: "/ws/.ensemble/t",
+      stage: "impl-high-review",
+      scope,
+      score: 8,
+      threshold: 8,
+    });
+    assert.deepEqual(
+      input.options.map((o) => o.label),
+      [
+        "Add the 3 missing files and review again (Recommended)",
+        "Accept the partial scope (3 files not reviewed)",
+        "Not now",
+      ]
+    );
+    assert.equal(input.recommendation?.kind === "option" ? input.recommendation.optionId : undefined, "addAndRereview");
+    assert.match(input.whatHappened, /Reviewed 6 of 9 changed files/);
+    assert.match(input.whatHappened, /not advanced/);
+    assert.ok(input.decisionKey.includes(scope.hash));
+  });
+
+  void it("1.19.8 item 5: when the change is bigger than the 40-file cap, 'Add' is not recommended and the card says why", () => {
     const scope = partialScopeFromVariablesV1(partialScopeVariablesV1(MISSING, SUMMARY), "impl-high-review");
     assert.ok(scope);
     const input = buildPartialScopeDecisionInputV1({
@@ -70,14 +98,13 @@ void describe("partial review scope", () => {
     assert.deepEqual(
       input.options.map((o) => o.label),
       [
-        "Add the 63 missing files and review again (Recommended)",
+        "Add the 63 missing files and review again",
         "Accept the partial scope (63 files not reviewed)",
         "Not now",
       ]
     );
-    assert.equal(input.recommendation?.kind === "option" ? input.recommendation.optionId : undefined, "addAndRereview");
-    assert.match(input.whatHappened, /Reviewed 40 of 88 changed files/);
-    assert.match(input.whatHappened, /not advanced/);
-    assert.ok(input.decisionKey.includes(scope.hash));
+    assert.equal(input.recommendation?.kind, "none");
+    assert.match(input.options[0]!.consequence, /at most 40 files and this change has 88/);
+    assert.match(input.recommendation?.reasoning ?? "", /at most 40 files/);
   });
 });
