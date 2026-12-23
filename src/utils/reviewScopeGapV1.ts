@@ -48,13 +48,21 @@ function isTaskMetadataV1(file: string): boolean {
 }
 
 /** Test, fixture and snapshot paths, anywhere in the repo. */
-const TEST_PATH_RE_V1 = /(^|\/)(test|tests|__tests__|__mocks__|fixtures|__fixtures__|test-fixtures|__snapshots__|e2e)\//i;
+const TEST_PATH_RE_V1 = /(^|\/)(test|tests|__tests__|__mocks__|fixtures|__fixtures__|test-fixtures|__snapshots__)\//i;
 const TEST_FILE_RE_V1 = /\.(test|spec|e2e)\.[cm]?[jt]sx?$|_test\.(go|py)$|(^|\/)test_[^/]*\.py$|\.snap$/i;
-/** Documentation: prose files and `docs/` folders. */
-const DOC_PATH_RE_V1 = /(^|\/)(docs?|documentation)\//i;
+/**
+ * PR #15 review item 6: folder names that mean docs, build output or end-to-end tests only at the top of the repo
+ * or of a workspace package (`docs/`, `apps/web/e2e/`, `packages/core/build/`). Deeper down, as in `src/docs/`,
+ * `src/build/`, `src/coverage/` or `lib/e2e/`, they are ordinary source folders and their files count as production.
+ */
+const WORKSPACE_ROOT_PREFIX_V1 = String.raw`(?:(?:apps|packages|libs|services|modules|projects|workspaces)\/[^/]+\/)?`;
+const ROOT_TEST_PATH_RE_V1 = new RegExp(String.raw`^${WORKSPACE_ROOT_PREFIX_V1}(?:e2e)\/`, "i");
+/** Documentation: prose files anywhere, and `docs/` folders at a repo or package root. */
+const DOC_PATH_RE_V1 = new RegExp(String.raw`^${WORKSPACE_ROOT_PREFIX_V1}(?:docs?|documentation)\/`, "i");
 const DOC_FILE_RE_V1 = /\.(md|mdx|markdown|rst|adoc|txt)$|(^|\/)(LICENSE|LICENCE|NOTICE|CHANGELOG|AUTHORS)(\.[^/]*)?$/i;
-/** Generated output: build folders, bundles and source maps. */
-const GENERATED_PATH_RE_V1 = /(^|\/)(dist|build|out|coverage|\.next|node_modules|generated|__generated__)\//i;
+/** Generated output: build folders at a repo or package root, generated folders anywhere, bundles and source maps. */
+const ROOT_GENERATED_PATH_RE_V1 = new RegExp(String.raw`^${WORKSPACE_ROOT_PREFIX_V1}(?:dist|build|out|coverage)\/`, "i");
+const GENERATED_PATH_RE_V1 = /(^|\/)(\.next|node_modules|generated|__generated__)\//i;
 const GENERATED_FILE_RE_V1 = /\.(min\.[cm]?js|map)$|\.generated\.[a-z]+$/i;
 
 /**
@@ -66,9 +74,9 @@ const GENERATED_FILE_RE_V1 = /\.(min\.[cm]?js|map)$|\.generated\.[a-z]+$/i;
 export function isProductionSourceFileV1(file: string): boolean {
   const rel = normalizeRelV1(file);
   if (rel.length === 0) return false;
-  if (TEST_PATH_RE_V1.test(rel) || TEST_FILE_RE_V1.test(rel)) return false;
+  if (TEST_PATH_RE_V1.test(rel) || ROOT_TEST_PATH_RE_V1.test(rel) || TEST_FILE_RE_V1.test(rel)) return false;
   if (DOC_PATH_RE_V1.test(rel) || DOC_FILE_RE_V1.test(rel)) return false;
-  if (GENERATED_PATH_RE_V1.test(rel) || GENERATED_FILE_RE_V1.test(rel)) return false;
+  if (GENERATED_PATH_RE_V1.test(rel) || ROOT_GENERATED_PATH_RE_V1.test(rel) || GENERATED_FILE_RE_V1.test(rel)) return false;
   return true;
 }
 

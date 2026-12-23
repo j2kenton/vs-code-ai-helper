@@ -50,6 +50,34 @@ void describe("isProductionSourceFileV1", () => {
       assert.equal(isProductionSourceFileV1(file), false, file);
     }
   });
+
+  void it("PR #15 review item 6: docs, build, coverage and e2e folders below a package root are source folders", () => {
+    for (const file of [
+      "src/docs/renderDocsPage.ts",
+      "src/build/compileTemplates.ts",
+      "src/coverage/coverageReporter.ts",
+      "src/e2e/harnessServer.ts",
+      "lib/e2e/runner.ts",
+      "apps/web/src/build/bundleConfig.ts",
+      "packages/core/src/out/writer.ts",
+    ]) {
+      assert.equal(isProductionSourceFileV1(file), true, file);
+    }
+    for (const file of [
+      "docs/guide/example.ts",
+      "build/bundle.js",
+      "coverage/lcov-report/index.js",
+      "e2e/login.ts",
+      "apps/web/e2e/checkout.ts",
+      "apps/web/build/main.js",
+      "packages/core/dist/index.js",
+      "packages/core/docs/api.ts",
+      "out/extension.js",
+      "src/generated/client.ts",
+    ]) {
+      assert.equal(isProductionSourceFileV1(file), false, file);
+    }
+  });
 });
 
 void describe("computeReviewScopeGapV1", () => {
