@@ -379,6 +379,18 @@ test("createSandbox: labelled, resource-limited, no capabilities, no privilege e
 });
 
 /**
+ * The client's deadline and scan timers are unref'd, since they must never hold the process open, and the fake
+ * execs below never settle on their own. So while a test waits for one of those timers nothing keeps the event
+ * loop alive, and on Node 22 the test runner sees an empty loop with the test's promise still pending, cancels the
+ * test ("Promise resolution is still pending but the event loop has already resolved") and the tests after it.
+ * A ref'd timer, in the test only, keeps the loop alive until the test ends. Returns the function that stops it.
+ */
+function keepEventLoopAliveForTestV1(): () => void {
+  const timer = setInterval(() => undefined, 1_000);
+  return () => clearInterval(timer);
+}
+
+/**
  * A daemon whose one managed container runs a scripted exec (`produce`
  * writes to its output stream), with `process.kill` captured so the
  * adapter's host-pid kill is observable. Call `restore` when done.
@@ -499,6 +511,7 @@ test("exec capture: a command that floods output is killed at the byte cap inste
 
 test("exec capture: a command that never exits is killed at its deadline", async () => {
   const daemon = makeExecDaemon(() => undefined);
+  const stopKeepingAlive = keepEventLoopAliveForTestV1();
   try {
     const client = createLocalDockerSandboxClientV1({ docker: daemon.docker as never, commandTimeoutMs: 50 });
     const result = await client.runCommand({
@@ -514,6 +527,7 @@ test("exec capture: a command that never exits is killed at its deadline", async
     assert.equal(daemon.markerScans.length, 2);
     assert.ok(daemon.markerScans[0]?.includes("'ENSEMBLE_ATTEMPT_KEY_V1=abc123abc123abc1'"));
   } finally {
+    stopKeepingAlive();
     daemon.restore();
   }
 });
@@ -629,6 +643,7 @@ test("exec capture: a verification scan that cannot complete proves nothing — 
   // runaway-under-pid-limit case, where the scan itself cannot fork, was
   // reported as proven stopped.
   const daemon = makeExecDaemon(() => undefined, { scanBroken: true });
+  const stopKeepingAlive = keepEventLoopAliveForTestV1();
   try {
     const client = createLocalDockerSandboxClientV1({ docker: daemon.docker as never, commandTimeoutMs: 50 });
     await assert.rejects(
@@ -636,6 +651,7 @@ test("exec capture: a verification scan that cannot complete proves nothing — 
       DockerExecNotStoppedErrorV1
     );
   } finally {
+    stopKeepingAlive();
     daemon.restore();
   }
 });
@@ -661,9 +677,10 @@ test("createSandbox: a container that fails to start is removed, not left behind
   assert.equal(created[0]?.HostConfig.Init, true);
 });
 
-test("findCommandByAttemptKey: a running command is found by the marker in its ENVIRONMENT, and never killed", async () => {
+test("findCommandByAttemptKey: a running command is found by the marker in its ENVIRONMENT, and never killed", async (t) => {
   // argv alone misses a shell that exec'd its command (bash does for
   // `sh -c 'A=1 cmd'`): the marker then lives only in the environment.
+  t.after(keepEventLoopAliveForTestV1());
   const daemon = makeExecDaemon(() => undefined);
   try {
     const client = createLocalDockerSandboxClientV1({ docker: daemon.docker as never });
@@ -700,6 +717,7 @@ test("exec capture: a stop that cannot be PROVEN (marked processes survive) thro
   // Returning 124 while children kept running is how a 'stopped' round kept
   // editing files. An unprovable stop leaves the attempt open for recovery.
   const daemon = makeExecDaemon(() => undefined, { survivorsAfterKill: 1 });
+  const stopKeepingAlive = keepEventLoopAliveForTestV1();
   try {
     const client = createLocalDockerSandboxClientV1({ docker: daemon.docker as never, commandTimeoutMs: 50 });
     await assert.rejects(
@@ -707,6 +725,7 @@ test("exec capture: a stop that cannot be PROVEN (marked processes survive) thro
       DockerExecNotStoppedErrorV1
     );
   } finally {
+    stopKeepingAlive();
     daemon.restore();
   }
 });
