@@ -391,7 +391,7 @@ export class StatusTreeProvider implements vscode.TreeDataProvider<StatusTreeNod
     if (options.syncFirst) {
       // Refresh the cached row objects in place (getChildren reuses them), so
       // an element-targeted repaint shows the new activity.
-      this.getChildren();
+      void this.getChildren();
     }
     const all = [...this.operationNodeCache.values()];
     if (all.length === 0) {
