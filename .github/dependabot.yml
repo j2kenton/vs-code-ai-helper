@@ -5,15 +5,23 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    # The mobile app (apps/mobile) is not built, tested or released (owner decision, 2026-12-23), so Dependabot
+    # leaves it and its packages alone.
+    exclude-paths:
+      - "apps/mobile/**"
     ignore:
-      # Expo SDK upgrades need expo, its expo-* packages, babel-preset-expo
-      # and React Native moved together, so do them by hand (npx expo install --fix).
       - dependency-name: "expo"
-        update-types: ["version-update:semver-major"]
       - dependency-name: "expo-*"
-        update-types: ["version-update:semver-major"]
+      - dependency-name: "@expo/*"
       - dependency-name: "babel-preset-expo"
-        update-types: ["version-update:semver-major"]
+      - dependency-name: "react"
+      - dependency-name: "react-dom"
+      - dependency-name: "react-native"
+      - dependency-name: "react-native-*"
+      - dependency-name: "@react-native/*"
+      - dependency-name: "@types/react"
+      - dependency-name: "eas-cli"
+      - dependency-name: "@playwright/test"
       # @types/vscode must not be newer than engines.vscode (^1.93.0): `vsce package`
       # refuses to package otherwise, and the 1.93 compatibility type check would
       # stop catching APIs newer than 1.93. Raise it together with engines.vscode.
