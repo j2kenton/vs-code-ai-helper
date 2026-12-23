@@ -47,16 +47,29 @@ function isTaskMetadataV1(file: string): boolean {
   return file === ".ensemble" || file.startsWith(".ensemble/");
 }
 
-/** Source under `src/` or `packages/` that is not a test or a fixture. */
+/** Test, fixture and snapshot paths, anywhere in the repo. */
+const TEST_PATH_RE_V1 = /(^|\/)(test|tests|__tests__|__mocks__|fixtures|__fixtures__|test-fixtures|__snapshots__|e2e)\//i;
+const TEST_FILE_RE_V1 = /\.(test|spec|e2e)\.[cm]?[jt]sx?$|_test\.(go|py)$|(^|\/)test_[^/]*\.py$|\.snap$/i;
+/** Documentation: prose files and `docs/` folders. */
+const DOC_PATH_RE_V1 = /(^|\/)(docs?|documentation)\//i;
+const DOC_FILE_RE_V1 = /\.(md|mdx|markdown|rst|adoc|txt)$|(^|\/)(LICENSE|LICENCE|NOTICE|CHANGELOG|AUTHORS)(\.[^/]*)?$/i;
+/** Generated output: build folders, bundles and source maps. */
+const GENERATED_PATH_RE_V1 = /(^|\/)(dist|build|out|coverage|\.next|node_modules|generated|__generated__)\//i;
+const GENERATED_FILE_RE_V1 = /\.(min\.[cm]?js|map)$|\.generated\.[a-z]+$/i;
+
+/**
+ * Production code: any changed file that is not a test, fixture, doc or generated file, anywhere in the repo
+ * (1.19.8 report item 6). Earlier only paths under `src/` or `packages/` counted, so in a monorepo with `apps/*`
+ * and `amplify/` every file read as non-production and the card said "0 of 0 production files". Lockfiles and
+ * other machine-maintained artifacts never reach the change set (see `computeReviewScopeGapV1`).
+ */
 export function isProductionSourceFileV1(file: string): boolean {
   const rel = normalizeRelV1(file);
-  if (!(rel.startsWith("src/") || rel.startsWith("packages/"))) {
-    return false;
-  }
-  if (/(^|\/)(test|tests|__tests__|fixtures)\//.test(rel)) {
-    return false;
-  }
-  return !/\.(test|spec)\.[cm]?[jt]sx?$/.test(rel);
+  if (rel.length === 0) return false;
+  if (TEST_PATH_RE_V1.test(rel) || TEST_FILE_RE_V1.test(rel)) return false;
+  if (DOC_PATH_RE_V1.test(rel) || DOC_FILE_RE_V1.test(rel)) return false;
+  if (GENERATED_PATH_RE_V1.test(rel) || GENERATED_FILE_RE_V1.test(rel)) return false;
+  return true;
 }
 
 /** The task's change set (ledger plus working tree, `.ensemble/` left out) against the review's scope. */
@@ -104,12 +117,14 @@ export function computeReviewScopeGapV1(input: ReviewScopeGapInputV1): ReviewSco
   };
 }
 
-/** "Reviewed 40 of 88 changed files (25 of 88 production files)". */
+/**
+ * "Reviewed 40 of 88 changed files (25 of 88 production files)". When the change set has no production files the
+ * production count is left out rather than shown as "0 of 0" (1.19.8 report item 6).
+ */
 export function describeReviewedCountV1(gap: ReviewScopeGapV1): string {
-  return (
-    `Reviewed ${gap.reviewedCount} of ${gap.changedCount} changed files ` +
-    `(${gap.productionReviewedCount} of ${gap.productionChangedCount} production files)`
-  );
+  const base = `Reviewed ${gap.reviewedCount} of ${gap.changedCount} changed files`;
+  if (gap.productionChangedCount === 0) return base;
+  return `${base} (${gap.productionReviewedCount} of ${gap.productionChangedCount} production files)`;
 }
 
 const MAX_LISTED_MISSING_V1 = 120;
