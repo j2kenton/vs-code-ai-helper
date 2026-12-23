@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { formatCliExitDiagnosticsSectionV1 } from "../utils/cliExitDiagnosticsV1";
 import { forwardInViewerV1 } from "../services/viewerForwardingV1";
 import * as path from "path";
 import * as crypto from "crypto";
@@ -15603,6 +15604,11 @@ async function executeImplementationRun(
       ? result.filesChanged.map((f) => `- ${f}`).join("\n")
       : "_none recorded_"
   }\n\n${result.cascadeNoteV1 ? `${backupUsedRunLogNoteV1(result.cascadeNoteV1, result.storedModelId)}\n\n` : ""}${result.summary ?? result.errorMessage ?? ""}${
+    // 1.19.8 report item 10, part 2: a failed CLI round keeps its exit code or signal and last output lines.
+    result.status === "failed" && result.exitDiagnosticsV1 !== undefined
+      ? `\n\n${formatCliExitDiagnosticsSectionV1(result.exitDiagnosticsV1)}`
+      : ""
+  }${
     incompleteRound && recovery
       ? `\n\n## Incomplete round\n\nThis round was recorded incomplete: ${incompleteRound.reason}.\n\n` +
         `Recovery record: \`${recovery.sourceAttemptId}\` (${

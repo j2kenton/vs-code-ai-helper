@@ -30,6 +30,7 @@ import { withAttribution, writeTextFile } from "../utils/fileUtils";
 import { dropGitIgnoredPathsV1 } from "../utils/gitIgnoredPathsV1";
 import { decideCliMajorV1, getCliMajorVersionV1 } from "../utils/cliMajorVersionV1";
 import { CheckExecutionFeedbackV1, ImplementationRunResult } from "./copilotImplementationRunner";
+import { buildCliExitDiagnosticsV1, type CliExitDiagnosticsV1, isProviderAdvisoryLineV1 } from "../utils/cliExitDiagnosticsV1";
 import { CLINE_CLI_ARGV_PROMPT_PLACEHOLDER, cliDisplayLabel, CliProviderDefinition, CliRunMode } from "./providers";
 import {
   checkClinePromptReceiptOnDiskV1,
@@ -358,6 +359,11 @@ export interface CliExecResult {
   output: string;
   rawOutput?: string;
   errorMessage?: string;
+  /**
+   * 1.19.8 report item 10, part 2: set on a failed exit (non-zero, or a clean exit with no output) —
+   * the exit code or signal and the streams' last lines, written to the Implementation run log only.
+   */
+  exitDiagnosticsV1?: CliExitDiagnosticsV1;
   /** Set on failed results; absent for completed/cancelled. */
   failureKind?: "quota" | "temporarily-unavailable" | "model-entitlement" | "payment-required" | "generic";
   /**
@@ -3348,19 +3354,13 @@ function stripKnownBenignCliNoiseV1(text: string): { filtered: string; hint?: st
  * answers and exits 0. Read as the failure, it made a failed round an auth failure (the broad auth regex matches
  * "sign-in") and held the backup back. These lines are never the failure message and never classify a run as auth.
  */
-const PROVIDER_ADVISORY_LINE_PATTERNS_V1: readonly RegExp[] = [
-  /\bthis sign[\s-]*in can end at any time\b/i,
-  /^\s*renewing it does not move that date\.?\s*$/i,
-  /^\s*run `?claude auth login`? now, or use `?claude setup-token`? for unattended jobs\.?\s*$/i,
-];
-
-/** Removes known provider advisory lines (see {@link PROVIDER_ADVISORY_LINE_PATTERNS_V1}) from CLI output. */
+/** Removes known provider advisory lines (see `PROVIDER_ADVISORY_LINE_PATTERNS_V1` in cliExitDiagnosticsV1.ts) from CLI output. */
 function stripProviderAdvisoryLinesV1(text: string): string {
   if (!text) {
     return text;
   }
   const lines = text.split(/\r?\n/);
-  const kept = lines.filter((line) => !PROVIDER_ADVISORY_LINE_PATTERNS_V1.some((pattern) => pattern.test(line)));
+  const kept = lines.filter((line) => !isProviderAdvisoryLineV1(line));
   return kept.length === lines.length ? text : kept.join("\n");
 }
 
@@ -4451,7 +4451,7 @@ async function execCliAgentProcessV1(options: {
       stderr += chunk.toString("utf8");
     });
 
-    child.on("close", (code) => {
+    child.on("close", (code, signal) => {
       // Recorded unconditionally, even when a recovery/cancellation path
       // below owns settlement: this is the authoritative signal (from
       // Node's own tracking of this exact child, immune to pid reuse)
@@ -4497,6 +4497,7 @@ async function execCliAgentProcessV1(options: {
             rawOutput: stdout,
             sessionId: sessionIdOfRun(),
             errorMessage: friendly.message,
+            exitDiagnosticsV1: buildCliExitDiagnosticsV1(code, signal, stderr, stdout),
             // Captured pre-hint so the backup-cascade gate never re-reads our
             // own login hint as evidence of the auth failure that produced it.
             authFailure: friendly.authFailure,
@@ -4544,6 +4545,7 @@ async function execCliAgentProcessV1(options: {
             rawOutput: stdout,
             sessionId: sessionIdOfRun(),
             errorMessage: friendly.message,
+            exitDiagnosticsV1: buildCliExitDiagnosticsV1(code, signal, stderr, stdout),
             authFailure: friendly.authFailure,
             authDiagnosticText: friendly.diagnosticText,
             structuredQuotaSignal: friendly.quotaSignal,
@@ -4908,6 +4910,7 @@ function toCliImplementationRunResult(
       filesChangedUnknown,
       errorMessage: result.errorMessage,
       failureKind: result.failureKind,
+      ...(result.exitDiagnosticsV1 !== undefined ? { exitDiagnosticsV1: result.exitDiagnosticsV1 } : {}),
       // Carried so the backup-cascade gate can consult the provider's own
       // pre-hint verdict instead of regexing errorMessage, which by this point
       // may contain the login hint that Ensemble itself appended.
