@@ -1,11 +1,8 @@
 name: Native E2E (Maestro)
 
-# Native lanes are expensive, so they are gated to pushes on main and release
-# tags rather than every PR. The Linux CI lane (ci.yml) runs on every PR.
+# The mobile app is not built, tested or released (owner decision, 2026-12-23), so this lane runs only when
+# started by hand from the Actions tab.
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
   workflow_dispatch:
 
 jobs:
