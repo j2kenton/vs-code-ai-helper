@@ -58,7 +58,15 @@ export function describeRoundActionV1(mode: StepKindV1, stage: TaskStage | undef
     case "apply-review":
       return planWork ? "revises plan.md; it does not edit code" : "edits code to address the review's findings";
     case "implementation":
-      return planWork ? "writes or revises plan.md; it does not edit code" : "builds the plan's open items in code";
+      if (planWork) {
+        return "writes or revises plan.md; it does not edit code";
+      }
+      // 1.19.8 report item 9: at Publish, an automation round recorded under this mode is Publish Checks
+      // (`runPublishChecks`) or a final-fixes round, never a build of plan items. The ledger row keeps no
+      // command, so the wording covers both.
+      return stage === "publish"
+        ? "runs Publish Checks or a final-fixes round; it does not build plan items"
+        : "builds the plan's open items in code";
     case "continuation":
       return planWork
         ? "produces the missing plan report; it does not edit code"
