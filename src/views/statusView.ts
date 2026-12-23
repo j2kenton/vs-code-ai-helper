@@ -160,6 +160,19 @@ export class StatusTreeProvider implements vscode.TreeDataProvider<StatusTreeNod
    * registry or persistence.
    */
   private tickTimer: ReturnType<typeof setInterval> | undefined;
+  /**
+   * 1.19.8 report item 1: VS Code closes a row's open hover as soon as that
+   * row's TreeItem is replaced, and the 1 Hz tick replaced every running row
+   * each second, so the hover lived at most a second. The running row's
+   * tooltip is now left out of `getTreeItem` and filled in by
+   * `resolveTreeItem`, which VS Code calls when the pointer rests on the row.
+   * That call marks the row as hovered until this time (ms since epoch), and
+   * while it is held the tick and activity-only updates leave that row alone.
+   * The other rows keep ticking. The hold renews every time VS Code resolves
+   * the row again, and once it ends the row catches up in one repaint.
+   */
+  private readonly hoverHeldUntil = new Map<string, number>();
+  private hoverReleaseTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly state?: vscode.Memento) {
     const savedFilter = state?.get<string[]>(LEVEL_FILTER_STATE_KEY);
@@ -240,7 +253,14 @@ export class StatusTreeProvider implements vscode.TreeDataProvider<StatusTreeNod
       if (event.persistenceRelevant) {
         this.persistRunningOperations();
       }
-      this.refresh();
+      if (!event.persistenceRelevant && this.hasHeldHover()) {
+        // Activity-only update while a running row is hovered: repaint the
+        // other running rows (with fresh data) and leave the hovered one
+        // open; it catches up when the hold ends (item 1).
+        this.repaintRunningOperations({ syncFirst: true });
+      } else {
+        this.refresh();
+      }
       this.ensureTicking();
     });
   }
@@ -263,6 +283,10 @@ export class StatusTreeProvider implements vscode.TreeDataProvider<StatusTreeNod
 
   dispose(): void {
     this.operationsSub.dispose();
+    if (this.hoverReleaseTimer) {
+      clearTimeout(this.hoverReleaseTimer);
+      this.hoverReleaseTimer = undefined;
+    }
     if (this.tickTimer) {
       clearInterval(this.tickTimer);
       this.tickTimer = undefined;
@@ -363,13 +387,68 @@ export class StatusTreeProvider implements vscode.TreeDataProvider<StatusTreeNod
    * time, so only those are repainted; real changes still go through
    * `refresh()`.
    */
-  private repaintRunningOperations(): void {
-    const rows = [...this.operationNodeCache.values()];
-    if (rows.length === 0) {
+  private repaintRunningOperations(options: { syncFirst?: boolean } = {}): void {
+    if (options.syncFirst) {
+      // Refresh the cached row objects in place (getChildren reuses them), so
+      // an element-targeted repaint shows the new activity.
+      this.getChildren();
+    }
+    const all = [...this.operationNodeCache.values()];
+    if (all.length === 0) {
       this.refresh();
       return;
     }
+    const rows = all.filter((row) => !this.isHoverHeld(row.id));
+    if (rows.length === 0) {
+      return;
+    }
     this._onDidChangeTreeData.fire(rows);
+  }
+
+  /** How long a running row stays still after VS Code resolves its hover (item 1). */
+  static readonly HOVER_HOLD_MS = 20_000;
+
+  private isHoverHeld(operationId: string): boolean {
+    const until = this.hoverHeldUntil.get(operationId);
+    if (until === undefined) return false;
+    if (Date.now() < until) return true;
+    this.hoverHeldUntil.delete(operationId);
+    return false;
+  }
+
+  private hasHeldHover(): boolean {
+    return [...this.hoverHeldUntil.keys()].some((id) => this.isHoverHeld(id));
+  }
+
+  /** Marks a running row as hovered and schedules its catch-up repaint. */
+  private holdHover(operationId: string): void {
+    this.hoverHeldUntil.set(operationId, Date.now() + StatusTreeProvider.HOVER_HOLD_MS);
+    if (this.hoverReleaseTimer) clearTimeout(this.hoverReleaseTimer);
+    this.hoverReleaseTimer = setTimeout(() => {
+      this.hoverReleaseTimer = undefined;
+      if (!this.hasHeldHover()) {
+        this.refresh();
+      } else {
+        // Another row's hold is still running; check again when it ends.
+        const next = Math.max(...this.hoverHeldUntil.values()) - Date.now();
+        this.hoverReleaseTimer = setTimeout(() => { this.hoverReleaseTimer = undefined; this.refresh(); }, Math.max(0, next));
+        (this.hoverReleaseTimer as unknown as { unref?: () => void }).unref?.();
+      }
+    }, StatusTreeProvider.HOVER_HOLD_MS);
+    (this.hoverReleaseTimer as unknown as { unref?: () => void }).unref?.();
+  }
+
+  /**
+   * Called by VS Code when the pointer rests on a row whose tooltip is unset.
+   * Running rows get their hover here (item 1), and the row is held still so
+   * the hover stays open.
+   */
+  resolveTreeItem(item: vscode.TreeItem, element: StatusTreeNode): vscode.TreeItem {
+    if (isOperationNode(element) && item.tooltip === undefined) {
+      item.tooltip = this.buildOperationTooltip(element);
+      this.holdHover(element.id);
+    }
+    return item;
   }
 
   private persist(): void {
@@ -399,6 +478,42 @@ export class StatusTreeProvider implements vscode.TreeDataProvider<StatusTreeNod
       .map(serializeOperation);
     this.writes = this.writes.then(() => this.state!.update(RUNNING_OPERATIONS_STATE_KEY, snapshots));
     void this.writes.catch(() => undefined);
+  }
+
+  /** The stage and activity segments a running row shows, shared by its line and its hover. */
+  private describeOperationRow(element: StatusOperationNode): { stageLabel: string | undefined; activitySegment: string } {
+      const displayStage =
+      element.stage &&
+      element.stage === element.rootStage &&
+      (element.operationKind === "review" || element.operationKind === "fast-forward")
+        ? REVIEW_TARGETS[element.stage] ?? element.stage
+        : element.stage;
+    const stageLabel = displayStage ? STAGE_DISPLAY_NAMES[displayStage] : undefined;
+    const activitySegment =
+      element.detail ?? element.activity ?? (element.waitingForUser ? "waiting for you" : "running");
+    return { stageLabel, activitySegment };
+  }
+
+  /** The running row's hover text (bugs6 item 43), built when VS Code resolves the hover. */
+  private buildOperationTooltip(element: StatusOperationNode): string {
+    const label = `${element.label} — ${formatTaskNameForDisplay(element.taskName)}`;
+    const { stageLabel, activitySegment } = this.describeOperationRow(element);
+    const modelSegment = describeOperationModelSegmentV1({
+      modelId: element.modelId,
+      activity: element.activity,
+      detail: element.detail,
+    });
+    return buildRunningRowTooltipV1({
+      label,
+      ...(stageLabel !== undefined ? { stageLabel } : {}),
+      doing: activitySegment,
+      ...(element.modelId !== undefined ? { modelId: element.modelId } : {}),
+      ...(modelSegment !== undefined ? { modelSegment } : {}),
+      startedAt: element.startedAt,
+      ...(element.activityStartedAt !== undefined ? { activityStartedAt: element.activityStartedAt } : {}),
+      now: Date.now(),
+      cancellable: element.cancellable === true,
+    });
   }
 
   getTreeItem(element: StatusTreeNode): vscode.TreeItem {
@@ -441,15 +556,7 @@ export class StatusTreeProvider implements vscode.TreeDataProvider<StatusTreeNod
       // belongs to the fallback case, where no descendant is reporting a
       // more specific stage and `element.stage` is still the root's own
       // pre-review value.
-      const displayStage =
-        element.stage &&
-        element.stage === element.rootStage &&
-        (element.operationKind === "review" || element.operationKind === "fast-forward")
-          ? REVIEW_TARGETS[element.stage] ?? element.stage
-          : element.stage;
-      const stageLabel = displayStage ? STAGE_DISPLAY_NAMES[displayStage] : undefined;
-      const activitySegment =
-        element.detail ?? element.activity ?? (element.waitingForUser ? "waiting for you" : "running");
+      const { stageLabel, activitySegment } = this.describeOperationRow(element);
       const elapsedOrigin = element.activityStartedAt ?? element.startedAt;
       // One clock for the row and its hover, so the two never show different elapsed times.
       const now = Date.now();
@@ -471,18 +578,10 @@ export class StatusTreeProvider implements vscode.TreeDataProvider<StatusTreeNod
       item.contextValue = element.cancellable
         ? "ensemble-operation-cancellable"
         : "ensemble-operation";
-      // bugs6 item 43: every running row has a hover listing what the grey line holds, one labelled fact per line.
-      item.tooltip = buildRunningRowTooltipV1({
-        label,
-        ...(stageLabel !== undefined ? { stageLabel } : {}),
-        doing: activitySegment,
-        ...(element.modelId !== undefined ? { modelId: element.modelId } : {}),
-        ...(modelSegment !== undefined ? { modelSegment } : {}),
-        startedAt: element.startedAt,
-        ...(element.activityStartedAt !== undefined ? { activityStartedAt: element.activityStartedAt } : {}),
-        now,
-        cancellable: element.cancellable === true,
-      });
+      // bugs6 item 43: every running row has a hover listing what the grey
+      // line holds. It is filled in by resolveTreeItem when the pointer rests
+      // on the row, never here, so the 1 Hz repaint cannot close it (1.19.8
+      // report item 1).
       return item;
     }
 
