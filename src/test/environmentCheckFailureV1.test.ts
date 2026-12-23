@@ -31,4 +31,46 @@ void describe("environment check failures (1.19.8 item 9)", () => {
   void it("a remote connection refusal is not treated as a local service", () => {
     assert.equal(findEnvironmentSignV1("Error: connect ECONNREFUSED 10.2.3.4:443"), undefined);
   });
+
+  void it("PR #15 review item 2: a missing-tool line beside an ordinary test failure is not an environment failure", () => {
+    const passingTestLogsEnoent = {
+      command: "npm run test",
+      output: [
+        "Error: spawn git ENOENT",
+        "    at ChildProcess._handle.onexit (node:internal/child_process:285:19)",
+        " ✓ src/git.test.ts (4 tests)",
+        " FAIL src/parser.test.ts > parses dates",
+        "AssertionError: expected '2026-12-11' to equal '2026-12-12'",
+        " Tests  1 failed | 41 passed (42)",
+      ].join("\n"),
+    };
+    assert.equal(classifyEnvironmentCheckFailureV1([passingTestLogsEnoent]), undefined);
+    for (const failureLine of [
+      "not ok 3 - parses dates",
+      "  Expected: 5",
+      "3 failing",
+      "src/index.ts(4,7): error TS2322: Type 'string' is not assignable to type 'number'.",
+      " × parses dates",
+    ]) {
+      assert.equal(
+        classifyEnvironmentCheckFailureV1([{ command: "npm test", output: `spawn docker ENOENT\n${failureLine}` }]),
+        undefined,
+        failureLine
+      );
+    }
+  });
+
+  void it("PR #15 review item 2: a missing tool with every test passing is still an environment failure", () => {
+    const dockerOnly = {
+      command: "npm run test",
+      output: [
+        " Test Files  124 passed (124)",
+        "      Tests  715 passed | 0 failed (715)",
+        "FAIL DOCKER_UNAVAILABLE",
+        "FAIL CLEANUP_FAILED orphan=jester-restore-9ab3d5d1",
+      ].join("\n"),
+    };
+    assert.deepEqual(classifyEnvironmentCheckFailureV1([dockerOnly])?.evidence, ["FAIL DOCKER_UNAVAILABLE"]);
+  });
 });
+

@@ -4,8 +4,8 @@
  * likeliest "fix" from such a round is weakening the test script so the step stops running.
  *
  * This recognises a failure whose output shows a missing tool or local service. Pure: no I/O. The card then calls it
- * an environment failure and recommends no AI round. It only fires when EVERY failing check shows such a sign, so a
- * real code failure alongside it is still handled as before.
+ * an environment failure and recommends no AI round. It only fires when EVERY failing check shows such a sign and
+ * none also shows an ordinary test failure, so a real code failure alongside it is still handled as before.
  */
 
 export interface EnvironmentCheckFailureV1 {
@@ -23,6 +23,25 @@ const ENVIRONMENT_SIGN_PATTERNS_V1: readonly RegExp[] = [
   /\b(?:127\.0\.0\.1|localhost|::1)(?::\d+)?\b[^\n]*\b(?:ECONNREFUSED|connection refused)\b/i,
   /\bspawn [\w./-]+ ENOENT\b/,
 ];
+
+/**
+ * PR #15 review item 2: signs of an ordinary test or code failure. A passing test can log "spawn git ENOENT", so a
+ * missing-tool line counts only when the output shows no failure of this kind as well.
+ */
+const ORDINARY_FAILURE_PATTERNS_V1: readonly RegExp[] = [
+  /\bAssertion ?Error\b/i,
+  /^\s*not ok \d+\b/,
+  /^\s*(?:Expected|Received)(?: value)?:\s/,
+  /\b[1-9]\d*\s+(?:failed|failing|failures?)\b/i,
+  /\b(?:FAIL|FAILED)\s+\S+\.(?:test|spec)\.[cm]?[jt]sx?\b/,
+  /^\s*[✗×✖]\s+\S/,
+  /\berror TS\d+:/,
+];
+
+/** True when `output` shows an ordinary test or type failure (see ORDINARY_FAILURE_PATTERNS_V1). */
+export function showsOrdinaryTestFailureV1(output: string): boolean {
+  return output.split(/\r?\n/).some((line) => ORDINARY_FAILURE_PATTERNS_V1.some((pattern) => pattern.test(line)));
+}
 
 /** The first line of `output` showing a missing tool or local service, or undefined. */
 export function findEnvironmentSignV1(output: string): string | undefined {
@@ -46,7 +65,7 @@ export function classifyEnvironmentCheckFailureV1(
   const evidence: string[] = [];
   for (const check of failedChecks) {
     const sign = findEnvironmentSignV1(check.output);
-    if (sign === undefined) {return undefined;}
+    if (sign === undefined || showsOrdinaryTestFailureV1(check.output)) {return undefined;}
     evidence.push(sign);
   }
   return { evidence: [...new Set(evidence)] };
