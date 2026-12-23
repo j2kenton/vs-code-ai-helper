@@ -1886,21 +1886,36 @@ export function parseOwnerDecisionsNeededV1(content: string): readonly ParsedOwn
  * "however" or "except" describes a real deviation and still counts as one.
  */
 /**
- * PR #15 review item 1: wording in the explanation after "None" that describes a departure from the plan
- * ("instead of the planned 10", "used Redis rather than…", "changed the limit from 3 to 5"). When any of it
- * appears, the text is treated as a real deviation and keeps its card, as before 1.19.9.
+ * PR #15 review item 1 (second review): an explanation after "None" describes a change from the plan only when it
+ * says what was done, not when it merely mentions the plan or deviations ("Implemented exactly as planned", "No
+ * step was skipped", "The earlier deviations stand"). Three kinds of wording count:
+ *  - a sentence that starts with, or has "I"/"we" followed by, an action verb (changed, used, removed, …);
+ *  - "was/were/is/are skipped/deferred/omitted/not built/not implemented", unless the sentence is a negation
+ *    ("No step was skipped") or goes on with "as instructed/planned/agreed";
+ *  - "instead of the planned" or "differs from the plan".
  */
-const DEVIATION_DESCRIPTION_MARKERS_V1: readonly RegExp[] = [
-  /\binstead\b/i,
-  /\brather than\b/i,
-  /\bplanned\b/i,
-  /\b(?:than|from|of|in) the (?:original )?plan\b/i,
-  /\bdeviat/i,
-  /\bfrom\b[^.;]*\bto\b/i,
-  /\b(?:replaced|switched|swapped|substituted|dropped|skipped|omitted|deferred|postponed)\b/i,
-  /\bleft out\b/i,
-  /\bnot (?:implemented|built|done|added|included)\b/i,
-];
+const DEVIATION_ACTION_VERBS_V1 =
+  "(?:changed|used|added|removed|replaced|switched|swapped|narrowed|kept|moved|skipped|deferred|dropped)";
+const DEVIATION_ACTION_AT_START_RE_V1 = new RegExp(String.raw`^(?:(?:i|we)\s+)?${DEVIATION_ACTION_VERBS_V1}\b`, "i");
+const DEVIATION_ACTION_BY_SPEAKER_RE_V1 = new RegExp(String.raw`\b(?:i|we)\s+(?:also\s+|then\s+)?${DEVIATION_ACTION_VERBS_V1}\b`, "i");
+const DEVIATION_LEFT_UNDONE_RE_V1 =
+  /\b(?:was|were|is|are)\s+(?:skipped|deferred|omitted|not\s+built|not\s+implemented)\b(?![^.;]*\bas\s+(?:instructed|planned|agreed)\b)/i;
+const DEVIATION_NEGATED_SENTENCE_RE_V1 = /^(?:no|nothing|none)\b/i;
+const DEVIATION_FROM_PLAN_RE_V1 = /\binstead of the planned\b|\bdiffers? from the plan\b/i;
+
+function describesDeviationV1(explanation: string): boolean {
+  const sentences = explanation
+    .split(/(?<=[.;:!?])\s+|\s+[—–]\s+/)
+    .map((sentence) => sentence.replace(/^[\s.;:!—–-]+/, "").trim())
+    .filter((sentence) => sentence.length > 0);
+  return sentences.some(
+    (sentence) =>
+      DEVIATION_ACTION_AT_START_RE_V1.test(sentence) ||
+      DEVIATION_ACTION_BY_SPEAKER_RE_V1.test(sentence) ||
+      DEVIATION_FROM_PLAN_RE_V1.test(sentence) ||
+      (!DEVIATION_NEGATED_SENTENCE_RE_V1.test(sentence) && DEVIATION_LEFT_UNDONE_RE_V1.test(sentence))
+  );
+}
 
 export function isNoDeviationStatementV1(text: string): boolean {
   const trimmed = text.replace(/^\*\*|\*\*$/g, "").trim();
@@ -1909,7 +1924,7 @@ export function isNoDeviationStatementV1(text: string): boolean {
   const rest = trimmed.slice(match[0].length);
   if (/^[\s.]*$/.test(rest)) return true;
   // An explanation that describes a change from the plan is a real deviation, whatever it opened with.
-  if (DEVIATION_DESCRIPTION_MARKERS_V1.some((marker) => marker.test(rest))) return false;
+  if (describesDeviationV1(rest)) return false;
   // Only a sentence break ends the "None" sentence; "None of the …" or "None, but …" are not a bare "None".
   if (!/^\s*[.;:!]/.test(rest)) return /^\s*[—–-]\s/.test(rest) && !/^\s*[—–-]\s*(?:but|however|except)\b/i.test(rest);
   const after = rest.replace(/^\s*[.;:!]+\s*/, "");

@@ -78,4 +78,33 @@ void describe("plan deviations that say 'None' (1.19.8 item 11)", () => {
       assert.deepEqual(parsePlanDeviationsV1(withDeviations(body)), [], body);
     }
   });
+
+  void it("PR #15 second review: 'None' followed by a statement that nothing changed raises no card", () => {
+    for (const body of [
+      "None. Implemented exactly as planned.",
+      "None. Nothing deviates from the plan.",
+      "None. All items in the plan were built.",
+      "None. No step was skipped.",
+      "None. Steps 43 and 44 now follow the plan wording, so the rejected deviations are gone.",
+      "None this round. The earlier deviations stand, including the Step 12 hard stop, which is the open owner decision.",
+      "None. The notes-only items (Steps 7 and 9) were not built, as instructed.",
+    ]) {
+      assert.deepEqual(parsePlanDeviationsV1(withDeviations(body)), [], body);
+    }
+  });
+
+  void it("PR #15 second review: 'None' followed by a described action keeps the card", () => {
+    for (const body of [
+      "None. I changed the retry limit to 5.",
+      "None. I used Redis for the cache.",
+      "None. Removed the export step.",
+      "None. We switched the queue to the built-in one.",
+      "None. The import step was deferred to the next task.",
+      "None. The CSV export is not implemented yet.",
+      "None. The result is cached for an hour instead of the planned day.",
+    ]) {
+      assert.equal(parsePlanDeviationsV1(withDeviations(body)).length, 1, body);
+    }
+  });
 });
+
