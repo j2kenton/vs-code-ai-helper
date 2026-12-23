@@ -2238,6 +2238,32 @@ function recovery(
  * never invents values, never drops data: anything outside the two
  * supported families' exact rules returns a recovery result.
  */
+/**
+ * PR #15 review item 5: the load-time warnings for a task's newer-version fields (bugs10 item 10) and an over-long
+ * pausedReason (bugs10 item 6) repeat on every read until the task is saved again. Each distinct warning is logged
+ * once per task per extension host instead. Keyed by task and the warning's text, so a different set of fields or
+ * a different length is logged again.
+ */
+const warnedOncePerTaskV1 = new Set<string>();
+const WARNED_ONCE_PER_TASK_MAX_V1 = 2000;
+
+function warnOncePerTaskV1(taskLabel: string, message: string): void {
+  const key = `${taskLabel}\u0000${message}`;
+  if (warnedOncePerTaskV1.has(key)) {
+    return;
+  }
+  if (warnedOncePerTaskV1.size >= WARNED_ONCE_PER_TASK_MAX_V1) {
+    warnedOncePerTaskV1.clear();
+  }
+  warnedOncePerTaskV1.add(key);
+  console.warn(message);
+}
+
+/** @internal for tests */
+export function __resetTaskProgressDecoderWarningsForTestV1(): void {
+  warnedOncePerTaskV1.clear();
+}
+
 export function decodeTaskProgressTextV1(
   text: string,
   options?: DecodeTaskProgressOptionsV1
@@ -2319,10 +2345,11 @@ export function decodeTaskProgressTextV1(
   // bugs10 item 10: drop exactly the fields the 1.19.x pre-releases wrote, which this loader does not know, so
   // those tasks still open. Any other unknown property is still refused below.
   const ignoredNewerFields = stripKnownNewerVersionFieldsV1(parsed);
+  const warnTaskLabel = typeof parsed["taskFolder"] === "string" ? parsed["taskFolder"] : "a task";
   if (ignoredNewerFields.length > 0) {
-    const taskLabel = typeof parsed["taskFolder"] === "string" ? parsed["taskFolder"] : "a task";
-    console.warn(
-      `[taskProgressDecoderV1] ${taskLabel}: ignored ${ignoredNewerFields.length} fields written by a newer Ensemble: ${ignoredNewerFields.join(", ")}`
+    warnOncePerTaskV1(
+      warnTaskLabel,
+      `[taskProgressDecoderV1] ${warnTaskLabel}: ignored ${ignoredNewerFields.length} fields written by a newer Ensemble: ${ignoredNewerFields.join(", ")}`
     );
   }
 
@@ -2663,8 +2690,9 @@ export function decodeTaskProgressTextV1(
         // bugs10 item 6: an over-long reason (an older writer saved providers' full error texts) is trimmed to
         // the bound and logged, never refused, so the task can still be opened.
         if (value.length > PAUSED_REASON_MAX_CHARS_V1) {
-          console.warn(
-            `[taskProgressDecoderV1] pausedReason was ${value.length} characters; trimmed to ${PAUSED_REASON_MAX_CHARS_V1}.`
+          warnOncePerTaskV1(
+            warnTaskLabel,
+            `[taskProgressDecoderV1] ${warnTaskLabel}: pausedReason was ${value.length} characters; trimmed to ${PAUSED_REASON_MAX_CHARS_V1}.`
           );
         }
         draft.pausedReason = capPausedReasonV1(value);
