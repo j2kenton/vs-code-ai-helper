@@ -19,7 +19,7 @@
     "submit:android": "eas submit --platform android"
   },
   "dependencies": {
-    "@expo/metro-runtime": "~6.1.0",
+    "@expo/metro-runtime": "~58.0.19",
     "@react-navigation/bottom-tabs": "^7.23.0",
     "@react-navigation/native": "^7.5.4",
     "babel-preset-expo": "~54.0.12",
