@@ -8,8 +8,10 @@ import {
   collectPlanItemReasonsV1,
   describeOpenAndHandOffsV1,
   getPlanRevisionV1,
+  listProvisionalTickedItemsV1,
   listUncheckedChecklistItemTextsV1,
   normalizeChecklistItemTextV1,
+  unescapeChecklistItemTextV1,
 } from "../utils/implementationChecklist";
 import { parseReviewVerifiedCompleteV1 } from "../utils/reviewReadiness";
 import { detectTestsRefusedV1 } from "../utils/testsRefusedV1";
@@ -33,6 +35,8 @@ export async function postOpenPlanItemsCardV1(input: {
   readonly stage: TaskStage;
   readonly displayName: string | undefined;
   readonly planItemEvidence: TaskProgress["planItemEvidence"] | undefined;
+  /** Owner decisions, so an item the owner ticked is not listed as unverified (1.19.8 report item 13). */
+  readonly planItemOwnerDecisions?: TaskProgress["planItemOwnerDecisions"] | undefined;
   /** The round summary whose per-item reasons label the items; the newest implementation summary when absent. */
   readonly roundSummary?: string;
 }): Promise<{ readonly posted: boolean; readonly openItemCount: number }> {
@@ -83,6 +87,13 @@ export async function postOpenPlanItemsCardV1(input: {
   const lastRoundTestsRefused = lastEditingSummary ? detectTestsRefusedV1(lastEditingSummary) : undefined;
   const allowedTestCommand = resolveAllowedTargetedTestCommandV1(input.workspaceRootFsPath);
   const openSummary = describeOpenAndHandOffsV1(planChecklist);
+  // 1.19.8 report item 13: with nothing unticked, the ticked-but-unverified items are what hold the stage.
+  const provisionalTickedItems =
+    openItemTexts.length === 0
+      ? listProvisionalTickedItemsV1(planChecklist, input.planItemEvidence ?? [], input.planItemOwnerDecisions ?? []).map((item) =>
+          unescapeChecklistItemTextV1(item.text)
+        )
+      : [];
   const cardInput = buildOpenPlanItemsNeedDecisionCardInputV1({
     ...(lastRoundTestsRefused
       ? { testsRefused: lastRoundTestsRefused, ...(allowedTestCommand ? { allowedTestCommand } : {}) }
@@ -98,6 +109,7 @@ export async function postOpenPlanItemsCardV1(input: {
     reviewVerifiedKeys,
     builtClaimedKeys,
     ...(openSummary ? { openSummary } : {}),
+    ...(provisionalTickedItems.length > 0 ? { provisionalTickedItems } : {}),
     createdAt: new Date().toISOString(),
     // RC2 item 13, Step 52: captured NOW, at card-build time, because by the time the owner
     // answers the "Decide item by item" form the Fast Forward call stack that may have raised

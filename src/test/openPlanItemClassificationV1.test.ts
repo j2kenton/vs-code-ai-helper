@@ -224,3 +224,37 @@ void describe("open-items card with mixed categories", () => {
     assert.deepEqual(listProvisionalTestDependentChecklistItemsV1(plan, summary), []);
   });
 });
+
+void describe("1.19.8 item 13: ticked-but-unverified items hold the stage", () => {
+  const ticked = [
+    "Add `year_summary` to `COMPETITION_WORK_TYPES` and cover it in lib/competition/outbound-work.test.ts",
+    "Extend outbound-work tests for the `year_summary` retry window",
+  ];
+
+  void it("the card never says '0 open items' and lists the ticked items as 'ticked, not verified'", () => {
+    const card = buildOpenPlanItemsNeedDecisionCardInputV1({ ...base, items: [], provisionalTickedItems: ticked });
+    assert.doesNotMatch(card.whatHappened, /0 open items/);
+    assert.match(card.whatHappened, /2 ticked items are not verified yet/);
+    for (const itemText of ticked) {
+      assert.ok(card.whatHappened.includes(`${itemText} — ticked, not verified`), itemText);
+    }
+    assert.match(card.whatHappened, /\(test file: lib\/competition\/outbound-work\.test\.ts\)/);
+    assert.ok(!card.options.some((option) => option.optionId === "decideItemByItem"), "the form lists only unticked items");
+  });
+
+  void it("offers 'I ran the tests myself' when a ticked item names its test command", () => {
+    const withCommand = [...ticked, "Run `pnpm run test:unit -- src/test/a.test.ts` and record it."];
+    const card = buildOpenPlanItemsNeedDecisionCardInputV1({ ...base, items: [], provisionalTickedItems: withCommand });
+    assert.equal(card.options[0]?.optionId, "ownerRanTests");
+    assert.equal(card.recommendation.kind === "option" ? card.recommendation.optionId : undefined, "ownerRanTests");
+  });
+
+  void it("a card with unticked items is unchanged by the ticked list", () => {
+    const card = buildOpenPlanItemsNeedDecisionCardInputV1({
+      ...base,
+      items: [{ itemText: "Rename the helper.", reason: "" }],
+      provisionalTickedItems: ticked,
+    });
+    assert.match(card.whatHappened, /still has 1 open item/);
+  });
+});

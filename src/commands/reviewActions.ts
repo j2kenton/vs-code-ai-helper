@@ -12060,6 +12060,7 @@ export async function fastForwardReviewWithAI(
             stage: targetStage,
             displayName: resolved.progress.displayName,
             planItemEvidence: holdProgress?.planItemEvidence,
+            planItemOwnerDecisions: holdProgress?.planItemOwnerDecisions,
           });
         }
       } catch {
@@ -16850,6 +16851,7 @@ async function executeImplementationRun(
           stage: openItemsStage,
           displayName: priorProgress?.displayName,
           planItemEvidence: priorProgress?.planItemEvidence,
+          planItemOwnerDecisions: priorProgress?.planItemOwnerDecisions,
           roundSummary: summary,
         });
         if (!openItemsCard.posted) {

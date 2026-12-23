@@ -21,6 +21,7 @@ import {
   countChecklistEvidenceProgressV1,
   describeChecklistGateGapV1,
   getPlanRevisionV1,
+  isTestDependentChecklistItemV1,
   listOpenPlanItemRecordsV1,
   normalizeChecklistItemTextV1,
   OpenPlanItemsFormAnswerV1,
@@ -627,6 +628,11 @@ export function buildOpenPlanItemsNeedDecisionCardInputV1(input: {
    */
   readonly testsRefused?: TestsRefusedV1;
   readonly allowedTestCommand?: AllowedTestCommandV1;
+  /**
+   * 1.19.8 report item 13: ticked items with no reviewer or owner settlement. When nothing is unticked these are
+   * what hold the stage, and the card lists them instead of saying "0 open items".
+   */
+  readonly provisionalTickedItems?: readonly string[];
 }): Omit<CreateWorkflowDecisionInputV1, "decisionId"> {
   const { taskFolderPath, taskCanonicalId, stage, displayName, createdAt, resumeFastForwardV1 } = input;
   // bugs4 items 5 and 27: say why each item is open, from what the system knows.
@@ -731,6 +737,55 @@ export function buildOpenPlanItemsNeedDecisionCardInputV1(input: {
   };
   // bugs4 Step 20: the last editing round's test commands were refused. Another round is refused
   // the same way, so the recommendation is the setup or the owner's own run, never "run it again".
+  // 1.19.8 report item 13: nothing is unticked, but the gate holds on ticked items with no verification. The card
+  // says so and lists them; "Decide item by item" lists only unticked items, so it is not offered here.
+  const provisionalTicked = input.provisionalTickedItems ?? [];
+  if (count === 0 && provisionalTicked.length > 0) {
+    const testDependentTicked = provisionalTicked.filter((itemText) => isTestDependentChecklistItemV1(itemText));
+    const ownerRunForTicked = partitionItemsByNamedCommandV1(testDependentTicked).groups.length > 0;
+    const tickedOwnerRanTestsOption: WorkflowDecisionOptionV1 = {
+      ...ownerRanTestsOption,
+      consequence:
+        "Shows a card in this chat where you pick the command you ran and whether it passed. A passing run is recorded " +
+        `as your test report for the ${testDependentTicked.length} ticked item(s) that need one, marked as yours, so the next ` +
+        "review can verify them.",
+      effect: {
+        kind: "command",
+        command: POST_OWNER_TEST_RUN_CARD_COMMAND_V1,
+        args: [{ taskFolderPath, displayName, stage, itemTexts: testDependentTicked }],
+      },
+    };
+    const tickedPlural = provisionalTicked.length === 1 ? "item is" : "items are";
+    return {
+      decisionKey: "openPlanItemsNeedDecision",
+      taskCanonicalId,
+      stage,
+      whatHappened:
+        "This round changed no files. No plan item is unticked, but " +
+        `${provisionalTicked.length} ticked ${tickedPlural} not verified yet, and they hold the stage:\n\n` +
+        provisionalTicked.map((itemText) => `- ${itemText} — ticked, not verified${describeNamedTestFileV1(itemText)}`).join("\n"),
+      whyUserNeeded:
+        "A ticked item counts once a review verifies it (an item that needs tests also needs a passing test report). " +
+        "Another empty round will not change that.",
+      options: [...(ownerRunForTicked ? [tickedOwnerRanTestsOption] : []), openPlanOption, leaveOption],
+      recommendation: ownerRunForTicked
+        ? {
+            kind: "option",
+            optionId: "ownerRanTests",
+            reasoning: "If you ran the tests these items name, recording that lets the next review verify them.",
+          }
+        : {
+            kind: "none",
+            reasoning: "None of these items names a test command Ensemble can record a run of; a review has to verify them.",
+          },
+      gating: {
+        holdsTaskPaused: false,
+        unblocksProgress: false,
+        detail: "This card does not pause the task and dispatches nothing on its own; only its options act.",
+      },
+      createdAt,
+    };
+  }
   const testsRefused = input.testsRefused;
   const refusedRemedy = testsRefused ? formatTestsRefusedRemedyV1(testsRefused, input.allowedTestCommand) : "";
   // The owner-run card can only record a run of a command a waiting item names; Ensemble never invents one.
@@ -799,4 +854,10 @@ export function buildOpenPlanItemsNeedDecisionCardInputV1(input: {
     },
     createdAt,
   };
+}
+
+/** ", test file: x.test.ts" when the item names a test file, else "". */
+function describeNamedTestFileV1(itemText: string): string {
+  const match = /[\w./@-]+\.(?:test|spec)\.[cm]?[jt]sx?\b/.exec(itemText);
+  return match ? ` (test file: ${match[0]})` : "";
 }
