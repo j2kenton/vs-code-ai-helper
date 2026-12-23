@@ -14,6 +14,11 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "babel-preset-expo"
         update-types: ["version-update:semver-major"]
+      # @types/vscode must not be newer than engines.vscode (^1.93.0): `vsce package`
+      # refuses to package otherwise, and the 1.93 compatibility type check would
+      # stop catching APIs newer than 1.93. Raise it together with engines.vscode.
+      - dependency-name: "@types/vscode"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       minor-and-patch:
         update-types:
