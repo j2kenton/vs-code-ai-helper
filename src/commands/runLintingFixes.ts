@@ -302,7 +302,7 @@ export function offerLintFixRecoveryInChatV1(
           {
             label: "Back to Implementation",
             command: "vs-code-ai-helper.setTaskStage",
-            args: [{ taskFolderPath, stage: "implementation" }],
+            args: [{ taskFolderPath, stage: "impl" }],
             consequence: "Returns the task to Implementation, for failures that need real plan work rather than a lint-style fix.",
           },
           {
@@ -335,7 +335,7 @@ export function offerLintFixRecoveryInChatV1(
         {
           label: "Back to Implementation",
           command: "vs-code-ai-helper.setTaskStage",
-          args: [{ taskFolderPath, stage: "implementation" }],
+          args: [{ taskFolderPath, stage: "impl" }],
           consequence: "Returns the task to Implementation, for failures that need real plan work rather than a lint-style fix.",
         },
         {
@@ -379,7 +379,7 @@ export function offerLintFixRecoveryInChatV1(
     alternatives: [{
       label: "Back to Implementation",
       command: "vs-code-ai-helper.setTaskStage",
-      args: [{ taskFolderPath, stage: "implementation" }],
+      args: [{ taskFolderPath, stage: "impl" }],
     }],
     noticeText,
     ...(optional ? { optional: true as const } : {}),

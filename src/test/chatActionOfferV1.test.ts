@@ -305,7 +305,7 @@ void describe("offerActionInChatV1 (RC7 item 4)", () => {
         taskFolderPath: dir,
         actionLabel: "Back to Implementation",
         command: "vs-code-ai-helper.setTaskStage",
-        args: [{ taskFolderPath: dir, stage: "implementation" }],
+        args: [{ taskFolderPath: dir, stage: "impl" }],
         alternatives: [
           { label: "Run Publish Checks", command: "vs-code-ai-helper.runPublishChecks", args: [{ taskFolderPath: dir }] },
           { label: "Fix Linting & Code Errors", command: "vs-code-ai-helper.runLintingFixes", args: [{ taskFolderPath: dir }] },

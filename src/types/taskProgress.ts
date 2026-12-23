@@ -1885,6 +1885,20 @@ export function migrateStage(stage: string): TaskStage {
 }
 
 /**
+ * 1.19.8 report item 8: the stage a command is asked to move a task to, as a current stage id.
+ * A current id passes through, a legacy name ("implementation") maps through {@link LEGACY_STAGE_MAP}, and anything
+ * else is `undefined`, so the caller refuses it. Unlike {@link migrateStage} this never falls back to "desc": a
+ * write must not land on a stage nobody asked for, and must never write a legacy name the strict decoder refuses
+ * (which made the task fail to load with `invalidFieldValue`).
+ */
+export function normalizeRequestedStageV1(stage: string): TaskStage | undefined {
+  if ((STAGE_ORDER as readonly string[]).includes(stage)) {
+    return stage as TaskStage;
+  }
+  return LEGACY_STAGE_MAP[stage];
+}
+
+/**
  * Normalize a status value read from disk. Missing or invalid -> "active".
  */
 export function migrateStatus(status: unknown): TaskStatus {

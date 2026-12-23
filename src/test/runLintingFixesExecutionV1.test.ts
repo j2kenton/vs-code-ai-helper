@@ -626,7 +626,7 @@ void describe("runLintingFixes — RC6 item 5 execution paths", () => {
       kind: "command", command: "vs-code-ai-helper.runPublishChecks", args: [{ taskFolderPath: result.taskFolderPath }],
     });
     assert.deepEqual(decision.options[1]?.effect, {
-      kind: "command", command: "vs-code-ai-helper.setTaskStage", args: [{ taskFolderPath: result.taskFolderPath, stage: "implementation" }],
+      kind: "command", command: "vs-code-ai-helper.setTaskStage", args: [{ taskFolderPath: result.taskFolderPath, stage: "impl" }],
     });
 
     await runFix("rc6-still-failing-handback", 'node -e "process.exit(1)"', { diagnostics: "none" });
@@ -777,7 +777,7 @@ void describe("runLintingFixes — RC6 item 5 execution paths", () => {
       assert.deepEqual(decision.options[1]?.effect, {
         kind: "command",
         command: "vs-code-ai-helper.setTaskStage",
-        args: [{ taskFolderPath: result.taskFolderPath, stage: "implementation" }],
+        args: [{ taskFolderPath: result.taskFolderPath, stage: "impl" }],
       });
     });
   }

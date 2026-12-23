@@ -3,6 +3,7 @@ import {
   STAGE_DISPLAY_NAMES,
   STAGE_ORDER,
   TaskStage,
+  normalizeRequestedStageV1,
 } from "../types/taskProgress";
 import { IncompleteTask } from "../types/incompleteTask";
 import { TaskInventory } from "../state/taskInventory";
@@ -178,8 +179,11 @@ export async function setTaskStage(
     return false;
   }
 
-  const { resolverArg, stage: requestedStage, hasExplicitTask, expectedSourceStage, cancelResultOutV1 } =
+  const { resolverArg, stage: rawRequestedStage, hasExplicitTask, expectedSourceStage, cancelResultOutV1 } =
     normalizeArg(node);
+  // 1.19.8 report item 8: a card that passed the legacy name "implementation" had it written as given, and the
+  // strict decoder then refused the task. Normalize to a current stage id, and refuse an unknown one before writing.
+  const requestedStage = rawRequestedStage === undefined ? undefined : normalizeRequestedStageV1(rawRequestedStage);
 
   // Resolve via shared inventory-backed resolver, with persisted current-task
   // support so the command works correctly from both tree-item invocation and
@@ -249,7 +253,8 @@ export async function setTaskStage(
       currentTaskStore,
       {
         canonicalId: selectedTaskItem.task.canonicalId,
-        stage: requestedStage,
+        // The raw request, so an unknown stage is still refused once the task is resolved.
+        stage: rawRequestedStage,
         // The stage the task was on when it was picked: if it moves while
         // the picker is open, the change is refused as stale rather than
         // applied from wherever the task has got to.
@@ -261,6 +266,13 @@ export async function setTaskStage(
   }
 
   const task = resolvedTask;
+  if (rawRequestedStage !== undefined && requestedStage === undefined) {
+    NotificationRouter.showError(
+      `${formatNotificationTaskLabelV1(task.progress.displayName, task.folderName)}: cannot move to stage "${String(rawRequestedStage)}", ` +
+        "which is not a stage Ensemble knows. Nothing was changed."
+    );
+    return false;
+  }
 
   // A completed task changing stage is always a reopen, never a plain
   // advance/jump: `advanceStage` has no notion of leaving the completed

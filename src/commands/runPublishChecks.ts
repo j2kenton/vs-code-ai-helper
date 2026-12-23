@@ -1162,7 +1162,7 @@ export async function runPublishChecks(
                   ? {
                       label: "Back to Implementation",
                       command: "vs-code-ai-helper.setTaskStage",
-                      args: [{ taskFolderPath: taskFolderUri.fsPath, stage: "implementation" }],
+                      args: [{ taskFolderPath: taskFolderUri.fsPath, stage: "impl" }],
                     }
                   : {
                       label: "Fix Linting & Code Errors",
@@ -1182,7 +1182,7 @@ export async function runPublishChecks(
                           ? {
                               label: "Back to Implementation",
                               command: "vs-code-ai-helper.setTaskStage",
-                              args: [{ taskFolderPath: taskFolderUri.fsPath, stage: "implementation" }],
+                              args: [{ taskFolderPath: taskFolderUri.fsPath, stage: "impl" }],
                             }
                           : {
                               label: "Fix Linting & Code Errors",
