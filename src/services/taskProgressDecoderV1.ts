@@ -24,6 +24,7 @@
  * (taskProgressDecoderV1.test.ts) pins parity with `migrateStage` so the
  * tables cannot silently drift while the permissive reader still exists.
  */
+import { capPausedReasonV1, PAUSED_REASON_MAX_CHARS_V1 } from "../utils/pausedReasonCapV1";
 import {
   BlockerSupersessionRecordV1,
   ChecklistChangeProposalV1,
@@ -2642,13 +2643,20 @@ export function decodeTaskProgressTextV1(
       case "pausedReason": {
         // A workflow-imposed pause reason is one bounded diagnostic sentence
         // (e.g. an exhausted provider chain) — never provider free text.
-        if (typeof value !== "string" || value.length === 0 || value.length > 2000) {
+        if (typeof value !== "string" || value.length === 0) {
           return recovery(
             "invalidFieldValue",
             "pausedReason must be a bounded non-empty string"
           );
         }
-        draft.pausedReason = value;
+        // bugs10 item 6: an over-long reason (an older writer saved providers' full error texts) is trimmed to
+        // the bound and logged, never refused, so the task can still be opened.
+        if (value.length > PAUSED_REASON_MAX_CHARS_V1) {
+          console.warn(
+            `[taskProgressDecoderV1] pausedReason was ${value.length} characters; trimmed to ${PAUSED_REASON_MAX_CHARS_V1}.`
+          );
+        }
+        draft.pausedReason = capPausedReasonV1(value);
         break;
       }
       case "watchdogPauseClaimId": {
