@@ -5599,7 +5599,12 @@ async function routeReviewOutcomeV1(
         // the stage decision below; applied ticks cover only unticked items.
         if (!isPlanReviewStage(targetStage)) {
           try {
-            await recordReviewerVerificationOfTickedItemsV1(folderUri, targetStage);
+            const verifiedNow = await recordReviewerVerificationOfTickedItemsV1(folderUri, targetStage);
+            if (verifiedNow > 0) {
+              // The review file now carries the after-review count (1.19.8 report item 2); read it back so the
+              // stage decision below sees the same number as the gate.
+              content = new TextDecoder().decode(await vscode.workspace.fs.readFile(reviewUri));
+            }
           } catch (error) {
             console.warn("Could not record the review's verification of ticked plan items", error);
           }
