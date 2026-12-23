@@ -36,11 +36,19 @@ const ORDINARY_FAILURE_PATTERNS_V1: readonly RegExp[] = [
   /\b(?:FAIL|FAILED)\s+\S+\.(?:test|spec)\.[cm]?[jt]sx?\b/,
   /^\s*[✗×✖]\s+\S/,
   /\berror TS\d+:/,
+  /^\s*--- FAIL: \S/,
 ];
+
+/** PR #15 second review item 2: ANSI colour and style codes, which keep `\b` from matching right after them. */
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE_V1 = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
 /** True when `output` shows an ordinary test or type failure (see ORDINARY_FAILURE_PATTERNS_V1). */
 export function showsOrdinaryTestFailureV1(output: string): boolean {
-  return output.split(/\r?\n/).some((line) => ORDINARY_FAILURE_PATTERNS_V1.some((pattern) => pattern.test(line)));
+  return output
+    .replace(ANSI_ESCAPE_RE_V1, "")
+    .split(/\r?\n/)
+    .some((line) => ORDINARY_FAILURE_PATTERNS_V1.some((pattern) => pattern.test(line)));
 }
 
 /** The first line of `output` showing a missing tool or local service, or undefined. */

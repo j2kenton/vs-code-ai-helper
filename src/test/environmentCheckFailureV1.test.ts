@@ -72,5 +72,25 @@ void describe("environment check failures (1.19.8 item 9)", () => {
     };
     assert.deepEqual(classifyEnvironmentCheckFailureV1([dockerOnly])?.evidence, ["FAIL DOCKER_UNAVAILABLE"]);
   });
+
+  void it("PR #15 second review item 2: coloured output and Go's '--- FAIL' still count as ordinary failures", () => {
+    for (const failureLine of [
+      "\u001b[31m1 failed\u001b[39m | 41 passed",
+      "\u001b[1mAssertionError\u001b[22m: expected 1 to equal 2",
+      "\u001b[31m\u001b[1mFAIL\u001b[22m\u001b[39m src/parser.test.ts > parses dates",
+      "--- FAIL: TestParseDates (0.00s)",
+    ]) {
+      assert.equal(
+        classifyEnvironmentCheckFailureV1([{ command: "npm test", output: `spawn docker ENOENT\n${failureLine}` }]),
+        undefined,
+        JSON.stringify(failureLine)
+      );
+    }
+    // Colour on a passing summary changes nothing: still an environment failure.
+    assert.deepEqual(
+      classifyEnvironmentCheckFailureV1([{ command: "npm test", output: "\u001b[32m715 passed\u001b[39m\nFAIL DOCKER_UNAVAILABLE" }])?.evidence,
+      ["FAIL DOCKER_UNAVAILABLE"]
+    );
+  });
 });
 
