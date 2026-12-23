@@ -32,7 +32,10 @@ void describe("unit-test harness repository leak check", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  void it("names a file a Windows-style relative fixture path wrote under the root", () => {
+  // These three reproduce a Linux-only leak: a Windows-style relative path such as `c:\tmp\…` creates a
+  // literal `c:` folder in the repo. On Windows that path is absolute and a `C:` folder cannot be created, so
+  // their setup cannot run there (owner decision, 2026-12-23: Linux-only).
+  void it("names a file a Windows-style relative fixture path wrote under the root", { skip: process.platform === "win32" }, () => {
     const { leaked, report } = leakCheck.runWithLeakCheck(root, () => {
       const runs = path.join(root, "c:", "tmp", "global-assistant", "runs");
       fs.mkdirSync(runs, { recursive: true });
@@ -49,7 +52,7 @@ void describe("unit-test harness repository leak check", () => {
     assert.match(report, /os\.tmpdir\(\)/);
   });
 
-  void it("names an empty leaked folder and an empty leaked file", () => {
+  void it("names an empty leaked folder and an empty leaked file", { skip: process.platform === "win32" }, () => {
     const { report } = leakCheck.runWithLeakCheck(root, () => {
       fs.mkdirSync(path.join(root, "C:"));
       fs.writeFileSync(path.join(root, "C:\\tasks\\task"), "");
@@ -85,7 +88,7 @@ void describe("unit-test harness repository leak check", () => {
     assert.equal(report, undefined);
   });
 
-  void it("does not report files that were already present before the run", () => {
+  void it("does not report files that were already present before the run", { skip: process.platform === "win32" }, () => {
     fs.mkdirSync(path.join(root, "c:"));
     fs.writeFileSync(path.join(root, "c:", "old.md"), "left by an earlier run\n");
 

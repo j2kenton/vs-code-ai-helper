@@ -138,11 +138,11 @@ void describe("Codex Check Command Feedback (Step 27 / Defect 13)", () => {
     ];
     const matchMemberDup = matchConfiguredCheckCommand("cd packages/app && pnpm run lint", duplicateChecks, "/repo");
     assert.strictEqual(matchMemberDup?.displayCommand, "[packages/app] pnpm run lint");
-    assert.strictEqual(matchMemberDup?.cwd, "/repo/packages/app");
+    assert.strictEqual(matchMemberDup?.cwd, path.resolve("/repo/packages/app"));
 
     const matchRootDup = matchConfiguredCheckCommand("pnpm run lint", duplicateChecks, "/repo");
     assert.strictEqual(matchRootDup?.displayCommand, "pnpm run lint");
-    assert.strictEqual(matchRootDup?.cwd, "/repo");
+    assert.strictEqual(matchRootDup?.cwd, path.resolve("/repo"));
 
     assert.strictEqual(
       matchConfiguredCheckCommand("cd /other-dir && pnpm run lint", duplicateChecks, "/repo"),
@@ -160,7 +160,7 @@ void describe("Codex Check Command Feedback (Step 27 / Defect 13)", () => {
     const matchedStructured = matchConfiguredCheckCommand("cd /repo/packages/core && npm test", structuredChecks, "/repo");
     assert.strictEqual(matchedStructured?.displayCommand, "[packages/core] npm test");
     assert.strictEqual(matchedStructured?.executableCommand, "npm test");
-    assert.strictEqual(matchedStructured?.cwd, "/repo/packages/core");
+    assert.strictEqual(matchedStructured?.cwd, path.resolve("/repo/packages/core"));
   });
 
   void it("verifies fallback filtering for configured vs arbitrary denied commands", () => {

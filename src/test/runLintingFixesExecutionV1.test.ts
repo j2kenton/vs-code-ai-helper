@@ -479,14 +479,14 @@ void describe("runLintingFixes — RC6 item 5 execution paths", () => {
       assert.deepEqual(result.scheduled, []);
       assert.equal(ended.length, 1);
       assert.equal(ended[0]?.state, "cancelled");
-      assert.match(ended[0]?.cancelReasonV1 ?? "", /src\/example\.ts/);
-      assert.match(terminalEntryFor(ended[0])?.message ?? "", /cancelled.*src\/example\.ts/i);
+      assert.match(ended[0]?.cancelReasonV1 ?? "", /src[\\/]example\.ts/);
+      assert.match(terminalEntryFor(ended[0])?.message ?? "", /cancelled.*src[\\/]example\.ts/i);
       // bugs4 item 31: the checks were already failing, so the cancel leaves them failing and
       // unverified: the left-failing card (another fix round), not Run Publish Checks on an
       // unchanged tree.
       const recovery = result.decisions.find((decision) => decision.decisionKey === "chatActionOffer:runLintingFixes");
       assert.ok(recovery, "cancellation leaves an explicit task-chat recovery choice");
-      assert.match(recovery.whatHappened, /was cancelled[\s\S]*src\/example\.ts[\s\S]*have not been re-verified/);
+      assert.match(recovery.whatHappened, /was cancelled[\s\S]*src[\\/]example\.ts[\s\S]*have not been re-verified/);
       assert.deepEqual(recovery.options.map((option) => option.label), [
         "Fix Linting & Code Errors again",
         "Back to Implementation",

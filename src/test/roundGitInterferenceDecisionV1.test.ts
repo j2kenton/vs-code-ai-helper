@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as vscode from "vscode";
@@ -114,7 +115,7 @@ void describe("round Git interference chat recovery decision", () => {
   });
 
   void it("resolves only safe operation IDs to task-owned evidence files", () => {
-    assert.equal(roundGitObservationEvidencePathV1("/tasks/task-a", "op_9-1"), "/tasks/task-a/round-git-state-v1/op_9-1.json");
+    assert.equal(roundGitObservationEvidencePathV1("/tasks/task-a", "op_9-1"), path.join(path.resolve("/tasks/task-a"), "round-git-state-v1", "op_9-1.json"));
     assert.throws(() => roundGitObservationEvidencePathV1("/tasks/task-a", "../other"), /identifier is invalid/);
   });
 
@@ -130,7 +131,7 @@ void describe("round Git interference chat recovery decision", () => {
       },
       open: (evidencePath) => { openedPaths.push(evidencePath); return Promise.resolve(); },
     });
-    assert.equal(opened, "/tasks/task-a/round-git-state-v1/op-9.json");
+    assert.equal(opened, path.join(path.resolve("/tasks/task-a"), "round-git-state-v1", "op-9.json"));
     assert.deepEqual(readPaths, [opened]);
     assert.deepEqual(openedPaths, [opened]);
     await assert.rejects(openRoundGitObservationEvidenceV1({

@@ -75,7 +75,9 @@ const workAdmissionModule = require("../state/workAdmissionV1") as Record<string
 const runEditActionModule = require("../commands/runEditActionV1") as Record<string, unknown>;
 /* eslint-enable @typescript-eslint/no-var-requires */
 
-const REAL_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-unchanged-guard-"));
+// The long-name form of the temp folder: on Windows os.tmpdir() can hold an 8.3 short name (RUNNER~1) while git
+// reports the long one, and the fingerprint's path exclusion compares the two as strings.
+const REAL_ROOT = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-unchanged-guard-")));
 copyPromptResources(REAL_ROOT);
 
 // A real repo with a resolvable HEAD — resolveHeadCommitSha (gitRepoInfo.ts)

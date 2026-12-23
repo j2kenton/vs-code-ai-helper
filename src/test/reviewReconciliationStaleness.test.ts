@@ -37,7 +37,8 @@ function gitOut(cwd: string, args: string[]): string {
 }
 
 function makeRepoWithCommits(count: number): { repoRoot: string; firstSha: string } {
-  const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-review-staleness-"));
+  // Long-name form: on Windows os.tmpdir() can hold an 8.3 short name while git reports the long one.
+  const repoRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-review-staleness-")));
   git(repoRoot, ["init"]);
   git(repoRoot, ["config", "user.email", "test@example.com"]);
   git(repoRoot, ["config", "user.name", "Test"]);
