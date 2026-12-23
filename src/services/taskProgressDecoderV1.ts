@@ -24,6 +24,7 @@
  * (taskProgressDecoderV1.test.ts) pins parity with `migrateStage` so the
  * tables cannot silently drift while the permissive reader still exists.
  */
+import { stripKnownNewerVersionFieldsV1 } from "./taskProgressNewerFieldsV1";
 import { capPausedReasonV1, PAUSED_REASON_MAX_CHARS_V1 } from "../utils/pausedReasonCapV1";
 import {
   BlockerSupersessionRecordV1,
@@ -2313,6 +2314,16 @@ export function decodeTaskProgressTextV1(
     family = "ensemble-v1";
   } else {
     family = "workspace-legacy-v0";
+  }
+
+  // bugs10 item 10: drop exactly the fields the 1.19.x pre-releases wrote, which this loader does not know, so
+  // those tasks still open. Any other unknown property is still refused below.
+  const ignoredNewerFields = stripKnownNewerVersionFieldsV1(parsed);
+  if (ignoredNewerFields.length > 0) {
+    const taskLabel = typeof parsed["taskFolder"] === "string" ? parsed["taskFolder"] : "a task";
+    console.warn(
+      `[taskProgressDecoderV1] ${taskLabel}: ignored ${ignoredNewerFields.length} fields written by a newer Ensemble: ${ignoredNewerFields.join(", ")}`
+    );
   }
 
   // --- per-field validation, preserving document order --------------------
