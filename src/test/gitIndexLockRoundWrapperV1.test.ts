@@ -102,7 +102,12 @@ void describe("round wrapper settles the lock on every ending path (bugs3 Step 1
     const text = describeSettlement(record);
     assert.match(text, /already present before the round/);
     assert.match(text, /old\)/);
-    assert.ok(text.includes(lock));
+    // The text names the lock as git reports it (forward slashes, and on Windows the long user-folder name where
+    // os.tmpdir() gives the 8.3 short name), so check it names this same file rather than this exact string.
+    const settlement = record.indexLockSettlement;
+    const namedLock = settlement && "lockPath" in settlement ? settlement.lockPath ?? "" : "";
+    assert.ok(namedLock.length > 0 && text.includes(namedLock));
+    assert.equal(fs.realpathSync.native(namedLock), fs.realpathSync.native(lock));
   });
 
   void it("keeps a new lock while inspection cannot rule out a live writer, and reports it", async () => {

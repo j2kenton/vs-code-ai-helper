@@ -11,6 +11,9 @@ import {
   retryMissingArtifactReviewOnceV1,
 } from "../utils/missingArtifactEscalationGuardV1";
 
+/** The guard reports paths resolved and with forward slashes (its `normalizePath`), on every platform. */
+const forwardSlashPath = (p: string): string => path.resolve(p).replace(/\\/g, "/");
+
 void describe("missing task artifact escalation guard (Step 12)", () => {
   let root: string;
   let taskFolder: string;
@@ -34,11 +37,11 @@ void describe("missing task artifact escalation guard (Step 12)", () => {
     };
     const diagnosis = await diagnoseMissingArtifactBlockerV1(vscode.Uri.file(taskFolder), "impl-high-review", blocker);
     assert.equal(diagnosis.kind, "wrong-task");
-    assert.equal(diagnosis.canonicalPath, path.join(taskFolder, "plan-final.md"));
+    assert.equal(diagnosis.canonicalPath, forwardSlashPath(path.join(taskFolder, "plan-final.md")));
 
     const resolution = await handleMissingArtifactBlockerBeforeEscalationV1(vscode.Uri.file(taskFolder), "impl-high-review", blocker);
     assert.equal(resolution.action, "correct-and-retry");
-    assert.ok(resolution.correctedContext?.includes(path.join(taskFolder, "plan-final.md")));
+    assert.ok(resolution.correctedContext?.includes(forwardSlashPath(path.join(taskFolder, "plan-final.md"))));
   });
 
   void it("dispatches exactly one corrected review using the bound task's canonical absolute path", async () => {
@@ -61,8 +64,8 @@ void describe("missing task artifact escalation guard (Step 12)", () => {
     assert.equal(result.attempted, true);
     assert.equal(result.dispatched, true);
     assert.equal(attempts, 1);
-    assert.ok(correction.includes(path.join(taskFolder, "plan-final.md")));
-    assert.ok(!correction.includes(otherTask));
+    assert.ok(correction.includes(forwardSlashPath(path.join(taskFolder, "plan-final.md"))));
+    assert.ok(!correction.includes(otherTask) && !correction.includes(forwardSlashPath(otherTask)));
   });
 
   void it("recovers the one-shot correction marker after question/resume from the persisted prompt", () => {
@@ -95,7 +98,7 @@ void describe("missing task artifact escalation guard (Step 12)", () => {
       1
     );
     assert.equal(resolution.action, "report-disagreement");
-    assert.ok(resolution.disagreementMessage?.includes(path.join(taskFolder, "plan-final.md")));
+    assert.ok(resolution.disagreementMessage?.includes(forwardSlashPath(path.join(taskFolder, "plan-final.md"))));
     assert.ok(resolution.disagreementMessage?.includes("readable on disk"));
   });
 

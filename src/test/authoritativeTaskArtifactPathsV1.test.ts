@@ -12,6 +12,9 @@ import {
 import { buildReviewResumeVariablesV1 } from "../commands/reviewActions";
 import { deactivateNotificationRouter, initNotificationRouter } from "../utils/notificationRouter";
 
+/** The OS-native form of a POSIX-style test path, as `Uri.file(...).fsPath` and `path.join` produce it on Windows. */
+const nativePath = (posixPath: string): string => posixPath.split("/").join(path.sep);
+
 class TestSurface {
   addEntry(): void {}
 }
@@ -42,40 +45,40 @@ void describe("authoritative task artifact paths (Step 10 / finding 3)", () => {
       const paths1 = resolveAuthoritativeTaskArtifactPathsV1(folderUri1);
       const paths2 = resolveAuthoritativeTaskArtifactPathsV1(folderUri2);
 
-      assert.strictEqual(paths1.taskFolderPath, "/workspace/vs-code-ai-helper/.ensemble/2026-10-21_task_1");
+      assert.strictEqual(paths1.taskFolderPath, nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-21_task_1"));
       assert.strictEqual(
         paths1.planFinalPath,
-        "/workspace/vs-code-ai-helper/.ensemble/2026-10-21_task_1/plan-final.md"
+        nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-21_task_1/plan-final.md")
       );
       assert.strictEqual(
         paths1.roundProgressPath,
-        "/workspace/vs-code-ai-helper/.ensemble/2026-10-21_task_1/round-progress.md"
+        nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-21_task_1/round-progress.md")
       );
       assert.strictEqual(
         paths1.implSummaryPath,
-        "/workspace/vs-code-ai-helper/.ensemble/2026-10-21_task_1/impl-summary.md"
+        nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-21_task_1/impl-summary.md")
       );
       assert.strictEqual(
         paths1.legacyImplementationPath,
-        "/workspace/vs-code-ai-helper/.ensemble/2026-10-21_task_1/implementation.md"
+        nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-21_task_1/implementation.md")
       );
 
-      assert.strictEqual(paths2.taskFolderPath, "/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1");
+      assert.strictEqual(paths2.taskFolderPath, nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1"));
       assert.strictEqual(
         paths2.planFinalPath,
-        "/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/plan-final.md"
+        nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/plan-final.md")
       );
       assert.strictEqual(
         paths2.roundProgressPath,
-        "/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/round-progress.md"
+        nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/round-progress.md")
       );
       assert.strictEqual(
         paths2.implSummaryPath,
-        "/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/impl-summary.md"
+        nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/impl-summary.md")
       );
       assert.strictEqual(
         paths2.legacyImplementationPath,
-        "/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/implementation.md"
+        nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/implementation.md")
       );
 
       // Verify they do not collide or share task files
@@ -89,18 +92,18 @@ void describe("authoritative task artifact paths (Step 10 / finding 3)", () => {
       const externalUri = vscode.Uri.file("/var/data/custom-ensemble-root/external_task_99");
       const paths = resolveAuthoritativeTaskArtifactPathsV1(externalUri);
 
-      assert.strictEqual(paths.taskFolderPath, "/var/data/custom-ensemble-root/external_task_99");
+      assert.strictEqual(paths.taskFolderPath, nativePath("/var/data/custom-ensemble-root/external_task_99"));
       assert.strictEqual(
         paths.planFinalPath,
-        "/var/data/custom-ensemble-root/external_task_99/plan-final.md"
+        nativePath("/var/data/custom-ensemble-root/external_task_99/plan-final.md")
       );
       assert.strictEqual(
         paths.roundProgressPath,
-        "/var/data/custom-ensemble-root/external_task_99/round-progress.md"
+        nativePath("/var/data/custom-ensemble-root/external_task_99/round-progress.md")
       );
       assert.strictEqual(
         paths.implSummaryPath,
-        "/var/data/custom-ensemble-root/external_task_99/impl-summary.md"
+        nativePath("/var/data/custom-ensemble-root/external_task_99/impl-summary.md")
       );
     });
 
@@ -111,20 +114,20 @@ void describe("authoritative task artifact paths (Step 10 / finding 3)", () => {
 
       assert.strictEqual(
         planPaths.planFinalPath,
-        "/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/plan.md"
+        nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/plan.md")
       );
       assert.strictEqual(
         planPaths.planPath,
-        "/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/plan.md"
+        nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/plan.md")
       );
 
       assert.strictEqual(
         implPaths.planFinalPath,
-        "/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/plan-final.md"
+        nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/plan-final.md")
       );
       assert.strictEqual(
         implPaths.planPath,
-        "/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/plan.md"
+        nativePath("/workspace/vs-code-ai-helper/.ensemble/2026-10-22_task_1/plan.md")
       );
     });
   });

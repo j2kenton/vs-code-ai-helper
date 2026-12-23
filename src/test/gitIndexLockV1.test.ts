@@ -329,7 +329,12 @@ void describe("git index-lock observation and settlement (bugs3 Step 1)", () => 
       git(root, "worktree", "add", "-q", "-b", "lock-wt", worktree);
       assert.equal(fs.statSync(path.join(worktree, ".git")).isFile(), true);
       const lockPath = await resolveGitIndexLockPathV1(worktree);
-      assert.equal(path.dirname(path.dirname(lockPath)), path.join(fs.realpathSync(root), ".git", "worktrees"));
+      // Git reports the linked worktree's admin folder in its own form (forward slashes, and on Windows the long
+      // user-folder name where os.tmpdir() gives the 8.3 short name), so compare the folders, not the strings.
+      assert.equal(
+        fs.realpathSync.native(path.dirname(path.dirname(lockPath))),
+        fs.realpathSync.native(path.join(root, ".git", "worktrees"))
+      );
       assert.equal(path.basename(lockPath), "index.lock");
       const before = await captureGitIndexLockSnapshotV1(lockPath);
       assert.equal(before.state, "absent");
