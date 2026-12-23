@@ -3198,6 +3198,7 @@ export const __testOnly = {
   truncateCliDetail,
   stripHookLifecycleNoiseV1,
   stripKnownBenignCliNoiseV1,
+  stripProviderAdvisoryLinesV1,
 };
 
 /**
@@ -3340,6 +3341,29 @@ function stripKnownBenignCliNoiseV1(text: string): { filtered: string; hint?: st
   return { filtered: realLines.join("\n") };
 }
 
+/**
+ * 1.19.8 report item 10: advisory lines a provider prints on a WORKING sign-in. Claude Code prints "Warning: this
+ * sign-in can end at any time from now until <date>. Renewing it does not move that date. Run claude auth login now,
+ * or use claude setup-token for unattended jobs." on stderr for about the last 12 hours of a sign-in, and still
+ * answers and exits 0. Read as the failure, it made a failed round an auth failure (the broad auth regex matches
+ * "sign-in") and held the backup back. These lines are never the failure message and never classify a run as auth.
+ */
+const PROVIDER_ADVISORY_LINE_PATTERNS_V1: readonly RegExp[] = [
+  /\bthis sign[\s-]*in can end at any time\b/i,
+  /^\s*renewing it does not move that date\.?\s*$/i,
+  /^\s*run `?claude auth login`? now, or use `?claude setup-token`? for unattended jobs\.?\s*$/i,
+];
+
+/** Removes known provider advisory lines (see {@link PROVIDER_ADVISORY_LINE_PATTERNS_V1}) from CLI output. */
+function stripProviderAdvisoryLinesV1(text: string): string {
+  if (!text) {
+    return text;
+  }
+  const lines = text.split(/\r?\n/);
+  const kept = lines.filter((line) => !PROVIDER_ADVISORY_LINE_PATTERNS_V1.some((pattern) => pattern.test(line)));
+  return kept.length === lines.length ? text : kept.join("\n");
+}
+
 function toFriendlyError(
   def: CliProviderDefinition,
   model: string | undefined,
@@ -3360,6 +3384,9 @@ function toFriendlyError(
   // cancelled SessionEnd/Stop hook is never adopted as the sole errorMessage
   // while genuine failure content (a rate-limit line, a traceback, ...) also
   // exists. Falls back to the raw text when hook noise is all there is.
+  // 1.19.8 report item 10: advisory lines go first, so they are neither the stated cause nor an auth signal.
+  rawStderr = stripProviderAdvisoryLinesV1(rawStderr);
+  rawStdout = stripProviderAdvisoryLinesV1(rawStdout);
   const stderr = stripHookLifecycleNoiseV1(rawStderr);
   const stdout = stripHookLifecycleNoiseV1(rawStdout);
   // Structured-stream providers are diagnosed from stderr plus the stream's own
