@@ -339,7 +339,7 @@ void describe("converted call sites (RC7 item 4)", () => {
     { file: "utils/pausedTaskRefusalV1.ts", label: "Resume", command: "vs-code-ai-helper.resumeTask", count: 1 },
     { file: "commands/taskCreationRecovery.ts", label: "Resume", command: "vs-code-ai-helper.resumeTask", count: 2 },
     // bugs5 Step 17: a third offer, "passed, but these files changed while they ran: run them again".
-    { file: "commands/runPublishChecks.ts", label: "Run Publish Checks", command: "vs-code-ai-helper.runPublishChecks", count: 3 },
+    { file: "commands/runPublishChecks.ts", label: "Run Publish Checks", command: "vs-code-ai-helper.runPublishChecks", count: 4 },
     { file: "commands/scheduleTaskResume.ts", label: "Complete Stage & Move On", command: "vs-code-ai-helper.nextStage", count: 1 },
     { file: "commands/reviewActions.ts", label: "Complete Stage & Move On", command: "vs-code-ai-helper.nextStage", count: 1 },
     { file: "commands/resumeTask.ts", label: "Resume", command: "vs-code-ai-helper.resumeTask", count: 1 },

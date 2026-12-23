@@ -309,6 +309,57 @@ void describe("runPublishChecks work admission against applyCurrentStageAction's
     }
   });
 
+  void it("1.19.8 item 9: a failure that only shows missing Docker is an environment failure and recommends no AI round", async () => {
+    const taskFolderPath = makeTaskFolder("publish-environment-failure");
+    const progress = fixtureProgress(taskFolderPath, { currentStage: "publish" });
+    writeProgress(taskFolderPath, progress);
+    fs.writeFileSync(path.join(taskFolderPath, "plan-final.md"), "<!-- ensemble:implementation-checklist -->\n\n# Plan\n\n- [x] Step 1: Done\n", "utf8");
+    const surface = new RecordingSurface();
+    const decisionState = fakeStatefulMemento();
+    __extensionContextV1TestOnly.set({
+      subscriptions: [],
+      extensionUri: vscode.Uri.file(REAL_ROOT),
+      workspaceState: decisionState,
+      globalState: decisionState,
+    } as unknown as vscode.ExtensionContext);
+    initNotificationRouter(surface);
+    const ws = installWorkspaceFoldersStub();
+    const rf = installReadFileBridge();
+    const dockerOutput = [
+      " Test Files  124 passed (124)",
+      "      Tests  715 passed (715)",
+      "> resilience:test:portable --synthetic --require-postgres16",
+      "FAIL DOCKER_UNAVAILABLE",
+      "FAIL CLEANUP_FAILED orphan=jester-restore-9ab3d5d1",
+    ].join("\n");
+    const run = stubPublishChecksRun({
+      passed: false,
+      passedModuloKnownFlakes: false,
+      summary: "1 completion check(s) failed.",
+      failedChecks: [{ command: "npm run test", exitCode: 1, output: dockerOutput }],
+    });
+    try {
+      const started = await runPublishChecks(makeInventory(taskFolderPath, progress), { taskFolderPath, canonicalId: taskFolderPath });
+      assert.equal(started, true);
+      const messages = surface.entries.map((entry) => entry.message).join("\n");
+      assert.match(messages, /environment failure/);
+      assert.match(messages, /FAIL DOCKER_UNAVAILABLE/);
+      const pending = new WorkflowDecisionStoreV1(decisionState).listPending(taskFolderPath);
+      const cards = pending.filter((decision) => decision.decisionKey.startsWith("chatActionOffer:"));
+      assert.equal(cards.length, 1, `one card: ${JSON.stringify(cards.map((c) => c.decisionKey))}`);
+      const card = cards[0]!;
+      assert.equal(card.options[0]?.label, "Run Publish Checks", "the recommended option starts no model");
+      assert.equal(card.recommendation.kind === "option" ? card.recommendation.optionId : undefined, "runAction");
+      assert.ok(!card.options.some((option) => option.label === "Fix Linting & Code Errors"));
+    } finally {
+      __extensionContextV1TestOnly.reset();
+      run.restore();
+      rf.restore();
+      ws.restore();
+      deactivateNotificationRouter();
+    }
+  });
+
   void it("does not crash on the partial-task dispatch shape, and refuses busy (naming the real owner) when durable admission is already held", async () => {
     const taskFolderPath = makeTaskFolder("acas-shape-busy");
     const progress = fixtureProgress(taskFolderPath);

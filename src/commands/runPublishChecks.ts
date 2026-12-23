@@ -1,3 +1,4 @@
+import { classifyEnvironmentCheckFailureV1, describeEnvironmentCheckFailureV1 } from "../utils/environmentCheckFailureV1";
 import * as vscode from "vscode";
 import { describeWorkAdmissionRefusalForUserV1 } from "../utils/busyAdmissionTextV1";
 import { offerBusyRefusalChoicesOnceV1 } from "../utils/busyRefusalChoicesV1";
@@ -973,6 +974,9 @@ export async function runPublishChecks(
 
               // Same verdict the artifact's status line and the freshness stamp
               // use: a check that failed only on a quarantined known flake is a pass.
+              // 1.19.8 report item 9: an environment failure's card offers "Run Publish Checks", so it is posted after
+              // the withdrawal of stale "Run Publish Checks" cards below, not before it.
+              let postEnvironmentCardV1: (() => Promise<void>) | undefined;
               if (checksPassed && changedDuringRun.length > 0) {
                 // bugs5 Step 17: the commands passed, but not on the tree as it is now. No stamp was
                 // written, so no review is offered: the only honest next step is to run them again.
@@ -1158,6 +1162,34 @@ export async function runPublishChecks(
                 const hasLintOrTypeFailure = failedChecks.some((check) =>
                   /lint|type(?:check| checking)?/i.test(check.command) || /\beslint\b|\bTS\d{3,5}\b|lint(?:ing)? error|type error/i.test(check.output)
                 );
+                // 1.19.8 report item 9: a failure that only shows a missing tool or local service (no Docker on the
+                // box) is an environment failure. Recommend running the checks again, never an AI edit round.
+                const environmentFailure = hasContradictedPlanWork || hasLintOrTypeFailure
+                  ? undefined
+                  : classifyEnvironmentCheckFailureV1(failedChecks.map(({ command, output }) => ({ command, output })));
+                if (environmentFailure) {
+                  postEnvironmentCardV1 = async (): Promise<void> => {
+                    const environmentNotice = describeEnvironmentCheckFailureV1(environmentFailure, result.summary) +
+                      (openPlanItemsSentence ? `\n\n${openPlanItemsSentence}` : "");
+                    const environmentCard = await offerActionInChatV1({
+                      taskFolderPath: taskFolderUri.fsPath,
+                      taskLabel: resolvedTask.progress.displayName,
+                      actionLabel: "Run Publish Checks",
+                      command: "vs-code-ai-helper.runPublishChecks",
+                      args: [{ taskFolderPath: taskFolderUri.fsPath }],
+                      noticeText: environmentNotice,
+                      alternatives: [
+                        {
+                          label: "Back to Implementation",
+                          command: "vs-code-ai-helper.setTaskStage",
+                          args: [{ taskFolderPath: taskFolderUri.fsPath, stage: "impl" }],
+                          consequence: "Moves the task back to Implementation. An editing round there cannot fix a missing tool.",
+                        },
+                      ],
+                    });
+                    NotificationRouter.showWarning(environmentNotice, undefined, undefined, undefined, environmentCard);
+                  };
+                }
                 const recommendedAction = hasContradictedPlanWork || !hasLintOrTypeFailure
                   ? {
                       label: "Back to Implementation",
@@ -1169,42 +1201,44 @@ export async function runPublishChecks(
                       command: "vs-code-ai-helper.runLintingFixes",
                       args: [{ taskFolderPath: taskFolderUri.fsPath }],
                     };
-                const recoveryCard = await offerActionInChatV1({
-                  taskFolderPath: taskFolderUri.fsPath,
-                  taskLabel: resolvedTask.progress.displayName,
-                  actionLabel: recommendedAction.label,
-                  command: recommendedAction.command,
-                  args: recommendedAction.args,
-                  noticeText: failureNotice,
-                  alternatives: [
-                    ...(hasLintOrTypeFailure
-                      ? [recommendedAction.command === "vs-code-ai-helper.runLintingFixes"
-                          ? {
-                              label: "Back to Implementation",
-                              command: "vs-code-ai-helper.setTaskStage",
-                              args: [{ taskFolderPath: taskFolderUri.fsPath, stage: "impl" }],
-                            }
-                          : {
-                              label: "Fix Linting & Code Errors",
-                              command: "vs-code-ai-helper.runLintingFixes",
-                              args: [{ taskFolderPath: taskFolderUri.fsPath }],
-                            }]
-                      : []),
-                    {
-                      label: "Run Publish Checks",
-                      command: "vs-code-ai-helper.runPublishChecks",
-                      args: [{ taskFolderPath: taskFolderUri.fsPath }],
-                      consequence: "Runs the current Publish Checks again without changing the implementation.",
-                    },
-                  ],
-                });
-                NotificationRouter.showWarning(
-                  failureNotice,
-                  undefined,
-                  undefined,
-                  undefined,
-                  recoveryCard
-                );
+                if (!environmentFailure) {
+                  const recoveryCard = await offerActionInChatV1({
+                    taskFolderPath: taskFolderUri.fsPath,
+                    taskLabel: resolvedTask.progress.displayName,
+                    actionLabel: recommendedAction.label,
+                    command: recommendedAction.command,
+                    args: recommendedAction.args,
+                    noticeText: failureNotice,
+                    alternatives: [
+                      ...(hasLintOrTypeFailure
+                        ? [recommendedAction.command === "vs-code-ai-helper.runLintingFixes"
+                            ? {
+                                label: "Back to Implementation",
+                                command: "vs-code-ai-helper.setTaskStage",
+                                args: [{ taskFolderPath: taskFolderUri.fsPath, stage: "impl" }],
+                              }
+                            : {
+                                label: "Fix Linting & Code Errors",
+                                command: "vs-code-ai-helper.runLintingFixes",
+                                args: [{ taskFolderPath: taskFolderUri.fsPath }],
+                              }]
+                        : []),
+                      {
+                        label: "Run Publish Checks",
+                        command: "vs-code-ai-helper.runPublishChecks",
+                        args: [{ taskFolderPath: taskFolderUri.fsPath }],
+                        consequence: "Runs the current Publish Checks again without changing the implementation.",
+                      },
+                    ],
+                  });
+                  NotificationRouter.showWarning(
+                    failureNotice,
+                    undefined,
+                    undefined,
+                    undefined,
+                    recoveryCard
+                  );
+                }
               }
               // RC9 item 2: a "Run Publish Checks" card asks for work that has
               // now run (pass or fail), so it is withdrawn once the result is saved.
@@ -1213,6 +1247,9 @@ export async function runPublishChecks(
                 "chatActionOffer:runPublishChecks",
                 "Publish checks have run"
               );
+              if (postEnvironmentCardV1) {
+                await postEnvironmentCardV1();
+              }
               // v1 fixes 2, item 8/33: the checks are done and the next step
               // (Commit & Push, or fixing what they found) is the user's.
               // Recorded here so a task that entered Publish with automation
