@@ -1879,6 +1879,24 @@ export function parseOwnerDecisionsNeededV1(content: string): readonly ParsedOwn
 /**
  * bugs5 Step 23: parse `## Plan deviations` section from implementation/apply output.
  */
+/**
+ * True when a plan-deviation item says there was no deviation: "None", "N/A" or "No deviations", alone or as the
+ * first sentence followed by explanation (1.19.8 report item 11). A round's "None. The log-body change applies the
+ * task's privacy rule…" raised a card with "Approve plan deviation" recommended. A "None…" that goes on with "but",
+ * "however" or "except" describes a real deviation and still counts as one.
+ */
+export function isNoDeviationStatementV1(text: string): boolean {
+  const trimmed = text.replace(/^\*\*|\*\*$/g, "").trim();
+  const match = /^(?:none|n\/a|no (?:plan )?deviations?)(?:\s+(?:this round|in this round|here|so far))?\b/i.exec(trimmed);
+  if (!match) return false;
+  const rest = trimmed.slice(match[0].length);
+  if (/^[\s.]*$/.test(rest)) return true;
+  // Only a sentence break ends the "None" sentence; "None of the …" or "None, but …" are not a bare "None".
+  if (!/^\s*[.;:!]/.test(rest)) return /^\s*[—–-]\s/.test(rest) && !/^\s*[—–-]\s*(?:but|however|except)\b/i.test(rest);
+  const after = rest.replace(/^\s*[.;:!]+\s*/, "");
+  return !/^(?:but|however|except)\b/i.test(after);
+}
+
 export function parsePlanDeviationsV1(content: string): readonly ParsedOwnerDecisionBlockV1[] {
   const sectionBody = ownerDecisionSectionV1(content, "Plan deviations");
   if (!sectionBody) {
@@ -1907,7 +1925,7 @@ export function parsePlanDeviationsV1(content: string): readonly ParsedOwnerDeci
   const results: ParsedOwnerDecisionBlockV1[] = [];
   for (let idx = 0; idx < items.length; idx++) {
     const raw = items[idx];
-    if (!raw || /^(?:none|n\/a|no (?:plan )?deviations?)\b[\s.]*$/i.test(raw.replace(/^#+[^\n]*\n?/, "").trim())) {
+    if (!raw || isNoDeviationStatementV1(raw.replace(/^#+[^\n]*\n?/, "").trim())) {
       continue;
     }
     const rawContentHash = createHash("sha256").update(raw.trim(), "utf8").digest("hex");

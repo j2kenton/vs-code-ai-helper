@@ -1,0 +1,56 @@
+/**
+ * 1.19.8 report item 11: a round's "Plan deviations: None." followed by one sentence of explanation was raised as
+ * a plan-deviation card with "Approve plan deviation" recommended.
+ */
+import * as assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { isNoDeviationStatementV1, parsePlanDeviationsV1 } from "../utils/reviewReadiness";
+
+const ROUND_0457 = [
+  "## Summary",
+  "",
+  "Made the January results send log only the top-3 submission ids.",
+  "",
+  "## Plan deviations",
+  "",
+  "None. The log-body change applies the task's privacy rule (\"collect and log as little personal data as possible\") and does not change what users receive.",
+  "",
+  "## Verification",
+  "",
+  "npx vitest run lib/competition/joke-of-the-year.test.ts: 22 passed, 0 failed.",
+  "",
+].join("\n");
+
+function withDeviations(body: string): string {
+  return `## Summary\n\nDone.\n\n## Plan deviations\n\n${body}\n\n## Verification\n\nok\n`;
+}
+
+void describe("plan deviations that say 'None' (1.19.8 item 11)", () => {
+  void it("the 04:57 round's 'None.' plus explanation raises no card", () => {
+    assert.deepEqual(parsePlanDeviationsV1(ROUND_0457), []);
+  });
+
+  void it("bare and explained 'None' forms raise no card", () => {
+    for (const body of [
+      "None",
+      "None.",
+      "- None.",
+      "N/A",
+      "No deviations.",
+      "No plan deviations this round.",
+      "None this round. The fix follows the review's suggestion.",
+      "None — the rename only follows the plan's naming rule.",
+      "**None.** Everything follows the plan.",
+    ]) {
+      assert.deepEqual(parsePlanDeviationsV1(withDeviations(body)), [], body);
+    }
+  });
+
+  void it("a real deviation after 'None this round, but…' still raises one", () => {
+    const items = parsePlanDeviationsV1(withDeviations("None this round, but the retry window moved from 24h to 48h to match the provider's limit."));
+    assert.equal(items.length, 1);
+    assert.equal(parsePlanDeviationsV1(withDeviations("None. However, the cache key now includes the locale.")).length, 1);
+    assert.equal(parsePlanDeviationsV1(withDeviations("Moved the send to 09:00 instead of 08:00.")).length, 1);
+    assert.equal(isNoDeviationStatementV1("None of the listed endpoints were kept; all moved to /v2."), false);
+  });
+});
