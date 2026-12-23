@@ -15,7 +15,7 @@ const WARNING =
   "Warning: this sign-in can end at any time from now until 2026-12-11. Renewing it does not move that date. " +
   "Run claude auth login now, or use claude setup-token for unattended jobs.";
 
-function claude() {
+function claude(): NonNullable<ReturnType<typeof getCliProvider>> {
   const def = getCliProvider("claude-cli");
   assert.ok(def, "claude-cli provider is registered");
   return def;

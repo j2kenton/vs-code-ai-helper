@@ -36,7 +36,7 @@ export function stripKnownNewerVersionFieldsV1(document: Record<string, unknown>
   const ledger = document["roundLedger"];
   if (Array.isArray(ledger)) {
     for (const entry of ledger) {
-      if (!isRecord(entry)) continue;
+      if (!isRecord(entry)) {continue;}
       stripFrom(entry, NEWER_ROUND_LEDGER_FIELDS_V1, "roundLedger[].", removed);
       const outcome = entry["outcome"];
       if (isRecord(outcome)) {
@@ -47,7 +47,7 @@ export function stripKnownNewerVersionFieldsV1(document: Record<string, unknown>
   const evidence = document["planItemEvidence"];
   if (Array.isArray(evidence)) {
     for (const entry of evidence) {
-      if (!isRecord(entry)) continue;
+      if (!isRecord(entry)) {continue;}
       stripFrom(entry, NEWER_PLAN_ITEM_EVIDENCE_FIELDS_V1, "planItemEvidence[].", removed);
     }
   }

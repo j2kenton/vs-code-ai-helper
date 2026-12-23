@@ -44,7 +44,7 @@ void describe("pausedReason length (bugs10 item 6)", () => {
     const long = "a".repeat(2492);
     const decoded = decodeTaskProgressTextV1(JSON.stringify({ ...BASE, status: "paused", pausedReason: long }));
     assert.equal(decoded.ok, true, decoded.ok ? "" : decoded.reason);
-    if (!decoded.ok) return;
+    if (!decoded.ok) {return;}
     const reason = decoded.decoded.progress.pausedReason ?? "";
     assert.equal(reason.length, PAUSED_REASON_MAX_CHARS_V1);
     assert.ok(reason.startsWith("aaaa") && reason.endsWith("…"));
@@ -54,7 +54,7 @@ void describe("pausedReason length (bugs10 item 6)", () => {
     for (const value of ["", 42]) {
       const decoded = decodeTaskProgressTextV1(JSON.stringify({ ...BASE, status: "paused", pausedReason: value }));
       assert.equal(decoded.ok, false);
-      if (!decoded.ok) assert.equal(decoded.code, "invalidFieldValue");
+      if (!decoded.ok) {assert.equal(decoded.code, "invalidFieldValue");}
     }
   });
 });

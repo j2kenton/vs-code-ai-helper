@@ -61,17 +61,17 @@ void describe("fields written by a newer Ensemble (bugs10 item 10)", () => {
   void it("a 1.19.x task file with all eight fields decodes ok, and those fields are absent from the result", () => {
     const decoded = decodeTaskProgressTextV1(JSON.stringify(newerTaskFile(), null, 2));
     assert.equal(decoded.ok, true, decoded.ok ? "" : decoded.reason);
-    if (!decoded.ok) return;
+    if (!decoded.ok) {return;}
     const progress = decoded.decoded.progress;
     const entry = (progress.roundLedger ?? [])[0] as unknown as Record<string, unknown>;
     assert.ok(entry);
-    for (const field of ["fastForwardStampedV1", "fastForwardRunV1"]) assert.ok(!(field in entry), field);
+    for (const field of ["fastForwardStampedV1", "fastForwardRunV1"]) {assert.ok(!(field in entry), field);}
     const outcome = entry["outcome"] as Record<string, unknown>;
-    for (const field of ["processStartedAt", "processEndedAt", "attributedFiles"]) assert.ok(!(field in outcome), field);
+    for (const field of ["processStartedAt", "processEndedAt", "attributedFiles"]) {assert.ok(!(field in outcome), field);}
     assert.deepEqual(outcome["filesChanged"], ["apps/server/src/processor.ts"], "known fields are kept");
     const evidence = (progress.planItemEvidence ?? [])[0] as unknown as Record<string, unknown>;
     assert.ok(evidence);
-    for (const field of ["itemContentHash", "itemOccurrence", "itemNested"]) assert.ok(!(field in evidence), field);
+    for (const field of ["itemContentHash", "itemOccurrence", "itemNested"]) {assert.ok(!(field in evidence), field);}
     assert.equal(evidence["itemText"], "Step 10b: Compare expires_at with a typed date");
   });
 
@@ -82,7 +82,7 @@ void describe("fields written by a newer Ensemble (bugs10 item 10)", () => {
     const evidenceOther = decodeTaskProgressTextV1(withOther({ ...BASE, planItemEvidence: [evidenceEntry({ someFutureField: 1 })] }));
     for (const result of [ledgerOther, outcomeOther, evidenceOther]) {
       assert.equal(result.ok, false);
-      if (!result.ok) assert.equal(result.code, "invalidFieldValue");
+      if (!result.ok) {assert.equal(result.code, "invalidFieldValue");}
     }
     // Even next to the known newer fields.
     const mixed = newerTaskFile();

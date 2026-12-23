@@ -15,6 +15,6 @@ export const PAUSED_REASON_MAX_CHARS_V1 = 2000;
 
 /** Keeps the start of the reason and ends it with "…" when it is over the limit; otherwise returns it unchanged. */
 export function capPausedReasonV1(reason: string): string {
-  if (reason.length <= PAUSED_REASON_MAX_CHARS_V1) return reason;
+  if (reason.length <= PAUSED_REASON_MAX_CHARS_V1) {return reason;}
   return `${reason.slice(0, PAUSED_REASON_MAX_CHARS_V1 - 1)}…`;
 }

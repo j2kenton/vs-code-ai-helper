@@ -31,7 +31,7 @@ export interface ReviewCoverageCountsV1 {
 /** The note's text, e.g. "Coverage after this review: 91/133 …". */
 export function formatCoverageAfterReviewNoteV1(counts: ReviewCoverageCountsV1): string {
   const { before, after, verifiedThisRound, provisionalAfter } = counts;
-  const items = (n: number) => `${n} item${n === 1 ? "" : "s"}`;
+  const items = (n: number): string => `${n} item${n === 1 ? "" : "s"}`;
   return (
     `> **Coverage after this review: ${after.settled}/${after.total}.** ` +
     `It was ${before.settled}/${before.total} before this review; this review verified ${items(verifiedThisRound)}. ` +
@@ -45,7 +45,7 @@ export function formatCoverageAfterReviewNoteV1(counts: ReviewCoverageCountsV1):
  * Returns the content unchanged when nothing was verified this round (the counts already agree).
  */
 export function annotateReviewCoverageAfterRoundV1(content: string, counts: ReviewCoverageCountsV1): string {
-  if (counts.verifiedThisRound <= 0) return content;
+  if (counts.verifiedThisRound <= 0) {return content;}
   const eol = content.includes("\r\n") ? "\r\n" : "\n";
   const noteLine = `${COVERAGE_AFTER_REVIEW_MARKER_V1}${eol}${formatCoverageAfterReviewNoteV1(counts)}`;
 
