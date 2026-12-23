@@ -639,6 +639,30 @@ void describe("getAvailableModels", () => {
             ["max", "Max"],
           ]),
           {
+            id: "claude-cli:claude-sonnet-5-6",
+            name: "Sonnet 5.6",
+            providerLabel: "Claude Code (subscription CLI)",
+          },
+          ...claudeCliReasoningVariants("claude-sonnet-5-6", "Sonnet 5.6", [
+            ["low", "Low"],
+            ["medium", "Medium"],
+            ["high", "High"],
+            ["xhigh", "Extra High"],
+            ["max", "Max"],
+          ]),
+          {
+            id: "claude-cli:claude-opus-5-6",
+            name: "Opus 5.6",
+            providerLabel: "Claude Code (subscription CLI)",
+          },
+          ...claudeCliReasoningVariants("claude-opus-5-6", "Opus 5.6", [
+            ["low", "Low"],
+            ["medium", "Medium"],
+            ["high", "High"],
+            ["xhigh", "Extra High"],
+            ["max", "Max"],
+          ]),
+          {
             id: "claude-cli:claude-fable-5-2",
             name: "Fable 5.2",
             providerLabel: "Claude Code (subscription CLI)",
@@ -745,6 +769,58 @@ void describe("getAvailableModels", () => {
         providerModels(models, "OpenAI Codex (subscription CLI)"),
         [
           codexVariant("codex-cli:default", "Codex (CLI default)"),
+          ...codexVariants(
+            "gpt-6.3-astra",
+            "GPT-6.3-Astra",
+            [
+              ["low", "Low"],
+              ["medium", "Medium"],
+              ["high", "High"],
+              ["xhigh", "Extra High"],
+              ["max", "Max"],
+              ["ultra", "Ultra"],
+            ],
+            true
+          ),
+          ...codexVariants(
+            "gpt-6.2-sol",
+            "GPT-6.2-Sol",
+            [
+              ["low", "Low"],
+              ["medium", "Medium"],
+              ["high", "High"],
+              ["xhigh", "Extra High"],
+              ["max", "Max"],
+              ["ultra", "Ultra"],
+            ],
+            false
+          ),
+          ...codexVariants(
+            "gpt-6.2-astra",
+            "GPT-6.2-Astra",
+            [
+              ["low", "Low"],
+              ["medium", "Medium"],
+              ["high", "High"],
+              ["xhigh", "Extra High"],
+              ["max", "Max"],
+              ["ultra", "Ultra"],
+            ],
+            true
+          ),
+          ...codexVariants(
+            "gpt-6.1-terra",
+            "GPT-6.1-Terra",
+            [
+              ["low", "Low"],
+              ["medium", "Medium"],
+              ["high", "High"],
+              ["xhigh", "Extra High"],
+              ["max", "Max"],
+              ["ultra", "Ultra"],
+            ],
+            false
+          ),
           ...codexVariants(
             "gpt-6.1-sol",
             "GPT-6.1-Sol",

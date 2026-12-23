@@ -889,6 +889,24 @@ function createSeededClaudeCliModels(): readonly DiscoveredCliModel[] {
       ["xhigh", "Extra High"],
       ["max", "Max"],
     ]),
+    // Sonnet 5.6 and Opus 5.6: Anthropic's models overview and Claude Code's model configuration page,
+    // checked 2026-12-23 (IDs `claude-sonnet-5-6`, `claude-opus-5-6`; --effort low to max).
+    { model: "claude-sonnet-5-6", name: "Sonnet 5.6" },
+    ...createVariants("claude-sonnet-5-6", "Sonnet 5.6", [
+      ["low", "Low"],
+      ["medium", "Medium"],
+      ["high", "High"],
+      ["xhigh", "Extra High"],
+      ["max", "Max"],
+    ]),
+    { model: "claude-opus-5-6", name: "Opus 5.6" },
+    ...createVariants("claude-opus-5-6", "Opus 5.6", [
+      ["low", "Low"],
+      ["medium", "Medium"],
+      ["high", "High"],
+      ["xhigh", "Extra High"],
+      ["max", "Max"],
+    ]),
     { model: "claude-fable-5-2", name: "Fable 5.2" },
     ...createVariants("claude-fable-5-2", "Fable 5.2", [
       ["low", "Low"],
