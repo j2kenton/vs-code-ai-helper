@@ -974,6 +974,26 @@ void describe("getAvailableModels", () => {
             providerLabel: "Antigravity CLI (subscription CLI)",
           },
           {
+            id: "antigravity-cli:gemini-helium-low",
+            name: "Gemini Helium (Low)",
+            providerLabel: "Antigravity CLI (subscription CLI)",
+          },
+          {
+            id: "antigravity-cli:gemini-helium-medium",
+            name: "Gemini Helium (Medium)",
+            providerLabel: "Antigravity CLI (subscription CLI)",
+          },
+          {
+            id: "antigravity-cli:gemini-helium-high",
+            name: "Gemini Helium (High)",
+            providerLabel: "Antigravity CLI (subscription CLI)",
+          },
+          {
+            id: "antigravity-cli:gemini-helium-xhigh",
+            name: "Gemini Helium (XHigh)",
+            providerLabel: "Antigravity CLI (subscription CLI)",
+          },
+          {
             id: "antigravity-cli:Gemini 3.8 Flash (Low)",
             name: "Gemini 3.8 Flash (Low)",
             providerLabel: "Antigravity CLI (subscription CLI)",

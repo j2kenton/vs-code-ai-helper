@@ -1164,6 +1164,14 @@ void describe("provider CLI contracts", () => {
         expectedModelArg: "Gemini 3.5 Flash (Medium)",
       },
       {
+        // Gemini Helium is seeded under the CLI id Google's Antigravity docs
+        // give (`--model gemini-helium-xhigh`); it is not a legacy slug, so it
+        // must reach agy unchanged rather than be rewritten by an alias.
+        storedId: "antigravity-cli:gemini-helium-xhigh",
+        expectedProvider: "antigravity-cli",
+        expectedModelArg: "gemini-helium-xhigh",
+      },
+      {
         storedId: "kiro-cli:claude-opus-4.6",
         expectedProvider: "kiro-cli",
         expectedModelArg: "claude-opus-4.6",

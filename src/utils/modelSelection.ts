@@ -1852,8 +1852,10 @@ const SEEDED_CLI_MODELS: Readonly<
   // `model` must be the exact string `agy --model` accepts — Antigravity has
   // no separate slug/id form, its CLI takes the human display name verbatim
   // (verified live: `agy --model "Gemini 3.5 Flash (Medium)"` works, while a
-  // slug like `gemini-3.5-flash-medium` fails with "invalid --model"). Keep
-  // these in sync with `agy models`' own output — see cliModelDiscovery.ts.
+  // slug like `gemini-3.5-flash-medium` fails with "invalid --model" on the
+  // builds tested). Newer models Google documents only by CLI id (Gemini
+  // Helium) are seeded under that id. Keep these in sync with `agy models`'
+  // own output — see cliModelDiscovery.ts.
   "antigravity-cli": [
     // Gemini 4 Neon: `agy models` (agy 1.5.12) lists Low/Medium/High/XHigh,
     // and `agy --model "Gemini 4 Neon (Low)"` / "(XHigh)" ran, 2026-11-19.
@@ -1861,6 +1863,15 @@ const SEEDED_CLI_MODELS: Readonly<
     { model: "Gemini 4 Neon (Medium)", name: "Gemini 4 Neon (Medium)" },
     { model: "Gemini 4 Neon (High)", name: "Gemini 4 Neon (High)" },
     { model: "Gemini 4 Neon (XHigh)", name: "Gemini 4 Neon (XHigh)" },
+    // Gemini Helium: Google's Antigravity model page (checked 2026-12-23)
+    // gives the CLI ids gemini-helium-low/-medium/-high/-xhigh ("for example,
+    // `--model gemini-helium-xhigh`"), High being the default. Newer agy
+    // builds take these ids directly; Helium itself needs agy v1.5.32+ and
+    // admin enablement on business plans. Live `agy models` still wins.
+    { model: "gemini-helium-low", name: "Gemini Helium (Low)" },
+    { model: "gemini-helium-medium", name: "Gemini Helium (Medium)" },
+    { model: "gemini-helium-high", name: "Gemini Helium (High)" },
+    { model: "gemini-helium-xhigh", name: "Gemini Helium (XHigh)" },
     // Official model picker / thinking levels, checked 2026-10-21.
     { model: "Gemini 3.8 Flash (Low)", name: "Gemini 3.8 Flash (Low)" },
     { model: "Gemini 3.8 Flash (Medium)", name: "Gemini 3.8 Flash (Medium)" },
