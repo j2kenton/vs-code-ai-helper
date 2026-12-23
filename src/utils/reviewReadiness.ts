@@ -1885,12 +1885,31 @@ export function parseOwnerDecisionsNeededV1(content: string): readonly ParsedOwn
  * task's privacy rule…" raised a card with "Approve plan deviation" recommended. A "None…" that goes on with "but",
  * "however" or "except" describes a real deviation and still counts as one.
  */
+/**
+ * PR #15 review item 1: wording in the explanation after "None" that describes a departure from the plan
+ * ("instead of the planned 10", "used Redis rather than…", "changed the limit from 3 to 5"). When any of it
+ * appears, the text is treated as a real deviation and keeps its card, as before 1.19.9.
+ */
+const DEVIATION_DESCRIPTION_MARKERS_V1: readonly RegExp[] = [
+  /\binstead\b/i,
+  /\brather than\b/i,
+  /\bplanned\b/i,
+  /\b(?:than|from|of|in) the (?:original )?plan\b/i,
+  /\bdeviat/i,
+  /\bfrom\b[^.;]*\bto\b/i,
+  /\b(?:replaced|switched|swapped|substituted|dropped|skipped|omitted|deferred|postponed)\b/i,
+  /\bleft out\b/i,
+  /\bnot (?:implemented|built|done|added|included)\b/i,
+];
+
 export function isNoDeviationStatementV1(text: string): boolean {
   const trimmed = text.replace(/^\*\*|\*\*$/g, "").trim();
   const match = /^(?:none|n\/a|no (?:plan )?deviations?)(?:\s+(?:this round|in this round|here|so far))?\b/i.exec(trimmed);
   if (!match) return false;
   const rest = trimmed.slice(match[0].length);
   if (/^[\s.]*$/.test(rest)) return true;
+  // An explanation that describes a change from the plan is a real deviation, whatever it opened with.
+  if (DEVIATION_DESCRIPTION_MARKERS_V1.some((marker) => marker.test(rest))) return false;
   // Only a sentence break ends the "None" sentence; "None of the …" or "None, but …" are not a bare "None".
   if (!/^\s*[.;:!]/.test(rest)) return /^\s*[—–-]\s/.test(rest) && !/^\s*[—–-]\s*(?:but|however|except)\b/i.test(rest);
   const after = rest.replace(/^\s*[.;:!]+\s*/, "");
