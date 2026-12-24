@@ -344,6 +344,7 @@ import {
   resolveAuthoritativeTaskArtifactPathsV1,
   formatAuthoritativeTaskArtifactGuidanceV1,
 } from "../utils/implementationArtifactResolver";
+import { describeUnmatchedRoundFilesV1 } from "../utils/unmatchedRoundFilesV1";
 import { ensureAiConsent } from "../utils/aiConsent";
 import { checkAndConfirmPromptSize } from "../utils/promptSizeGuard";
 import * as cp from "child_process";
@@ -455,6 +456,7 @@ import {
   ImplReviewLedgerRowV1,
   isImplReviewOnZeroFilesV1,
   resolveLedgerImplReviewFilesV1,
+  listUnattributedRoundFilesV1,
   resolveImplementationReviewScopeV1,
   applyResumedReviewScopeRoutingV1,
   shouldClearImplReviewFilesAfterReviewV1,
@@ -7173,16 +7175,23 @@ export async function rebuildPublishImplReviewFilesV1(
   roundLedger: readonly ImplReviewLedgerRowV1[] | undefined
 ): Promise<PublishImplReviewFilesRebuildV1> {
   const ledgerResult = resolveLedgerImplReviewFilesV1(roundLedger, MAX_ROUND_LEDGER_ENTRIES);
-  if (ledgerResult.established) {
+  // A ledger whose changed files all went unclaimed proves no empty change, so the baseline is asked instead.
+  if (
+    ledgerResult.established &&
+    (ledgerResult.files.length > 0 || listUnattributedRoundFilesV1(roundLedger).length === 0)
+  ) {
     return { kind: "established", files: ledgerResult.files, source: "ledger" };
   }
+  const ledgerSkipReason = ledgerResult.established
+    ? "ledger skipped: it has changed files that no round's report could be matched to"
+    : ledgerResult.reason;
 
   const baselineSha = await readTaskImplementationBaselineShaV1(folderUri);
   if (!baselineSha) {
     return {
       kind: "refused",
       reason: PUBLISH_SCOPE_REFUSAL_REASON_V1,
-      skipReasons: [ledgerResult.reason, "baseline skipped: sidecar missing (.impl-baseline-commit not found)"],
+      skipReasons: [ledgerSkipReason, "baseline skipped: sidecar missing (.impl-baseline-commit not found)"],
     };
   }
   const repoRoot = await resolveGitRepo(workspaceRootUri.fsPath);
@@ -7190,7 +7199,7 @@ export async function rebuildPublishImplReviewFilesV1(
     return {
       kind: "refused",
       reason: PUBLISH_SCOPE_REFUSAL_REASON_V1,
-      skipReasons: [ledgerResult.reason, "baseline skipped: this workspace is not inside a git repository"],
+      skipReasons: [ledgerSkipReason, "baseline skipped: this workspace is not inside a git repository"],
     };
   }
   // The baseline SHA may no longer resolve in the repository (rewritten
@@ -7207,14 +7216,14 @@ export async function rebuildPublishImplReviewFilesV1(
       kind: "refused",
       reason: PUBLISH_SCOPE_REFUSAL_REASON_V1,
       skipReasons: [
-        ledgerResult.reason,
+        ledgerSkipReason,
         `baseline skipped: git diff against ${baselineSha} failed (${message})`,
       ],
     };
   }
   const { files, droppedCount } = gitResult;
   const notes = [
-    ledgerResult.reason,
+    ledgerSkipReason,
     ...(droppedCount > 0 ? [`${droppedCount} changed path(s) outside the workspace were dropped`] : []),
   ];
   return { kind: "established", files, source: "baseline", note: notes.join("; ") };
@@ -7286,7 +7295,7 @@ export async function settleReviewPreflightRefusalV1(input: {
   const command = recovery.command ?? (openFile !== undefined ? "vscode.open" : undefined);
   const args: unknown[] =
     recovery.command !== undefined
-      ? [{ taskFolderPath: input.folderUri.fsPath }]
+      ? [...(recovery.args ?? [{ taskFolderPath: input.folderUri.fsPath }])]
       : openFile !== undefined
         ? [vscode.Uri.file(path.join(input.folderUri.fsPath, openFile))]
         : [];
@@ -7300,9 +7309,17 @@ export async function settleReviewPreflightRefusalV1(input: {
       args,
       noticeText: text,
       actionConsequence:
-        recovery.command !== undefined
+        recovery.consequence ??
+        (recovery.command !== undefined
           ? `${recovery.detail} Choosing it runs it now.`
-          : `${recovery.detail} Choosing it opens the file; nothing else runs.`,
+          : `${recovery.detail} Choosing it opens the file; nothing else runs.`),
+      ...(recovery.alternatives
+        ? { alternatives: recovery.alternatives.map((alternative) => ({ ...alternative, args: [{ taskFolderPath: input.folderUri.fsPath }] })) }
+        : {}),
+      ...(recovery.evidence ? { evidence: recovery.evidence } : {}),
+      ...(recovery.recommendation
+        ? { recommend: { target: "action" as const, reasoning: recovery.recommendation } }
+        : {}),
       doNothingOption: {
         label: "Not now",
         consequence: `Does nothing. ${input.refusal.stageLabel} stays unrun until its changed-file scope can be established.`,
@@ -8077,10 +8094,12 @@ export async function runReviewForFolder(
               : "")
         ).catch(() => undefined);
         if (rebuilt.length === 0) {
+          const unattributed = listUnattributedRoundFilesV1(taskProgress.roundLedger);
           await settleReviewPreflightRefusalV1({
             refusal: buildReviewPreflightRefusalV1({
-              cause: "ledger-proves-empty",
+              cause: unattributed.length > 0 ? "changes-unattributed" : "ledger-proves-empty",
               stageLabel: STAGE_DISPLAY_NAMES[targetStage],
+              unattributed: { taskFolderPath: folderUri.fsPath, stage: targetStage, files: unattributed },
             }),
             folderUri,
             operation: options.operation,
@@ -8101,6 +8120,11 @@ export async function runReviewForFolder(
             cause: "ledger-unproven",
             stageLabel: STAGE_DISPLAY_NAMES[targetStage],
             ledgerReason: ledgerScope.reason,
+            unattributed: {
+              taskFolderPath: folderUri.fsPath,
+              stage: targetStage,
+              files: listUnattributedRoundFilesV1(taskProgress.roundLedger),
+            },
           }),
           folderUri,
           operation: options.operation,
@@ -12687,7 +12711,7 @@ async function buildApplyReviewPromptPartsV1(
       : implementationNotesFull;
   // bugs4 item 19: the latest review's verdict on an owner-evidence gate rides with the review
   // text, appended after the cap so a shrunk review still carries it.
-  const ownerEvidenceVerdictBlock = formatOwnerEvidenceVerdictForRoundV1(reviewContent);
+  const ownerEvidenceVerdictBlock = formatOwnerEvidenceVerdictForRoundV1(reviewContent, planOfRecordNotes);
   const reviewContentCapped =
     (maxReviewChars !== undefined
       ? truncateTextToBudgetV1(reviewContent, maxReviewChars, "the review")
@@ -13080,7 +13104,8 @@ async function flagOwnerEvidenceContradictionAfterRoundV1(
   try {
     const summary = await readNonEmptyText(getImplementationSummaryUri(folderUri));
     if (!summary) return;
-    const contradiction = detectOwnerEvidenceContradictionV1(reviewContent, summary);
+    const planOfRecord = (await readPlanOfRecordV1(folderUri)).text;
+    const contradiction = detectOwnerEvidenceContradictionV1(reviewContent, summary, planOfRecord);
     if (contradiction === undefined) return;
     ownerEvidenceContradictionFoldersV1.add(normalizePath(folderUri.fsPath));
     await offerActionInChatV1({
@@ -17241,12 +17266,20 @@ async function executeImplementationRun(
       // (its report is unusable, so "nothing to fix" was never established),
       // and it produced no edits that would justify clearing the streak.
       if (summaryIssue === undefined) {
+        const editedOutcome = ledgerFilesOutcomeV1();
+        const unmatchedFilesNote = describeUnmatchedRoundFilesV1(
+          editedOutcome.filesChanged,
+          editedOutcome.unattributedFiles,
+          parseReportedFilesChangedV1(summary, { planChecklist, workspaceRoot: workspaceRoot.uri.fsPath })
+        );
+        // Written here, so the ended line is in Chat before any automatic review starts.
         await terminalizeRoundV1(
           implRoundId,
           "completed",
-          ledgerFilesOutcomeV1(),
+          editedOutcome,
           {
             taskFolderUri: folderUri,
+            ...(unmatchedFilesNote ? { unmatchedFilesNote } : {}),
             ...(result.cascadeNoteV1 ? { chatAttributionNote: backupUsedNoteV1(result.cascadeNoteV1, result.storedModelId) } : {}),
             ...(implExtraAttemptIds.length ? { extraAttemptIds: implExtraAttemptIds } : {}),
             extraPatch: (current) => {
@@ -20872,7 +20905,13 @@ export async function buildReviewResumeVariablesV1(
       return { ok: false, warning: `Implementation review resume was not run: changed-file scope could not be established. ${scope.reason}` };
     }
     if (scope.files.length === 0) {
-      return { ok: false, warning: "Implementation review resume was not run: the task ledger proves there are no reviewable implementation files." };
+      const unmatched = listUnattributedRoundFilesV1(progressForScope.roundLedger).length;
+      return {
+        ok: false,
+        warning: unmatched > 0
+          ? `Implementation review resume was not run: ${unmatched} file(s) changed, but none of them could be matched to a round's report. Run the review to be offered adding them.`
+          : "Implementation review resume was not run: the task ledger proves there are no reviewable implementation files.",
+      };
     }
     const written = await writeImplReviewContextPack(
       folderUri,

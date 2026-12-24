@@ -722,6 +722,8 @@ export interface ImplReviewLedgerRowV1 {
    * whatever its `originatingReviewStage`.
    */
   originatingReviewStage?: string;
+  /** Provider attempts the round made; empty on a round that never called one. */
+  attemptIds?: readonly string[];
   mode: "implementation" | "apply-review" | "continuation" | "review";
   state: "scheduled" | "open" | "completed" | "rejected" | "cancelled" | "failed" | "quota-blocked" | "dropped" | "interrupted";
   outcome?: {
@@ -779,6 +781,45 @@ function describeLedgerRowV1(row: ImplReviewLedgerRowV1): string {
   return `round ${row.roundId} (stage ${row.stage ?? "unrecorded"}, mode ${row.mode})`;
 }
 
+/** A round dropped before it called a provider: it cannot have edited anything. */
+function neverRanLedgerRowV1(row: ImplReviewLedgerRowV1): boolean {
+  return (
+    row.state === "dropped" &&
+    row.attemptIds?.length === 0 &&
+    row.outcome?.filesChanged === undefined &&
+    row.outcome?.filesChangedUnknown !== true
+  );
+}
+
+/** A workspace-relative path that is safe to put into review scope. */
+function isSafeReviewPathV1(file: string): boolean {
+  const normalized = file.replace(/\\/g, "/");
+  return normalized.length > 0 && !normalized.startsWith("/") && !/^[A-Za-z]:\//.test(normalized) &&
+    normalized.split("/").every((part) => part !== ".." && part !== ".");
+}
+
+/**
+ * Files that completed code-bearing rounds changed but none of them claimed, so
+ * they are outside review scope. Most-recent round first.
+ */
+export function listUnattributedRoundFilesV1(
+  ledger: readonly ImplReviewLedgerRowV1[] | undefined
+): string[] {
+  const rows = (ledger ?? []).filter((row) => row.state === "completed" && isCodeBearingLedgerRowV1(row));
+  const claimed = new Set<string>();
+  const unclaimed: string[] = [];
+  for (const row of [...rows].reverse()) {
+    const unattributed = new Set(row.outcome?.unattributedFiles ?? []);
+    for (const file of row.outcome?.filesChanged ?? []) {
+      if (!unattributed.has(file)) claimed.add(file);
+    }
+    unclaimed.push(...unattributed);
+  }
+  return [...new Set(unclaimed)].filter(
+    (file) => !claimed.has(file) && isSafeReviewPathV1(file) && !isMachineMaintainedArtifactPathV1(file)
+  );
+}
+
 /** RC3 item 10 (Step 6): result of trying to rebuild `implReviewFiles` from
  * `TaskProgress.roundLedger` alone, without reading the working tree. */
 export type ImplReviewLedgerRebuildResultV1 =
@@ -834,13 +875,13 @@ export function resolveLedgerImplReviewFilesV1(
     };
   }
 
-  const implRows = rows.filter(isCodeBearingLedgerRowV1);
+  const implRows = rows.filter((row) => isCodeBearingLedgerRowV1(row) && !neverRanLedgerRowV1(row));
   if (implRows.length === 0) {
     return {
       established: false,
       reason:
         "ledger skipped: no implementation-mode rounds recorded" +
-        (rows.some((row) => CODE_EDITING_LEDGER_MODES.has(row.mode))
+        (rows.some((row) => CODE_EDITING_LEDGER_MODES.has(row.mode) && !neverRanLedgerRowV1(row))
           ? " at an implementation or review stage (the recorded implementation-mode rows are plan-stage rounds, which edit no code)"
           : "") +
         " — run an Implementation round so the ledger records a change list",
@@ -906,11 +947,7 @@ export function resolveImplementationReviewScopeV1(
       ? { kind: "established", files: tracked, ledgerFiles: [], source: "tracked", reason: ledgerResult.reason }
       : { kind: "unavailable", reason: ledgerResult.reason };
   }
-  const safeLedgerFiles = ledgerResult.files.filter((file) => {
-    const normalized = file.replace(/\\/g, "/");
-    return normalized.length > 0 && !normalized.startsWith("/") && !/^[A-Za-z]:\//.test(normalized) &&
-      normalized.split("/").every((part) => part !== ".." && part !== ".");
-  });
+  const safeLedgerFiles = ledgerResult.files.filter(isSafeReviewPathV1);
   const files = [...new Set([...safeLedgerFiles, ...tracked])];
   return {
     kind: "established",

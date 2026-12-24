@@ -7,7 +7,8 @@ import { formatNotificationTaskLabelV1 } from "../utils/notificationTaskContextV
 import { resolveTaskContext } from "../utils/resolveTaskContext";
 import { TaskCreationStartupReconcilerV1 } from "../state/taskCreationStartupReconcilerV1";
 import { getCanonicalImplementationUri } from "../utils/implementationArtifactResolver";
-import { readTextIfExists, writeTextFileIfUnchangedV1 } from "../utils/fileUtils";
+import { readTextIfExists } from "../utils/fileUtils";
+import { writePlanCarryingEvidenceV1 } from "../utils/writePlanCarryingEvidenceV1";
 import {
   classifyUncheckedChecklistItemsV1,
   settleChecklistItemV1,
@@ -58,7 +59,7 @@ export async function applySettleChecklistItemV1(
   if (settledItemText === undefined) {
     return { kind: "notFound" };
   }
-  if (!(await writeTextFileIfUnchangedV1(planUri, plan, content))) {
+  if (!(await writePlanCarryingEvidenceV1(taskFolderPath, planUri, plan, content))) {
     return { kind: "changedUnderneath" };
   }
   return { kind: "settled", itemText: settledItemText };

@@ -10,6 +10,7 @@ import { describe, it } from "node:test";
 import {
   hasUncertainLedgerProvenanceV1,
   isCodeBearingLedgerRowV1,
+  listUnattributedRoundFilesV1,
   resolveImplementationReviewScopeV1,
   resolveLedgerImplReviewFilesV1,
   type ImplReviewLedgerRowV1,
@@ -221,5 +222,46 @@ void describe("ledger-based scope never adopts unattributed (concurrent) edits",
     const result = resolveLedgerImplReviewFilesV1([row({ roundId: "c", outcome: { filesChanged: THREE } })], 200);
     assert.equal(result.established, true);
     if (result.established) assert.deepEqual(result.files, THREE);
+  });
+});
+
+void describe("a dropped round that never called a provider", () => {
+  const dropped = (overrides: Partial<ImplReviewLedgerRowV1> = {}): ImplReviewLedgerRowV1 =>
+    row({ roundId: "485595c6", state: "dropped", attemptIds: [], outcome: undefined, ...overrides });
+
+  void it("doesn't block a completed row with a change list", () => {
+    assert.deepEqual(resolveLedgerImplReviewFilesV1([dropped(), IMPL_ROW], 200), { established: true, files: THREE });
+  });
+
+  void it("alone, leaves no recorded implementation round", () => {
+    const result = resolveLedgerImplReviewFilesV1([dropped()], 200);
+    assert.match(result.established ? "" : result.reason, /no implementation-mode rounds recorded —/);
+  });
+
+  void it("refuses when it had an attempt, has no attemptIds field, or a completed list is unknown", () => {
+    for (const blocking of [
+      dropped({ attemptIds: ["a1"] }),
+      dropped({ attemptIds: undefined }),
+      row({ roundId: "u", outcome: { filesChangedUnknown: true } }),
+    ]) {
+      assert.equal(resolveLedgerImplReviewFilesV1([blocking, IMPL_ROW], 200).established, false);
+    }
+  });
+});
+
+void describe("listUnattributedRoundFilesV1", () => {
+  void it("leaves out claimed, unsafe and machine-maintained files, and rounds that did not complete", () => {
+    const rows = [
+      row({ roundId: "a", outcome: { filesChanged: ["src/a.ts", "src/b.ts"], unattributedFiles: ["src/a.ts", "src/b.ts"] } }),
+      row({
+        roundId: "b",
+        outcome: {
+          filesChanged: ["src/a.ts", "../x.ts", "pnpm-lock.yaml"],
+          unattributedFiles: ["../x.ts", "pnpm-lock.yaml"],
+        },
+      }),
+      row({ roundId: "c", state: "failed", outcome: { filesChanged: ["src/f.ts"], unattributedFiles: ["src/f.ts"] } }),
+    ];
+    assert.deepEqual(listUnattributedRoundFilesV1(rows), ["src/b.ts"]);
   });
 });

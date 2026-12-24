@@ -70,6 +70,16 @@ void describe("settleChecklistItemV1", () => {
   });
 });
 
+void describe("settleChecklistItemV1 on a ticked item", () => {
+  const plan = "<!-- ensemble:implementation-checklist -->\n\n- [x] Done already\n";
+
+  void it("leaves it alone unless the owner-decision setting asks, then keeps the tick", () => {
+    assert.equal(settleChecklistItemV1(plan, "Done already", "exclude", "n").settledItemText, undefined);
+    const settled = settleChecklistItemV1(plan, "Done already", "exclude", "n", { excludeTicked: true });
+    assert.match(settled.content, /^- \[x\] Done already — Excluded by you: n\. <!-- ensemble:excluded -->$/m);
+  });
+});
+
 void describe("hand-off card Advance offer", () => {
   const base = { canonicalId: "c", taskFolderPath: "/t", stage: "impl-high-review" as const, reason: "r" };
 

@@ -499,6 +499,35 @@ function reportedPathKeyV1(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
 }
 
+/**
+ * The snapshot keys the reported names stand for: the exact path first, else a
+ * name with no `/` when exactly one changed file has it.
+ */
+function matchReportedToSnapshotV1(
+  snapshotFiles: readonly string[],
+  reportedFiles: readonly string[]
+): Set<string> {
+  const keys = new Set(snapshotFiles.map(reportedPathKeyV1));
+  const byName = new Map<string, string[]>();
+  for (const key of keys) {
+    const name = key.slice(key.lastIndexOf("/") + 1);
+    byName.set(name, [...(byName.get(name) ?? []), key]);
+  }
+  const matched = new Set<string>();
+  for (const reported of reportedFiles) {
+    const key = reportedPathKeyV1(reported);
+    if (keys.has(key)) {
+      matched.add(key);
+      continue;
+    }
+    const named = key.includes("/") ? undefined : byName.get(key);
+    if (named?.length === 1) {
+      matched.add(named[0]!);
+    }
+  }
+  return matched;
+}
+
 /** One `## Files Changed` entry the parser looked at and refused to adopt. */
 export interface RejectedReportedFileEntryV1 {
   /** The entry's leading token as written (never the description after it). */
@@ -519,6 +548,13 @@ export interface ReportedFilesChangedV1 {
   readonly paths: string[];
   readonly rejected: RejectedReportedFileEntryV1[];
   readonly entryCount: number;
+  /**
+   * Further backticked paths named after a bullet's leading token. Kept apart
+   * from `paths`: one that matches no changed file is ignored silently.
+   */
+  readonly laterPaths?: string[];
+  /** The bold or italic labels that bullets started with instead of a path. */
+  readonly labels?: string[];
 }
 
 /** Options for {@link parseReportedFilesChangedV1}. */
@@ -705,7 +741,22 @@ function findClosingBracketV1(text: string): number {
 type FileEntryParseV1 =
   | { readonly kind: "path"; readonly token: string; readonly candidate: string; readonly decode: boolean }
   | { readonly kind: "rejected"; readonly token: string; readonly reason: string }
+  | { readonly kind: "label"; readonly token: string }
   | { readonly kind: "skip" };
+
+const LEADING_EMPHASIS_V1 = /^(\*\*|__|\*|_)(?=\S)(.*?\S)\1(?=$|[\s:;,)—–-]|\.(?:\s|$))/;
+
+function looksLikeFilePathV1(token: string): boolean {
+  const bare = token.replace(/(?:#L\d+.*|(?::\d+){1,2})$/, "");
+  return !/[\s()[\]{}<>*]/.test(bare) && (bare.includes("/") || /\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*$/.test(bare));
+}
+
+/** Every backticked file-like token in a bullet. */
+function backtickedPathTokensV1(entry: string): string[] {
+  return [...entry.matchAll(/`([^`]+)`/g)]
+    .map((match) => match[1]!)
+    .filter((token) => !token.endsWith("/") && looksLikeFilePathV1(token));
+}
 
 /** Split a `## Files Changed` bullet into its leading destination token. */
 function parseFileEntryV1(entry: string): FileEntryParseV1 {
@@ -741,9 +792,22 @@ function parseFileEntryV1(entry: string): FileEntryParseV1 {
     return { kind: "path", token, candidate: destination, decode: true };
   }
   const backticked = /^`([^`]+)`/.exec(entry);
-  const raw = backticked
+  let raw = backticked
     ? backticked[1]!
     : (/^\S+/.exec(entry)?.[0] ?? "").replace(/[,:;]+$/, "");
+  // A path is checked for first, so `__init__.py` is never read as italics.
+  if (!backticked && !looksLikeFilePathV1(raw)) {
+    const emphasis = LEADING_EMPHASIS_V1.exec(entry);
+    if (emphasis) {
+      const inner = emphasis[2]!.replace(/:+$/, "").replace(/^`([^`]+)`$/, "$1");
+      if (!looksLikeFilePathV1(inner)) {
+        return { kind: "label", token: emphasis[0] };
+      }
+      raw = inner;
+    } else if (/^\*\*(?![*/])/.test(raw)) {
+      return { kind: "label", token: raw };
+    }
+  }
   const candidate = raw.trim();
   if (candidate.length === 0) {
     return { kind: "skip" };
@@ -805,6 +869,8 @@ export function parseReportedFilesChangedV1(
   const paths: string[] = [];
   const rejected: RejectedReportedFileEntryV1[] = [];
   let entryCount = 0;
+  const later: string[] = [];
+  const labels: string[] = [];
   for (let i = heading.line + 1; i < next; i++) {
     const line = lines[i];
     if (!line || line.fenced) {
@@ -829,6 +895,26 @@ export function parseReportedFilesChangedV1(
       rejected.push({ entry: parsed.token, reason: parsed.reason });
       continue;
     }
+    let usable = 0;
+    if (!entry.startsWith("[")) {
+      for (const token of backtickedPathTokensV1(entry)) {
+        const other = resolveReportedDestinationV1(token, {
+          decode: false,
+          workspaceRoot: expectations.workspaceRoot,
+        });
+        if (!("reject" in other)) {
+          usable += 1;
+          later.push(other.path);
+        }
+      }
+    }
+    if (parsed.kind === "label") {
+      labels.push(parsed.token);
+      if (usable === 0) {
+        rejected.push({ entry: parsed.token, reason: "a label, with no file path the report could be matched by" });
+      }
+      continue;
+    }
     const resolved = resolveReportedDestinationV1(parsed.candidate, {
       decode: parsed.decode,
       workspaceRoot: expectations.workspaceRoot,
@@ -839,7 +925,22 @@ export function parseReportedFilesChangedV1(
       paths.push(resolved.path);
     }
   }
-  return { paths, rejected, entryCount };
+  const seen = new Set(paths.map(reportedPathKeyV1));
+  const laterPaths = later.filter((path) => {
+    const key = reportedPathKeyV1(path);
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+  return {
+    paths,
+    rejected,
+    entryCount,
+    ...(laterPaths.length > 0 ? { laterPaths } : {}),
+    ...(labels.length > 0 ? { labels } : {}),
+  };
 }
 
 /**
@@ -859,7 +960,10 @@ export function describeUnparsedFilesChangedReportV1(
     reported === undefined ||
     reported.paths.length > 0 ||
     reported.rejected.length === 0 ||
-    snapshotFiles.length === 0
+    snapshotFiles.length === 0 ||
+    // A labelled report is named by the round's ended line instead.
+    reported.labels !== undefined ||
+    matchReportedToSnapshotV1(snapshotFiles, reported.laterPaths ?? []).size > 0
   ) {
     return undefined;
   }
@@ -955,7 +1059,7 @@ export function attributeImplementationRoundFilesV1(
   if (reportedFiles === undefined) {
     return { attributed: [], unattributed: [...snapshotFiles] };
   }
-  const reported = new Set(reportedFiles.map(reportedPathKeyV1));
+  const reported = matchReportedToSnapshotV1(snapshotFiles, reportedFiles);
   const attributed: string[] = [];
   const unattributed: string[] = [];
   for (const file of snapshotFiles) {
@@ -1002,7 +1106,13 @@ export function resolveCompletedRoundAttributionV1(
     planChecklist: input.planChecklist,
     workspaceRoot: input.workspaceRoot,
   });
-  return { reported, ...attributeImplementationRoundFilesV1(input.filesChanged, reported?.paths) };
+  return {
+    reported,
+    ...attributeImplementationRoundFilesV1(
+      input.filesChanged,
+      reported && [...reported.paths, ...(reported.laterPaths ?? [])]
+    ),
+  };
 }
 
 /**

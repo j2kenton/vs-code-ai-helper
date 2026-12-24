@@ -670,6 +670,113 @@ void describe("runReviewForFolder — unchanged-tree guard at the command bounda
   });
 });
 
+void describe("runReviewForFolder — changed files no round's report was matched to", () => {
+  void it("names that cause, offers to add exactly those files, ignores the dropped round and calls no provider", async () => {
+    const name = `unattributed-${Math.floor(Math.random() * 1e9)}`;
+    const folderPath = path.join(REAL_ROOT, "plans", name);
+    fs.mkdirSync(folderPath, { recursive: true });
+    const files = ["src/a.ts", "src/b.ts"];
+    const at = "2026-01-01T00:00:00.000Z";
+    const round = { stage: "impl", mode: "implementation", startedAt: at, endedAt: at };
+    const progress = {
+      taskFolder: name,
+      currentStage: "impl",
+      status: "active",
+      createdAt: at,
+      updatedAt: at,
+      ownership: {
+        metaRoot: path.dirname(folderPath),
+        projectRoot: path.dirname(folderPath),
+        workspaceRoot: REAL_ROOT,
+        boundAt: at,
+        state: "resolved",
+      },
+      roundLedger: [
+        {
+          ...round,
+          roundId: "done-round",
+          attemptIds: ["done-round"],
+          state: "completed",
+          outcome: { filesChanged: files, unattributedFiles: files },
+        },
+        { ...round, roundId: "485595c6", attemptIds: [], state: "dropped" },
+      ],
+    };
+    fs.writeFileSync(path.join(folderPath, "task-progress.json"), JSON.stringify(progress, null, 2), "utf8");
+    fs.writeFileSync(path.join(folderPath, "task.md"), "# Task\n\nDo the thing.\n", "utf8");
+    fs.writeFileSync(path.join(folderPath, "plan.md"), "# Plan\n\n1. Do the thing.\n", "utf8");
+    fs.writeFileSync(path.join(folderPath, "plan-final.md"), "# Implementation\n\nDone.\n", "utf8");
+    const fsBridge = installFsBridge();
+    const wsStub = installWorkspaceFoldersStub();
+    const recorder = installNotificationRecorder();
+    let modelResolutions = 0;
+    const patches: Patched[] = [
+      patch(modelSelectionModule, "resolveModelForStage", () => {
+        modelResolutions += 1;
+        return Promise.reject(new Error("must not reach a provider"));
+      }),
+      patch(runLogModule, "writeRunLog", () => Promise.resolve(undefined)),
+    ];
+    const probe: { dispatched: boolean; preflightRefusal?: ReviewPreflightRefusalV1 } = { dispatched: false };
+    try {
+      await runReviewForFolder(
+        vscode.Uri.file(REAL_ROOT),
+        vscode.Uri.file(folderPath),
+        { uri: vscode.Uri.file(REAL_ROOT), name: "root", index: 0 },
+        "impl",
+        true,
+        { dispatchProbe: probe }
+      );
+      const refusal = probe.preflightRefusal;
+      assert.equal(refusal?.cause, "changes-unattributed", `got: ${JSON.stringify(recorder.notifications)}`);
+      assert.match(refusal?.reason ?? "", /2 file\(s\) changed/);
+      assert.ok(!JSON.stringify(refusal).includes("485595c6"));
+      assert.equal(refusal?.recovery.label, "Add the 2 changed files and run the review");
+      assert.equal(refusal?.recovery.command, "vs-code-ai-helper.resolvePartialReviewScopeV1");
+      assert.deepEqual((refusal?.recovery.args?.[0] as { missingFiles: string[] }).missingFiles, files);
+      assert.equal(modelResolutions, 0);
+    } finally {
+      for (const p of patches.reverse()) { p.restore(); }
+      recorder.restore();
+      wsStub.restore();
+      fsBridge.restore();
+    }
+  });
+});
+
+void describe("the refusal card for unmatched files", () => {
+  const build = (cause: "changes-unattributed" | "ledger-unproven", count: number) =>
+    buildReviewPreflightRefusalV1({
+      cause,
+      stageLabel: "High-Level Code Review",
+      unattributed: {
+        taskFolderPath: "/t",
+        stage: "impl-high-review",
+        files: Array.from({ length: count }, (_, i) => `src/f${i}.ts`),
+      },
+    });
+
+  void it("keeps 'Add' recommended above the cap and states the limit", () => {
+    const { recovery } = build("changes-unattributed", 66);
+    assert.equal(recovery.label, "Add the 66 changed files and run the review");
+    assert.match(recovery.recommendation ?? "", /Nothing is in scope yet/);
+    assert.match(recovery.consequence ?? "", /at most 40 of the 66 files and the rest will be reported as missing/);
+    assert.match(recovery.consequence ?? "", /edited by hand/);
+    assert.deepEqual(recovery.alternatives?.map((a) => a.label), ["Run Implementation"]);
+  });
+
+  void it("names a single file in the singular", () => {
+    assert.equal(build("changes-unattributed", 1).recovery.label, "Add the 1 changed file and run the review");
+  });
+
+  void it("an unproven ledger with unmatched files offers 'Add' with the warning; with none it keeps today's card", () => {
+    assert.match(build("ledger-unproven", 2).recovery.consequence ?? "", /can't prove the list is complete/);
+    const plain = build("ledger-unproven", 0).recovery;
+    assert.equal(plain.label, "Run Implementation");
+    assert.equal(plain.consequence, undefined);
+  });
+});
+
 void describe("rerunReviewAfterUnchangedTreeCardV1 — the unchanged-tree card's sole bypass (RC3 item 13)", () => {
   void it("dispatches exactly one real review, bypassing the guard, when invoked with the card's args", async () => {
     const { folderPath } = await makeUnchangedTreeTaskFolder(`bypass-command-${Math.floor(Math.random() * 1e9)}`);

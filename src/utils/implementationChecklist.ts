@@ -2362,7 +2362,9 @@ export function settleChecklistItemV1(
   planOfRecord: string,
   itemText: string,
   mode: "tick" | "exclude",
-  note: string
+  note: string,
+  /** `excludeTicked`: let 'exclude' match a ticked item too, keeping its tick (an owner decision). */
+  options?: { readonly excludeTicked?: boolean }
 ): SettleChecklistItemResultV1 {
   const key = normalizeChecklistItemTextV1(itemText);
   const cleanNote = note.replace(/\s+/g, " ").trim().replace(/\.$/, "");
@@ -2377,7 +2379,7 @@ export function settleChecklistItemV1(
         ITEM_LINE,
         (whole, open: string, state: string, close: string, text: string, trailing: string) => {
           if (
-            state !== " " ||
+            (state !== " " && !(mode === "exclude" && options?.excludeTicked)) ||
             /^[ \t]/.test(open) ||
             isExcludedChecklistItemText(text) ||
             normalizeChecklistItemTextV1(text) !== key
@@ -2397,6 +2399,15 @@ export function settleChecklistItemV1(
     content: settledItemText !== undefined ? `${prefix}${mergedRegion}` : planOfRecord,
     settledItemText,
   };
+}
+
+/** Whether the item named is already marked excluded, with or without a note after its text. */
+export function isChecklistItemAlreadyExcludedV1(planOfRecord: string, itemText: string): boolean {
+  const key = normalizeChecklistItemTextV1(itemText);
+  return itemsInLatestRendering(planOfRecord).some((item) => {
+    const text = normalizeChecklistItemTextV1(item.text);
+    return item.excluded && !item.nested && (text === key || text.startsWith(`${key} — `));
+  });
 }
 
 /**

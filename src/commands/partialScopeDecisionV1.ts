@@ -52,10 +52,14 @@ export async function readPartialScopeAcceptanceV1(
 async function carryOutResolutionLockedV1(arg: ResolvePartialReviewScopeArgV1): Promise<void> {
   const folderUri = vscode.Uri.file(arg.taskFolderPath);
   const nowIso = new Date().toISOString();
+  let added = arg.missingFiles.length;
   if (arg.action === "addAndRereview") {
-    await patchTaskProgressStrictV1(folderUri, (progress) => updateImplReviewFiles(progress, [...arg.missingFiles]), {
+    const saved = await patchTaskProgressStrictV1(folderUri, (progress) => updateImplReviewFiles(progress, [...arg.missingFiles]), {
       skipLock: true,
     });
+    // The scope is capped, so count what was saved, not what was asked for.
+    const scope = new Set(saved?.implReviewFiles ?? arg.missingFiles);
+    added = arg.missingFiles.filter((file) => scope.has(file)).length;
   } else {
     const record: PartialScopeAcceptanceV1 = {
       stage: arg.stage,
@@ -72,7 +76,7 @@ async function carryOutResolutionLockedV1(arg: ResolvePartialReviewScopeArgV1): 
     role: "assistant",
     text:
       arg.action === "addAndRereview"
-        ? `Added ${arg.missingFiles.length} changed file(s) to this review's scope. Running the review again.`
+        ? `Added ${added < arg.missingFiles.length ? `${added} of the ${arg.missingFiles.length} changed files` : `${added} changed file(s)`} to this review's scope. Running the review again.`
         : `Accepted the partial scope (${arg.missingFiles.length} changed file(s) not reviewed). Running the review again so its score can count.`,
     stage: arg.stage,
     at: nowIso,

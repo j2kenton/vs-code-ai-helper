@@ -232,4 +232,30 @@ void describe("rebuildPublishImplReviewFilesV1 refusal provenance", () => {
     assert.match(log, /Source: task-start baseline diff\./);
     assert.match(log, /Notes: .*retention cap/);
   });
+
+  void it("a ledger with only unmatched files falls back to the task-start baseline, not an empty scope", async () => {
+    const workspaceRoot = mkTmp("ensemble-publish-scope-unmatched-");
+    initRepo(workspaceRoot);
+    fs.writeFileSync(path.join(workspaceRoot, "a.ts"), "a\n");
+    git(workspaceRoot, "add", "a.ts");
+    git(workspaceRoot, "commit", "-q", "-m", "baseline");
+    const baselineSha = git(workspaceRoot, "rev-parse", "HEAD").trim();
+    fs.writeFileSync(path.join(workspaceRoot, "b.ts"), "b\n");
+    stubBaselineSidecar(baselineSha);
+    const folderUri = vscode.Uri.file(mkTmp("ensemble-publish-scope-task-"));
+
+    const result = await rebuildPublishImplReviewFilesV1(folderUri, vscode.Uri.file(workspaceRoot), [
+      {
+        roundId: "r",
+        stage: "impl",
+        mode: "implementation",
+        state: "completed",
+        outcome: { filesChanged: ["b.ts"], unattributedFiles: ["b.ts"] },
+      },
+    ]);
+    assert.equal(result.kind, "established");
+    if (result.kind !== "established") return;
+    assert.equal(result.source, "baseline");
+    assert.deepEqual(result.files, ["b.ts"]);
+  });
 });

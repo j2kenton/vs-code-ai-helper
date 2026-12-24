@@ -168,12 +168,28 @@ export function explicitProviderUsageLimitLineV1(text: string | undefined): stri
   return undefined;
 }
 
+const CLAUDE_USAGE_LIMIT_LINE_V1 = /^You(?:'|’)ve hit your ([A-Za-z0-9][A-Za-z0-9 -]{0,30}?) limit(?:\s*·\s*resets\s+(.+))?$/;
+
+/**
+ * Claude Code's "You've hit your 5-hour limit · resets 1pm (…)", only when it
+ * is the whole of the last non-empty line of `text`.
+ */
+export function claudeUsageLimitLineV1(text: string | undefined): string | undefined {
+  const last = (text ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean).pop();
+  return last !== undefined && CLAUDE_USAGE_LIMIT_LINE_V1.test(last) ? last : undefined;
+}
+
 /**
  * A plain-words statement of a usage limit for the failure message, naming the
  * window when the provider did ("Kimi Code CLI's 5-hour usage limit is used up;
  * it resets when the window ends."). Never mentions signing in.
  */
 export function describeExplicitUsageLimitV1(providerLabel: string, limitLine: string): string {
+  const claude = CLAUDE_USAGE_LIMIT_LINE_V1.exec(limitLine);
+  if (claude) {
+    const resetsAt = claude[2] ? `it resets ${claude[2]}` : "check the provider for when it resets";
+    return `${providerLabel}'s ${claude[1]} usage limit is used up; ${resetsAt}.`;
+  }
   const windowMatch = /(\d+)[\s-]*(hour|minute|day|week)/i.exec(limitLine);
   const windowWord = windowMatch ? `${windowMatch[1]}-${windowMatch[2]!.toLowerCase()} ` : "";
   const resets = /reset/i.test(limitLine) && windowMatch

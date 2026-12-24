@@ -178,6 +178,27 @@ void describe("bugs5 Step 23: Owner decisions needed parser and card generator",
     assert.strictEqual(reject?.planAction, undefined);
   });
 
+  void it("reads each quoted plan item whole, backticks and all", () => {
+    const items = (...planLines: string[]): readonly string[] | undefined =>
+      parseOwnerDecisionsNeededV1(
+        ["## Owner decisions needed", "### x", "Problem: p", ...planLines, "Options:", "- Drop [exclude] — dropped"].join("\n")
+      )[0]!.options[0]!.planAction?.items;
+    const full = "Add the rows for the renamed fix option to `decisionOptionResumeKindTableV1.test.ts`.";
+    assert.deepStrictEqual(items(`Plan items: \`${full}\``), [full]);
+    assert.deepStrictEqual(items(`Plan items: \`${full}\`.`), [full]);
+    assert.deepStrictEqual(items("Plan items: `A` and `B`"), ["A", "B"]);
+    assert.deepStrictEqual(items("Plan items: `A` (Step 3) and `B`"), ["A", "B"]);
+    assert.deepStrictEqual(items("Plan items: `Run `pnpm test` and `pnpm lint`` (Step 3)."), [
+      "Run `pnpm test` and `pnpm lint`",
+    ]);
+    assert.deepStrictEqual(items(`Plan items: \`\` ${full} \`\``), [full]);
+    assert.deepStrictEqual(items("Plan items: `` Edit `a.ts` `` and `` B ``"), ["Edit `a.ts`", "B"]);
+    assert.deepStrictEqual(items("Plan items: `Edit `foo.ts``"), ["Edit `foo.ts`"]);
+    assert.deepStrictEqual(items("Plan items: `Update `a.ts`, `b.ts``"), ["Update `a.ts`, `b.ts`"]);
+    assert.deepStrictEqual(items("Plan items: `Update `a.ts``, `Delete `b.ts``"), ["Update `a.ts`", "Delete `b.ts`"]);
+    assert.deepStrictEqual(items("Plan items:", "- `Edit `a.ts``", "- `Edit `b.ts``"), ["Edit `a.ts`", "Edit `b.ts`"]);
+  });
+
   void it("parses ## Plan deviations bullets, and skips 'None'", () => {
     const deviations = parsePlanDeviationsV1(
       [
@@ -272,6 +293,53 @@ void describe("bugs5 Step 23: the owner-decision command records the answer with
     "- [ ] Adopt the admission token",
     "- [ ] Final verification",
   ].join("\n");
+
+  async function decideAndReadChat(plan: string, name: string, items: string[]): Promise<{ plan: string; chat: string }> {
+    patchReadFile();
+    const folder = makeTask(name, plan);
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const chatStore = require("../utils/chatHistoryStore") as Record<string, unknown>;
+    const originalAppend = chatStore["appendChatMessageV1"];
+    const messages: string[] = [];
+    chatStore["appendChatMessageV1"] = (_folder: string, message: { text: string }) => {
+      messages.push(message.text);
+      return Promise.resolve();
+    };
+    try {
+      await executeOwnerPlanDecisionLockedV1({
+        taskFolderPath: folder,
+        stage: "impl",
+        blockerId: "renamed-fix-option-row",
+        optionId: "accept",
+        optionLabel: "Accept that no row is needed",
+        planAction: { kind: "exclude", items },
+      });
+    } finally {
+      chatStore["appendChatMessageV1"] = originalAppend;
+    }
+    return { plan: readPlan(folder), chat: messages.join("\n") };
+  }
+
+  const ROW_ITEM = "Add the rows for the renamed fix option to `decisionOptionResumeKindTableV1.test.ts`.";
+
+  void it("excludes a ticked item the owner drops, keeping its tick", async () => {
+    const result = await decideAndReadChat(`# Plan\n- [x] ${ROW_ITEM}\n- [ ] Other`, "exec-ticked", [ROW_ITEM]);
+    const line = result.plan.split("\n").find((l) => l.includes(ROW_ITEM));
+    assert.ok(line?.startsWith("- [x] ") && line.includes("<!-- ensemble:excluded -->"), line);
+    assert.match(result.chat, /Excluded 1 plan item/);
+  });
+
+  void it("says which named item was not found, beside the one it excluded", async () => {
+    const result = await decideAndReadChat(PLAN, "exec-partly", ["Mint the admission token", "No such item"]);
+    assert.match(result.chat, /Excluded 1 plan item/);
+    assert.match(result.chat, /"No such item" was not found in plan-final\.md, so it was not dropped and still counts/);
+  });
+
+  void it("never describes a missing item as excluded", async () => {
+    const result = await decideAndReadChat(PLAN, "exec-missing", ["No such item"]);
+    assert.match(result.chat, /was not dropped and still counts/);
+    assert.ok(!result.chat.includes("Excluded"), result.chat);
+  });
 
   void it("excludes the named items with a dated owner note, and records the supersession for both implementation reviews", async () => {
     patchReadFile();

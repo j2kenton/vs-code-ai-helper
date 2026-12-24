@@ -1,0 +1,12 @@
+## Files Changed
+- **Items 1–2, 4–5 (Steps 1–3):** `runPublishChecks.ts`, `runLintingFixes.ts`, `publishChecksFailureNoticeV1.ts`, `interruptedRecovery{Plan,State}V1.ts`, `operationNotificationBridge.ts`, `recommendationCasesV1.test.ts`
+- **Item 6:** `resumeActionPlanV1.ts`, `resumeTask.ts`
+- **Item 7:** `publishReviewCardV1.ts` (new), `reviewActions.ts`, `roundLedgerV1.ts`, `checkAndReviewPublish.ts`
+- **Item 8:** `publishChecksOutcomeV1.ts`, `publishChecksFailureNoticeV1.ts`, `runPublishChecks.ts`
+- **Item 9:** `reviewActions.ts`
+- **Item 10:** `completionLint.ts`
+- **Items 2 and 3:** `moveOnSummaryV1.ts` and `moveOnSummaryLoaderV1.ts` (new), `reviewScopeGapV1.ts`, `reviewEscalation.ts`, `decideOpenPlanItemsV1.ts`, `partialScopeDecisionV1.ts`, `implementationChecklist.ts`
+- **Items 12–13:** `modelSelection.ts`, `settingsView.ts`, `applyCurrentStageAction.ts`, `generatePlanWithAI.ts`, `chatWithStage.ts`, `buildOutputLocationsV1.ts` (new), `promptTemplates.ts`, two prompt templates
+- **Items 14–18:** `reviewReadiness.ts`, `implementationTypeCheckHandOffV1.ts`, `taskTreeProvider.ts`, `testsRefusedV1.ts`, `resumeStartedNothingV1.ts` (new), `taskInventory.ts`, `ownerPlanDecisionCommandV1.ts`
+- **Items 19–24:** `package.json`, `extension.ts`, `workAdmissionRouteInventoryV1.ts`, `foreignTaskArtifactContainmentV1.ts`, `gitRepoInfo.ts`, `commitAndPushTask.ts`
+- **Tests:** new and updated files under `src/test/`

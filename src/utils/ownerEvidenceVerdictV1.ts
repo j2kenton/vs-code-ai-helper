@@ -7,6 +7,11 @@
  *
  * Pure text functions: nothing here reads files or posts anything.
  */
+import {
+  isChecklistItemAlreadyExcludedV1,
+  listPlanItemStepOwnersV1,
+  listStepNumbersNamedInTextV1,
+} from "./implementationChecklist";
 
 export interface OwnerEvidenceVerdictV1 {
   readonly state: "satisfied" | "unmet";
@@ -16,9 +21,131 @@ export interface OwnerEvidenceVerdictV1 {
 
 const BLOCKERS_BLOCK_RE = /<!--\s*blockers:start\s*-->([\s\S]*?)<!--\s*blockers:end\s*-->/i;
 const OWNER_EVIDENCE_BLOCKER_RE = /\bowner[- ]evidence\b/i;
+/** Verbs that act on the gate ("satisfies the gate") and states it can be in ("is met"). */
+const ACTIVE_VERBS_V1 = ["satisfy", "satisfies", "satisfied", "meet", "meets", "fulfils", "fulfilled"];
+const STATE_WORDS_V1 = ["satisfied", "met", "recorded", "present"];
+/** @internal exported for testing */
+export const OWNER_EVIDENCE_VERBS_V1: readonly string[] = [...new Set([...ACTIVE_VERBS_V1, ...STATE_WORDS_V1])];
+
+const anyOf = (words: readonly string[]): string => `(?:${words.join("|")})`;
+
 /** "task.md now satisfies the owner-preservation prerequisite", "the gate is satisfied", … */
-const SATISFIED_RE =
-  /\b(?:now\s+)?(?:satisf(?:ies|ied|y)|meets?|fulfil(?:s|led))\b[^.\n]{0,120}\b(?:owner|evidence|prerequisite|gate)\b|\b(?:owner|evidence|prerequisite|gate)\b[^.\n]{0,120}\b(?:is|are|now)\s+(?:satisfied|met|recorded|present)\b/i;
+const SATISFIED_RE = new RegExp(
+  `\\b(?:now\\s+)?${anyOf(ACTIVE_VERBS_V1)}\\b[^.\\n]{0,120}\\b(?:owner|evidence|prerequisite|gate)\\b` +
+    `|\\b(?:owner|evidence|prerequisite|gate)\\b[^.\\n]{0,120}\\b(?:is|are|now)\\s+${anyOf(STATE_WORDS_V1)}\\b`,
+  "i"
+);
+
+const GATE_NOUN = "(?:owner|approval|yes|evidence|prerequisite|gate|decision)\\b";
+/** "no owner yes", "without the evidence", "the approval is still pending". */
+const MISSING_NOUN_RE = new RegExp(
+  `\\b(?:no|none\\s+of|without|lacks|missing|awaiting|pending)\\b(?:\\s+[\\w'’-]+){0,2}?\\s+${GATE_NOUN}` +
+    `|\\b${GATE_NOUN}(?:\\s+[\\w'’-]+){0,3}?\\s+(?:is|are|remains?)\\s+(?:still\\s+)?(?:missing|pending|awaited)\\b`,
+  "i"
+);
+/** Any negation ahead of the verb in the same clause, however many words lie between. */
+const NEGATED_VERB_RE = new RegExp(
+  "(?:\\b(?:not|never|no|none|neither|nor|nothing|nobody|cannot|without|lacks?|fails? to|failed to|unable to|yet to)\\b" +
+    "|n['’]t\\b)" +
+    `.*\\b${anyOf(OWNER_EVIDENCE_VERBS_V1)}\\b` +
+    `|\\b${anyOf(OWNER_EVIDENCE_VERBS_V1)}\\s+(?:by\\s+)?(?:no|none|nothing|neither|nobody)\\b`,
+  "i"
+);
+/** A condition ahead of the verb, trailing it, or opening a phrase after a comma or colon. */
+const CONDITIONAL_RE = new RegExp(
+  `\\b(?:until|unless|before|if|once|whether)\\b[^,]*?\\b${anyOf(OWNER_EVIDENCE_VERBS_V1)}\\b` +
+    `|\\b${anyOf(OWNER_EVIDENCE_VERBS_V1)}\\b[^,:]*?\\b(?:if|once|until|unless)\\b` +
+    "|(?:^\\W*|[,:]\\s*(?:(?:and|but)\\s+)?(?:(?:only|not)\\s+)?)(?:if|once|until|unless)\\b",
+  "i"
+);
+const GATE_NOUN_RE = new RegExp(`\\b${GATE_NOUN}`, "i");
+const EVIDENCE_VERB_RE = new RegExp(`\\b${anyOf(OWNER_EVIDENCE_VERBS_V1)}\\b`, "i");
+
+/** A word that can begin a clause of its own, as opposed to "so far" or "since then". */
+const NEW_SUBJECT =
+  "(?=\\s+(?:the|this|that|these|those|it|its|a|an|all|both|each|every|there|we|they|step|item|taskmd" +
+  "|owner|gate|evidence|prerequisite|no|none|nothing|neither)\\b)";
+const CLAUSE_JOINER_RE = new RegExp(
+  "(?:,?\\s*\\b(?:and|but|so|because|although|though|whereas|now that)\\b" +
+    `|,\\s*(?:since|as|while|yet)\\b|\\s*:|\\s+[—–-])${NEW_SUBJECT}`,
+  "gi"
+);
+const FINITE_VERB_RE =
+  /\b(?:is|are|was|were|be|been|has|have|had|does|do|did|can|could|will|would|may|might|must|should|remains?|blocks|holds|stands|applies|needs|satisfies|satisfied|meets|met|recorded|present)\b|n['’]t\b/i;
+/** A condition still running at a joiner also covers what follows it. */
+const OPEN_CONDITION_RE = /\b(?:until|unless|before|if|once|whether)\b[^,]*$/i;
+/** "With no other blockers, the gate …": the opening phrase negates nothing in the main clause. */
+const OPENING_PHRASE_RE = new RegExp(
+  `^\\W*(?:with|after|although|though|while|since|as|because)\\b[^,]*,${NEW_SUBJECT}`,
+  "i"
+);
+
+/** Splits only after something that reads as a whole clause, so one subject keeps its verb. */
+function clausesOfV1(text: string): string[] {
+  const clauses: string[] = [];
+  let start = 0;
+  for (const joiner of text.matchAll(CLAUSE_JOINER_RE)) {
+    const head = text.slice(start, joiner.index);
+    if (!FINITE_VERB_RE.test(head) || OPEN_CONDITION_RE.test(head)) continue;
+    clauses.push(head);
+    start = joiner.index + joiner[0].length;
+  }
+  clauses.push(text.slice(start));
+  return clauses;
+}
+
+function clauseDeniesV1(clause: string): boolean {
+  return MISSING_NOUN_RE.test(clause) || NEGATED_VERB_RE.test(clause.replace(OPENING_PHRASE_RE, ""));
+}
+
+/** Whether one piece says the gate is satisfied, with nothing in it denying or deferring that. */
+function pieceSaysSatisfiedV1(piece: string): boolean {
+  const text = piece
+    // Its full stop would otherwise read as the end of a sentence.
+    .replace(/`?task\.md`?/gi, "taskmd")
+    .replace(/`/g, "")
+    // Whether the step is built says nothing about the evidence.
+    .replace(/(?:\bnot|n['’]t)\s+(?:yet\s+)?(?:been\s+)?(?:built|started)\b/gi, " built");
+  const clauses = clausesOfV1(text);
+  return (
+    clauses.some(
+      (clause) => SATISFIED_RE.test(clause) && !clauseDeniesV1(clause) && !CONDITIONAL_RE.test(clause)
+    ) &&
+    // Another clause denying part of the gate leaves the piece unclear.
+    !clauses.some(
+      (clause) => GATE_NOUN_RE.test(clause) && EVIDENCE_VERB_RE.test(clause) && clauseDeniesV1(clause)
+    )
+  );
+}
+
+/** A step the plan left out, with nothing of it still to build, has no gate to satisfy. */
+function namesOnlyLeftOutStepsV1(line: string, planText: string | undefined): boolean {
+  if (planText === undefined) return false;
+  const cell = /^\s*\|\s*(\d+)\s*\|/.exec(line)?.[1];
+  const steps = [...listStepNumbersNamedInTextV1(line).steps, ...(cell ? [Number(cell)] : [])];
+  if (steps.length === 0) return false;
+  const owners = listPlanItemStepOwnersV1(planText);
+  return steps.every((step) => {
+    const items = owners.filter((item) => item.stepNumber === step);
+    return (
+      items.every((item) => item.settled) &&
+      items.some((item) => isChecklistItemAlreadyExcludedV1(planText, item.itemText))
+    );
+  });
+}
+
+/** Bold and italic marks, which would otherwise hide a "**not**". */
+const EMPHASIS_RE = /\*+|(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])/g;
+
+function lineSaysSatisfiedV1(rawLine: string, planText: string | undefined): boolean {
+  const line = rawLine.replace(EMPHASIS_RE, "");
+  return (
+    /task\.md|owner/i.test(line) &&
+    !/\b(?:left out|excluded)\b/i.test(line) &&
+    line.split(/(?<=[.!?])\s+|;|\|/).some(pieceSaysSatisfiedV1) &&
+    !namesOnlyLeftOutStepsV1(line, planText)
+  );
+}
 
 function stripBlockersBlock(review: string): string {
   return review.replace(BLOCKERS_BLOCK_RE, "");
@@ -35,7 +162,11 @@ function oneLine(text: string): string {
  * the blockers block that says the evidence/prerequisite/gate is satisfied, with no such blocker
  * left, means "satisfied".
  */
-export function readOwnerEvidenceVerdictV1(reviewContent: string): OwnerEvidenceVerdictV1 | undefined {
+export function readOwnerEvidenceVerdictV1(
+  reviewContent: string,
+  /** The plan of record, so a step it left out is never reported as satisfied. */
+  planText?: string
+): OwnerEvidenceVerdictV1 | undefined {
   const blockers = BLOCKERS_BLOCK_RE.exec(reviewContent)?.[1] ?? "";
   const unmetLine = blockers
     .split(/\r?\n/)
@@ -45,7 +176,7 @@ export function readOwnerEvidenceVerdictV1(reviewContent: string): OwnerEvidence
   }
   const satisfiedLine = stripBlockersBlock(reviewContent)
     .split(/\r?\n/)
-    .find((line) => SATISFIED_RE.test(line) && /task\.md|owner/i.test(line));
+    .find((line) => lineSaysSatisfiedV1(line, planText));
   if (satisfiedLine !== undefined) {
     return { state: "satisfied", sourceText: oneLine(satisfiedLine.replace(/^\s*[-*>]\s*/, "")) };
   }
@@ -56,8 +187,8 @@ export function readOwnerEvidenceVerdictV1(reviewContent: string): OwnerEvidence
  * The block appended to a round's review text. Empty when the review has no verdict. A
  * "satisfied" verdict also tells the round the plan's gate wording is superseded.
  */
-export function formatOwnerEvidenceVerdictForRoundV1(reviewContent: string): string {
-  const verdict = readOwnerEvidenceVerdictV1(reviewContent);
+export function formatOwnerEvidenceVerdictForRoundV1(reviewContent: string, planText?: string): string {
+  const verdict = readOwnerEvidenceVerdictV1(reviewContent, planText);
   if (verdict === undefined) return "";
   if (verdict.state === "unmet") {
     return (
@@ -89,9 +220,10 @@ export interface OwnerEvidenceContradictionV1 {
  */
 export function detectOwnerEvidenceContradictionV1(
   reviewContent: string,
-  roundSummary: string
+  roundSummary: string,
+  planText?: string
 ): OwnerEvidenceContradictionV1 | undefined {
-  const verdict = readOwnerEvidenceVerdictV1(reviewContent);
+  const verdict = readOwnerEvidenceVerdictV1(reviewContent, planText);
   if (verdict?.state !== "satisfied") return undefined;
   const line = roundSummary.split(/\r?\n/).find((candidate) => SUMMARY_DECLARES_UNMET_RE.test(candidate));
   if (line === undefined) return undefined;

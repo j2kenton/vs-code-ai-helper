@@ -275,13 +275,17 @@ void describe("hand-off card lifecycle", () => {
   });
 
   async function withPlan(run: (folder: string, planPath: string) => Promise<void>): Promise<void> {
-    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "handoff-card-"));
+    // The task lock also writes lease files one and two levels above the task folder, so the task
+    // sits inside its own workspace root. Directly in the temp folder, they would land outside it.
+    const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "handoff-card-"));
+    const folder = path.join(workspaceRoot, ".ensemble", "task");
+    fs.mkdirSync(folder, { recursive: true });
     const planPath = path.join(folder, "plan-final.md");
     fs.writeFileSync(planPath, planWith(false));
     try {
       await run(folder, planPath);
     } finally {
-      safeRemoveDir(folder);
+      safeRemoveDir(workspaceRoot);
     }
   }
 
@@ -415,7 +419,9 @@ void describe("hand-off card lifecycle", () => {
   );
 
   void it("reaches a check beyond the option cap by ticking through successive cards", async () => {
-    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "handoff-card-many-"));
+    const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "handoff-card-many-"));
+    const folder = path.join(workspaceRoot, ".ensemble", "task");
+    fs.mkdirSync(folder, { recursive: true });
     try {
       const checks = Array.from({ length: 9 }, (_, i) => `Hand-off check number ${i}`);
       const planPath = path.join(folder, "plan-final.md");
@@ -442,7 +448,7 @@ void describe("hand-off card lifecycle", () => {
       assert.deepEqual(outstanding, []);
       assert.deepEqual(classifyUncheckedChecklistItemsV1(fs.readFileSync(planPath, "utf8")).handoff, []);
     } finally {
-      safeRemoveDir(folder);
+      safeRemoveDir(workspaceRoot);
     }
   });
 

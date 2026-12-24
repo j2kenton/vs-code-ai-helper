@@ -1596,6 +1596,26 @@ void describe("handleReviewRoutingOutcome — terminalizes the round-start row (
   });
 });
 
+void describe("formatRoundOutcomeMessageV1 — changed files no report was matched to", () => {
+  const entry = (unattributedFiles: string[]) =>
+    makeBaseEntry({
+      mode: "implementation",
+      stage: "impl",
+      state: "completed",
+      endedAt: "2026-01-01T00:05:00.000Z",
+      outcome: { filesChanged: ["src/a.ts", "src/b.ts"], unattributedFiles },
+    });
+
+  void it("builds the general sentence from the row beside the file count", () => {
+    const text = formatRoundOutcomeMessageV1(entry(["src/a.ts", "src/b.ts"]));
+    assert.match(text, /2 file\(s\) changed — none of the 2 changed file\(s\) could be matched/);
+  });
+
+  void it("says nothing when at least one file matched", () => {
+    assert.ok(!formatRoundOutcomeMessageV1(entry(["src/a.ts"])).includes("could be matched"));
+  });
+});
+
 void describe("formatRoundOutcomeMessageV1", () => {
   void it("labels an implementation round whose recorded type-check failure occurred during that round", () => {
     const entry = makeBaseEntry({

@@ -15,7 +15,7 @@ import { taskOperations } from "../utils/taskOperations";
 import { withTaskLock } from "../state/taskStateStore";
 import { patchTaskProgressStrictV1 } from "../services/taskProgressWriterV1";
 import { carryPlanItemEvidenceAcrossPlanEditV1, recordPlanItemOwnerDecisionV1 } from "../utils/taskProgressTransforms";
-import { getPlanRevisionV1, settleChecklistItemV1 } from "../utils/implementationChecklist";
+import { getPlanRevisionV1, isChecklistItemAlreadyExcludedV1, settleChecklistItemV1 } from "../utils/implementationChecklist";
 import { getCanonicalImplementationUri } from "../utils/implementationArtifactResolver";
 import { readTextIfExists, writeTextFileIfUnchangedV1 } from "../utils/fileUtils";
 import { appendChatMessageV1 } from "../utils/chatHistoryStore";
@@ -61,6 +61,10 @@ export interface OwnerPlanDecisionPlanChangeV1 {
    * replaced), so the caller can carry evidence for the items the change did not touch over to the new revision.
    */
   readonly priorPlanText?: string;
+  /** Named items that matched nothing in the plan, so were not dropped. */
+  readonly notFoundItems?: readonly string[];
+  /** Named items the plan already marks excluded. */
+  readonly alreadyExcludedItems?: readonly string[];
 }
 
 /** The review stages an owner decision is shown to: a round's own stage maps to both implementation reviews. */
@@ -110,26 +114,32 @@ export async function applyOwnerPlanDecisionToPlanV1(
     }
     let next = plan;
     const settledItems: string[] = [];
+    const notFoundItems: string[] = [];
+    const alreadyExcludedItems: string[] = [];
     for (const itemText of targetItems) {
       if (arg.planAction?.kind === "reword" && arg.planAction.newText) {
         if (next.includes(itemText)) {
           const reworded = `${arg.planAction.newText} — ${decisionNote}`;
           next = next.replace(itemText, () => reworded);
           settledItems.push(arg.planAction.newText);
+        } else {
+          notFoundItems.push(itemText);
         }
         continue;
       }
-      const settled = settleChecklistItemV1(next, itemText, "exclude", decisionNote);
+      const settled = settleChecklistItemV1(next, itemText, "exclude", decisionNote, { excludeTicked: true });
       if (settled.settledItemText !== undefined) {
         next = settled.content;
         settledItems.push(settled.settledItemText);
+      } else {
+        (isChecklistItemAlreadyExcludedV1(next, itemText) ? alreadyExcludedItems : notFoundItems).push(itemText);
       }
     }
     if (settledItems.length === 0) {
       next = addOwnerDecisionSectionLineV1(next, ownerDecisionSectionLineV1(arg, decisionNote));
     }
     if (next === plan || (await writeTextFileIfUnchangedV1(planUri, plan, next))) {
-      return { planText: next, settledItems, priorPlanText: plan };
+      return { planText: next, settledItems, priorPlanText: plan, notFoundItems, alreadyExcludedItems };
     }
   }
   throw new Error("plan-final.md kept changing while the owner decision was being recorded; choose the option again.");
@@ -199,8 +209,20 @@ export async function executeOwnerPlanDecisionLockedV1(arg: RecordOwnerPlanDecis
     );
   }
 
+  const unmatched = [
+    ...(change.notFoundItems ?? []).map(
+      (item) => `The plan item "${item}" was not found in plan-final.md, so it was not dropped and still counts.`
+    ),
+    ...(change.alreadyExcludedItems ?? []).map((item) => `The plan item "${item}" was already excluded.`),
+  ].join(" ");
   const outcome = arg.rejects
     ? `Recorded: "${arg.optionLabel}" for ${arg.blockerId}. The plan stays as written, and the next round builds it that way.`
+    : unmatched
+      ? `Recorded: "${arg.optionLabel}" for ${arg.blockerId}. ` +
+        (change.settledItems.length > 0
+          ? `Excluded ${change.settledItems.length} plan item(s) in plan-final.md with your decision noted. `
+          : "Your decision is noted in plan-final.md. ") +
+        `${unmatched} The next review will not carry this blocker.`
     : change.settledItems.length > 0
       ? `Recorded: "${arg.optionLabel}" for ${arg.blockerId}. Excluded ${change.settledItems.length} plan item(s) in plan-final.md with your decision noted; the next review will not carry this blocker.`
       : `Recorded: "${arg.optionLabel}" for ${arg.blockerId}. Your decision is noted in plan-final.md; the next review will not carry this blocker.`;

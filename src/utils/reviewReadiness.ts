@@ -1753,6 +1753,58 @@ function parseOwnerDecisionOptionV1(
   };
 }
 
+/** Where one quoted item closes and the next opens: backtick, any "(note)", separator, backtick. */
+const PLAN_ITEM_BOUNDARY_RE_V1 = /(`(?:\s*\([^()`]*\))?(?:\s*[,;]\s*(?:and\s+)?|\s+and\s+|\s+)`)/;
+/** Markdown's padded form for text that itself contains backticks. */
+const DOUBLE_QUOTED_ITEM_RE_V1 = /``\s+([\s\S]*?)\s+``/g;
+
+const backtickCountV1 = (text: string): number => text.split("`").length - 1;
+
+/**
+ * The items quoted in a `Plan items:` field, read per line or bullet. An item
+ * may itself hold backticked file names, so a fully wrapped line is split only
+ * between items, never inside one.
+ */
+function readPlanItemsFieldV1(fieldLines: readonly string[]): string[] {
+  const lines: string[] = [];
+  for (const raw of fieldLines) {
+    const line = raw.trim().replace(/^(?:[-*+]|\d+\.)\s+/, "");
+    const previous = lines.length - 1;
+    // A wrapped item continues until its backticks pair up.
+    if (previous >= 0 && backtickCountV1(lines[previous]!) % 2 === 1) {
+      lines[previous] = `${lines[previous]} ${line}`;
+    } else {
+      lines.push(line);
+    }
+  }
+  return lines.flatMap((line) => {
+    const last = line.lastIndexOf("`");
+    // Punctuation and one bracketed note after the last quoted item are not part of it.
+    const trimmed = /^[\s.,;:!?)]*(?:\([^()`]*\)[\s.,;:!?]*)?$/.test(line.slice(last + 1))
+      ? line.slice(0, last + 1)
+      : line;
+    if (/^``\s[\s\S]*\s``$/.test(trimmed)) {
+      return [...trimmed.matchAll(DOUBLE_QUOTED_ITEM_RE_V1)].map((m) => m[1]!.trim()).filter(Boolean);
+    }
+    if (trimmed.length < 2 || !trimmed.startsWith("`") || !trimmed.endsWith("`")) {
+      return [...line.matchAll(/`([^`]+)`/g)].map((m) => (m[1] ?? "").trim()).filter(Boolean);
+    }
+    const parts = trimmed.slice(1, -1).split(PLAN_ITEM_BOUNDARY_RE_V1);
+    const items: string[] = [];
+    let item = parts[0]!;
+    for (let i = 1; i < parts.length; i += 2) {
+      if (backtickCountV1(item) % 2 === 0) {
+        items.push(item);
+        item = parts[i + 1]!;
+      } else {
+        item += `${parts[i]}${parts[i + 1]}`;
+      }
+    }
+    items.push(item);
+    return items.map((text) => text.trim()).filter(Boolean);
+  });
+}
+
 /**
  * bugs5 Step 23: parse `## Owner decisions needed` blocks from review output. Fields are recognised by
  * their label (`id`, what the plan part is for, what is undecided, options, recommendation, plan items,
@@ -1806,7 +1858,7 @@ export function parseOwnerDecisionsNeededV1(content: string): readonly ParsedOwn
     if (explicitId) {
       id = explicitId.toLowerCase();
     }
-    const planItems = [...joined("planItems").matchAll(/`([^`]+)`/g)].map((m) => (m[1] ?? "").trim()).filter(Boolean);
+    const planItems = readPlanItemsFieldV1(fields.get("planItems") ?? []);
 
     const options: ParsedOwnerDecisionOptionV1[] = [];
     let markerRecommendedId: string | undefined;

@@ -42,6 +42,7 @@ import {
 } from "../utils/clinePromptReceiptV1";
 import {
   classifyCliFailure,
+  claudeUsageLimitLineV1,
   describeExplicitUsageLimitV1,
   explicitProviderUsageLimitLineV1,
   isAuthenticationFailure,
@@ -1097,6 +1098,8 @@ interface StructuredCliDiagnostics {
    * alongside its existing phrase-based scan, never a replacement for it.
    */
   quotaSignal?: boolean;
+  /** claude-cli only: the `result` text of the stream's last error `result` event. */
+  finalErrorResultText?: string;
 }
 
 /**
@@ -1806,6 +1809,7 @@ function extractClaudeCliStructuredDiagnostics(
   const { events, unparsedText, unparsedScanSafeText } = parsed;
   const collected: string[] = [];
   let quotaSignal = false;
+  let finalErrorResultText: string | undefined;
 
   for (const rawEvent of events) {
     const event = rawEvent as ClaudeCliEnvelope;
@@ -1818,6 +1822,9 @@ function extractClaudeCliStructuredDiagnostics(
     const errorField = typeof event.error === "string" ? event.error : undefined;
     const resultText = typeof event.result === "string" ? event.result : undefined;
     const subtype = typeof event.subtype === "string" ? event.subtype : undefined;
+    if (event.type === "result") {
+      finalErrorResultText = resultText;
+    }
     const scanCandidates = [errorField, subtype, resultText].filter(
       (part): part is string => Boolean(part)
     );
@@ -1849,6 +1856,7 @@ function extractClaudeCliStructuredDiagnostics(
     retryable: false,
     sawAnyEvent: events.length > 0,
     quotaSignal,
+    finalErrorResultText,
   };
 }
 
@@ -3347,6 +3355,16 @@ function stripKnownBenignCliNoiseV1(text: string): { filtered: string; hint?: st
   return { filtered: realLines.join("\n") };
 }
 
+/** Claude Code prints this beside a model it works with: never the cause when anything else was printed. */
+const CLAUDE_MODEL_WARNING_LINE_V1 = /^\s*\[claude-code:unrecognized_model\]/;
+
+function stripClaudeModelWarningV1(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .filter((line) => !CLAUDE_MODEL_WARNING_LINE_V1.test(line))
+    .join("\n");
+}
+
 /**
  * 1.19.8 report item 10: advisory lines a provider prints on a WORKING sign-in. Claude Code prints "Warning: this
  * sign-in can end at any time from now until <date>. Renewing it does not move that date. Run claude auth login now,
@@ -3456,7 +3474,18 @@ function toFriendlyError(
     /\b(?:workspace|project|artifact|file|directory|conversation|session|repository)\b/i.test(scanSource) &&
     !antigravityExplicitModelNotFound;
   const antigravityNotFound = antigravity404 && !antigravityUnrelatedResourceNotFound;
-  const entitlementFailure = antigravityNotFound || isModelEntitlementFailure(structured ? scanSource : stderr);
+  // Claude Code's own final message only: edit mode's last stdout line, text
+  // mode's last error `result`, or the last stderr line. A file that merely
+  // contains the words is never the last message.
+  const claudeLimitLine =
+    def.id === "claude-cli"
+      ? [structured ? structured.finalErrorResultText : stdout, stripClaudeModelWarningV1(stderr)]
+          .map((text) => claudeUsageLimitLineV1(text))
+          .find((line) => line !== undefined)
+      : undefined;
+  const entitlementFailure =
+    claudeLimitLine === undefined &&
+    (antigravityNotFound || isModelEntitlementFailure(structured ? scanSource : stderr));
   // bugs3 Step 11: the provider's own usage-limit reply ("429 You've reached
   // your 5-hour usage limit") is a quota failure even when other scanned text
   // mentions login/401. Read from the CLI's own channels only (stderr and, for
@@ -3465,6 +3494,7 @@ function toFriendlyError(
   const authFailure =
     !entitlementFailure &&
     usageLimitLine === undefined &&
+    claudeLimitLine === undefined &&
     (def.authErrorMarkers.some((marker) => combined.includes(marker)) ||
       isAuthenticationFailure(structured ? scanSource : stderr));
 
@@ -3479,11 +3509,19 @@ function toFriendlyError(
   // presented cause. When filtering leaves nothing real anywhere, fall back
   // to an honest "exit code N / no diagnostic output" plus whichever
   // signature's remediation hint matched, instead of the raw noise line.
+  // The model warning is a reason only when it is all there is. A structured
+  // stream's raw stdout is events, so its extracted detail is what counts.
+  const printedElsewhere =
+    def.id === "claude-cli" &&
+    [stderr, structured ? structured.detail : stdout].some(
+      (text) => stripClaudeModelWarningV1(text).trim().length > 0
+    );
+  const reasonText = (text: string): string => (printedElsewhere ? stripClaudeModelWarningV1(text) : text);
   const filteredStructuredDetail = structured
-    ? stripKnownBenignCliNoiseV1(structured.detail)
+    ? stripKnownBenignCliNoiseV1(reasonText(structured.detail))
     : undefined;
-  const filteredStderr = stripKnownBenignCliNoiseV1(stderr);
-  const filteredStdout = stripKnownBenignCliNoiseV1(stdout);
+  const filteredStderr = stripKnownBenignCliNoiseV1(reasonText(stderr));
+  const filteredStdout = stripKnownBenignCliNoiseV1(reasonText(stdout));
   const realDiagnosticContent = structured
     ? truncateCliDetail(filteredStructuredDetail!.filtered) ||
       truncateCliDetail(filteredStderr.filtered)
@@ -3512,7 +3550,9 @@ function toFriendlyError(
       signature.pattern.test(rawStderr) ||
       (realDiagnosticContent !== undefined && signature.pattern.test(realDiagnosticContent))
   )?.message;
-  const diagnosticText = antigravityNotFound
+  const diagnosticText = claudeLimitLine !== undefined
+    ? `${cliDisplayLabel(def)} CLI failed: ${claudeLimitLine}`
+    : antigravityNotFound
     ? antigravityExplicitModelNotFound
       ? `Antigravity CLI could not find configured model "${model ?? "unknown model"}" for this account or CLI version. ` +
         `The model is unavailable; the enabled backup chain may help. Open AI Models for this stage to choose another model. Provider detail: ${
@@ -3539,8 +3579,8 @@ function toFriendlyError(
   // diagnosticText above and is kept, not replaced.
   const authSuffix = authFailure
     ? ` ${def.loginHintForModel?.(model) ?? def.loginHint}`
-    : usageLimitLine !== undefined
-      ? ` ${describeExplicitUsageLimitV1(cliDisplayLabel(def), usageLimitLine)}`
+    : claudeLimitLine !== undefined || usageLimitLine !== undefined
+      ? ` ${describeExplicitUsageLimitV1(cliDisplayLabel(def), claudeLimitLine ?? usageLimitLine!)}`
       : entitlementFailure
       ? antigravityNotFound
         ? " Try an enabled backup or change the model in AI Models for this stage."
@@ -3553,7 +3593,7 @@ function toFriendlyError(
       ? `The configured model may not be available for this account or CLI version. ${diagnosticText}`
       : diagnosticText,
     retryableHint: structured?.retryable === true,
-    quotaSignal: structured?.quotaSignal === true || usageLimitLine !== undefined,
+    quotaSignal: structured?.quotaSignal === true || usageLimitLine !== undefined || claudeLimitLine !== undefined,
     hadNoDiagnosticContent,
   };
 }

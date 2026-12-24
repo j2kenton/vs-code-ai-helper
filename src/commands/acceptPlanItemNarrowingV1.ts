@@ -14,6 +14,7 @@ import { TaskInventory } from "../state/taskInventory";
 import { CurrentTaskStore } from "../utils/currentTaskStore";
 import { getCanonicalImplementationUri } from "../utils/implementationArtifactResolver";
 import { readTextIfExists, writeTextFileIfUnchangedV1 } from "../utils/fileUtils";
+import { writePlanCarryingEvidenceV1 } from "../utils/writePlanCarryingEvidenceV1";
 import {
   appendAcceptedNonGoalV1,
   listCheckedChecklistItemTextsV1,
@@ -110,7 +111,11 @@ export async function acceptPlanItemNarrowingV1(
       date,
       heading
     );
-    if (!(await writeTextFileIfUnchangedV1(planUri, plan, updated))) {
+    // plan.md carries no verified records; plan-final.md does, and they are carried before the re-review.
+    const written = atPlanStage
+      ? await writeTextFileIfUnchangedV1(planUri, plan, updated)
+      : await writePlanCarryingEvidenceV1(arg.taskFolderPath, planUri, plan, updated);
+    if (!written) {
       return { outcome: "refused", message: `Plan changed, try again: ${planFileName} changed while writing; nothing was written.` };
     }
   }

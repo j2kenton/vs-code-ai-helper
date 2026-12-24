@@ -3,7 +3,11 @@
  * the owner's acceptance covers exactly that gap.
  */
 import * as assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, it } from "node:test";
+import * as vscode from "vscode";
 import {
   REVIEW_PARTIAL_SCOPE_MARKER_RE,
   hashMissingFilesV1,
@@ -13,10 +17,69 @@ import {
   partialScopeVariablesV1,
   qualifyReviewForPartialScopeV1,
 } from "../utils/reviewPartialScopeV1";
-import { buildPartialScopeDecisionInputV1 } from "../commands/partialScopeDecisionV1";
+import { buildPartialScopeDecisionInputV1, resolvePartialReviewScopeV1 } from "../commands/partialScopeDecisionV1";
 
 const SUMMARY = "Reviewed 40 of 88 changed files (25 of 88 production files)";
 const MISSING = Array.from({ length: 63 }, (_, i) => `src/utils/file${i}.ts`);
+
+void describe("adding the missing files reports what was saved", () => {
+  async function addAndReadChat(count: number): Promise<string> {
+    // Nested, because the state lock is taken two levels above the task folder.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-partial-scope-"));
+    const folder = path.join(root, "plans", "task");
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(
+      path.join(folder, "task-progress.json"),
+      JSON.stringify({
+        taskFolder: path.basename(folder),
+        currentStage: "impl",
+        status: "active",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      })
+    );
+    const target = vscode.workspace.fs as unknown as Record<string, unknown>;
+    const commands = vscode.commands as unknown as Record<string, unknown>;
+    const original = { ...target };
+    const originalOverride = commands["_executeCommandOverride"];
+    commands["_executeCommandOverride"] = () => Promise.resolve(undefined);
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const chatStore = require("../utils/chatHistoryStore") as Record<string, unknown>;
+    const originalAppend = chatStore["appendChatMessageV1"];
+    const messages: string[] = [];
+    chatStore["appendChatMessageV1"] = (_folder: string, message: { text: string }) => {
+      messages.push(message.text);
+      return Promise.resolve();
+    };
+    target["readFile"] = (uri: vscode.Uri) => fs.promises.readFile(uri.fsPath);
+    target["rename"] = (from: vscode.Uri, to: vscode.Uri) => fs.promises.rename(from.fsPath, to.fsPath);
+    target["delete"] = (uri: vscode.Uri) => fs.promises.rm(uri.fsPath, { force: true, recursive: true });
+    target["createDirectory"] = (uri: vscode.Uri) => fs.promises.mkdir(uri.fsPath, { recursive: true });
+    try {
+      await resolvePartialReviewScopeV1({
+        taskFolderPath: folder,
+        stage: "impl-high-review",
+        action: "addAndRereview",
+        missingFiles: Array.from({ length: count }, (_, i) => `src/added/file${i}.ts`),
+        hash: "",
+      });
+      return messages.join("\n");
+    } finally {
+      chatStore["appendChatMessageV1"] = originalAppend;
+      for (const key of ["readFile", "rename", "delete", "createDirectory"]) target[key] = original[key];
+      commands["_executeCommandOverride"] = originalOverride;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  void it("says 40 of 66 when the cap drops some", async () => {
+    assert.match(await addAndReadChat(66), /Added 40 of the 66 changed files to this review's scope/);
+  });
+
+  void it("keeps today's wording when everything fits", async () => {
+    assert.match(await addAndReadChat(10), /Added 10 changed file\(s\) to this review's scope/);
+  });
+});
 
 void describe("partial review scope", () => {
   void it("travels through the variables and comes back for an implementation review only", () => {

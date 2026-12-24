@@ -256,6 +256,7 @@ import { patchTaskProgressStrictV1 } from "../services/taskProgressWriterV1";
 import { appendRoundOutcome, handBackToHumanAfterCompletedRoundV1, pauseTaskWithReason, pauseTaskWithReasonForClaimV1, resolveRoundV1, upsertRoundLedgerEntryV1 } from "./taskProgressTransforms";
 import { appendChatMessageV1, readChatHistory } from "./chatHistoryStore";
 import { claimTerminalLineV1, releaseLedgerTerminalLineV1, terminalLineKeyForRoundV1 } from "./terminalLineEmitterV1";
+import { describeUnmatchedRoundFilesFromLedgerV1 } from "./unmatchedRoundFilesV1";
 import { stepOutcomeNameV1 } from "./stepLabelsV1";
 import { describeRoundActionV1 } from "./stageActionWordingV1";
 import { completedRoundAttributionV1 } from "./completedRoundAttributionV1";
@@ -359,6 +360,8 @@ export interface TerminalizeRoundOptionsV1 {
   readonly chatAttributionNote?: string;
   /** "read N of M changed files" for a partial review, shown beside the score; deliberately not persisted. */
   readonly readCoverageNote?: string;
+  /** Why none of the round's changed files reached review scope; deliberately not persisted. */
+  readonly unmatchedFilesNote?: string;
   /** Chat document canonical id, when the task uses a non-default one.
    * Defaults to `taskFolderUri.fsPath`, matching `appendChatMessageV1`'s own
    * default. */
@@ -607,7 +610,8 @@ export function formatRoundOutcomeMessageV1(
     | "roundLedger"
   >>,
   chatAttributionNote?: string,
-  readCoverageNote?: string
+  readCoverageNote?: string,
+  unmatchedFilesNote?: string
 ): string {
   const stageName = STAGE_DISPLAY_NAMES[entry.stage] ?? entry.stage;
   // One plain name per step across row, notification and this line
@@ -647,6 +651,12 @@ export function formatRoundOutcomeMessageV1(
           ? `${outcome.filesChanged.length} file(s) changed`
           : "no files changed"
       );
+      const unmatched =
+        entry.state === "completed"
+          ? unmatchedFilesNote ??
+            describeUnmatchedRoundFilesFromLedgerV1(outcome.filesChanged, outcome.unattributedFiles)
+          : undefined;
+      if (unmatched) parts.push(unmatched);
     }
     if (outcome.reviewerChallengedNonGoal?.length) {
       parts.push(
@@ -981,7 +991,8 @@ export async function terminalizeRoundV1(
         : undefined,
       patched,
       [options.chatAttributionNote, foreignArtifactNote].filter(Boolean).join("\n\n") || undefined,
-      options.readCoverageNote
+      options.readCoverageNote,
+      options.unmatchedFilesNote
     );
     if (mayPostOutcomeLine) {
       await appendChatMessageV1(

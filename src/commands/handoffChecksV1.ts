@@ -3,7 +3,8 @@ import * as path from "path";
 import { TaskInventory } from "../state/taskInventory";
 import { NotificationRouter } from "../utils/notificationRouter";
 import { getCanonicalImplementationUri } from "../utils/implementationArtifactResolver";
-import { readTextIfExists, writeTextFileIfUnchangedV1 } from "../utils/fileUtils";
+import { readTextIfExists } from "../utils/fileUtils";
+import { writePlanCarryingEvidenceV1 } from "../utils/writePlanCarryingEvidenceV1";
 import {
   classifyUncheckedChecklistItemsV1,
   parseChecklistItemPriorityV1,
@@ -218,7 +219,7 @@ export async function applyHandoffTicksV1(
   if (tickedItemTexts.length === 0) {
     return { kind: "nothingToTick" };
   }
-  if (!(await writeTextFileIfUnchangedV1(planUri, plan, content))) {
+  if (!(await writePlanCarryingEvidenceV1(taskFolderPath, planUri, plan, content))) {
     return { kind: "changedUnderneath" };
   }
   return { kind: "ticked", count: tickedItemTexts.length };

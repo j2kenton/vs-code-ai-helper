@@ -20,7 +20,8 @@ import {
 } from "../utils/implementationArtifactResolver";
 import { loadLatchingClaimsV1 } from "../utils/latchingClaimsFromRunLogV1";
 import { offerActionInChatV1 } from "../utils/chatActionOfferV1";
-import { readTextIfExists, statIfExists, writeTextFileIfUnchangedV1 } from "../utils/fileUtils";
+import { readTextIfExists, statIfExists } from "../utils/fileUtils";
+import { writePlanCarryingEvidenceV1 } from "../utils/writePlanCarryingEvidenceV1";
 import {
   countChecklistEvidenceProgressV1,
   describeChecklistGateGapV1,
@@ -2997,11 +2998,11 @@ async function linkChecksHeldV1(
     return;
   }
 
-  // Guard 3: an intervening write (see doc comment above) — revision-
-  // conditional via writeTextFileIfUnchangedV1, which serializes against any
-  // other in-process caller for this uri and refuses unless the file's
-  // content still matches `plan` at the moment of the write.
-  const written = await writeTextFileIfUnchangedV1(planUri, plan, content);
+  // Guard 3: an intervening write (see doc comment above) — the helper's write
+  // is revision-conditional (writeTextFileIfUnchangedV1), so it serializes
+  // against any other in-process caller for this uri and refuses unless the
+  // file's content still matches `plan` at the moment of the write.
+  const written = await writePlanCarryingEvidenceV1(resolved.taskFolderPath, planUri, plan, content);
   if (!written) {
     NotificationRouter.showWarning(
       `${formatNotificationTaskLabelV1(resolved.progress.displayName, resolved.folderName)} — plan-final.md changed while this link was being applied — nothing was written. Re-open the reconcile ` +
