@@ -21,6 +21,12 @@ function Get-RepoRoot {
     return $root.Trim()
 }
 
+# On GitHub Actions, publish through Marketplace Trusted Publishing: --oidc
+# exchanges the run's own identity for a short-lived credential, so no token is
+# stored. Anywhere else, vsce uses that machine's login (vsce login / VSCE_PAT).
+$PublishAuthArgs = @()
+if ($env:GITHUB_ACTIONS -eq "true") { $PublishAuthArgs += "--oidc" }
+
 function Get-LatestPublishedVersion {
     param(
         [Parameter(Mandatory = $true)]
@@ -186,7 +192,7 @@ function Invoke-PromotePreRelease {
             # set only in the published package.
             Write-Host ""
             Write-Host "Publishing $FromTag as stable $ToVersion..." -ForegroundColor Cyan
-            & pnpm exec vsce publish $ToVersion --no-update-package-json --no-git-tag-version
+            & pnpm exec vsce publish $ToVersion --no-update-package-json --no-git-tag-version @PublishAuthArgs
             if ($LASTEXITCODE -ne 0) {
                 # A dropped connection can fail here after the Marketplace has
                 # already accepted the version, so do not claim nothing happened.
@@ -445,6 +451,7 @@ Write-Host ""
 Write-Host "Publishing $targetVersion ($bump)..." -ForegroundColor Cyan
 $publishArgs = @("exec", "vsce", "publish", $targetVersion)
 if ($preRelease) { $publishArgs += "--pre-release" }
+$publishArgs += $PublishAuthArgs
 $previousErrorActionPreference = $ErrorActionPreference
 $hadNativeStderrPreference = Test-Path Variable:PSNativeCommandUseErrorActionPreference
 if ($hadNativeStderrPreference) {
