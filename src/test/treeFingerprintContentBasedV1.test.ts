@@ -82,8 +82,11 @@ void describe("bugs5 Step 17: content-based tree fingerprint", () => {
     nodeFs.rmSync(nodePath.join(repo, "b.ts"));
     assert.notEqual(await computeTreeFingerprintV1(repo), clean);
     git("checkout", "--", "b.ts");
-    nodeFs.chmodSync(nodePath.join(repo, "b.ts"), 0o755);
-    assert.notEqual(await computeTreeFingerprintV1(repo), clean);
+    // Windows ignores chmod, so there is no permission change to detect there.
+    if (process.platform !== "win32") {
+      nodeFs.chmodSync(nodePath.join(repo, "b.ts"), 0o755);
+      assert.notEqual(await computeTreeFingerprintV1(repo), clean);
+    }
   });
 
   void it("ignores the task folder and per-run raw logs", async () => {
@@ -231,7 +234,7 @@ void describe("bugs5 Step 17: runPublishChecks ends honestly when files changed 
     assert.ok(branch > 0 && passBranch > branch);
     const changedBranch = source.slice(branch, passBranch);
     assert.match(changedBranch, /these files changed while they ran/);
-    assert.match(changedBranch, /Run them again to cover the change/);
+    assert.match(changedBranch, /FILES_CHANGED_DURING_CHECKS_ADVICE_V1/);
     assert.doesNotMatch(changedBranch, /Publish Review|publishNextStepOfferV1/);
   });
 });

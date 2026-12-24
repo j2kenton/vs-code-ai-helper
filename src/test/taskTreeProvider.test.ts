@@ -6,6 +6,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import * as vscode from "vscode";
+import { buildImplementationTypeCheckFailedDecisionInputV1 } from "../utils/implementationTypeCheckHandOffV1";
+import { NEXT_REVIEW_FROM_IMPLEMENTATION_V1 } from "../utils/reviewReadiness";
 import { describeOwedContinuationRowIndicatorV1, firstActiveInDisplayOrder, getStageNodeContextValue, orderTasksForDisplay, StageNode, TaskNode, TaskTreeProvider, tryReadReadiness } from "../views/taskTreeProvider";
 import type { IncompleteTask } from "../types/incompleteTask";
 import { buildTaskContextValue, buildStageContextValue, CREATION_RECOVERY_CONTEXT_V1 } from "../utils/contextTokens";
@@ -386,6 +388,21 @@ void describe("StageNode — pending decision indicator", () => {
     const icon = node.iconPath as import("vscode").ThemeIcon;
     assert.strictEqual(icon.id, "arrow-right");
     assert.strictEqual(node.description, "9/10");
+  });
+
+  void it("v1 fixes item 14: the Implementation row's tooltip and the cards name the High-Level Code Review", () => {
+    const node = new StageNode(makeTask("impl"), "impl", "current", undefined);
+    const tooltip = (node.tooltip as import("vscode").MarkdownString).value;
+    assert.match(tooltip, /Review or Fast Forward starts the High-Level Code Review, not another Implementation round/);
+    const card = buildImplementationTypeCheckFailedDecisionInputV1({
+      taskCanonicalId: "/ws/t",
+      taskFolderPath: "/ws/t",
+      stage: "impl",
+      errors: "error",
+      logFilePath: "/ws/t/runs/a.md",
+    });
+    assert.match(card.options[0]?.consequence ?? "", /High-Level Code Review/);
+    assert.match(NEXT_REVIEW_FROM_IMPLEMENTATION_V1, /High-Level Code Review/);
   });
 
   void it("defaults to no indicator when the count argument is omitted entirely", () => {

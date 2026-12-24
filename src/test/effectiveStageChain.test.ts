@@ -167,13 +167,7 @@ void describe("resolveEffectiveStageChainV1 — skip filtering", () => {
     }
   });
 
-  void it("reports none — not the general chain — when every row of the stage's OWN configured chain is explicitly skipped (item 11, 2026-08-18 runs 060/061)", () => {
-    // A stage with its own primary/backups explicitly disabled one by one is
-    // a deliberate "run nothing here" signal, distinct from a stage that was
-    // never configured. Falling through to the general (desc) chain here
-    // silently overrides that choice — observed reaching Copilot on an impl
-    // stage with everything disabled. Only a genuinely BLANK stage (no
-    // configured candidates at all — see the test below) may fall through.
+  void it("uses the general chain when every row of the stage's own chain is switched off (v1 fixes item 12)", () => {
     const stub = installConfig({
       modelSettings: {
         impl: {
@@ -188,8 +182,8 @@ void describe("resolveEffectiveStageChainV1 — skip filtering", () => {
     });
     try {
       const chain = resolveEffectiveStageChainV1("impl");
-      assert.equal(chain.source, "none");
-      assert.equal(chain.primary, undefined);
+      assert.equal(chain.source, "general");
+      assert.equal(chain.primary, "gemini-cli:default");
     } finally {
       stub.restore();
     }
@@ -506,7 +500,7 @@ void describe("resolveModelForStage — general fallback (intentional behavior c
     }
   });
 
-  void it("item 11: a fully-disabled stage reports source none instead of silently resolving through general", async () => {
+  void it("v1 fixes item 12: a fully switched-off stage resolves through the general model", async () => {
     const stub = installConfig({
       modelSettings: {
         impl: {
@@ -523,12 +517,8 @@ void describe("resolveModelForStage — general fallback (intentional behavior c
       const resolved = await resolveModelForStage(vscode.Uri.file(os.tmpdir()), "impl", {
         ignoreActiveFallback: true,
       });
-      assert.equal(
-        resolved.modelId,
-        undefined,
-        "a stage whose primary and every backup were explicitly disabled must never resolve to a substitute model"
-      );
-      assert.equal(resolved.source, "none");
+      assert.equal(resolved.modelId, "gemini-cli:default");
+      assert.equal(resolved.source, "general");
     } finally {
       stub.restore();
     }

@@ -772,6 +772,9 @@ void describe("resumeCommitPushMetadataInteractionV1 — production Resume deleg
 
         // A second Resume of the same interaction, with a fresh idempotency
         // id, must be rejected without starting another operation (AC-ID-04).
+        // v1 fixes item 24: with something left to commit, it must still ask and commit nothing.
+        fs.appendFileSync(path.join(harness.repoRoot, "src", "foo.ts"), "export const y = 2;\n");
+        const confirmationsBefore = harness.infoCalls.length;
         const replayRunnerPatch = stubV1RunnerSelection([
           commitMetadataTransportV1("must not be invoked for a replay"),
         ]);
@@ -783,6 +786,8 @@ void describe("resumeCommitPushMetadataInteractionV1 — production Resume deleg
             allocateHex128IdV1()
           );
           assert.equal(replay.ok, false, "a second Resume of an already-settled interaction must not report success");
+          assert.equal(harness.infoCalls.length, confirmationsBefore, "no new confirmation");
+          assert.equal(git(harness.repoRoot, ["rev-list", "--count", "HEAD"]).trim(), "2", "no new commit");
         } finally {
           replayRunnerPatch.restore();
         }

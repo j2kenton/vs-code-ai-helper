@@ -6,6 +6,7 @@
  */
 import type { RoundLedgerEntryV1 } from "../types/taskProgress";
 import type { WorkflowDecisionV1 } from "../types/workflowDecisionV1";
+import { stripMoveOnSummaryV1 } from "./moveOnSummaryV1";
 import type { FastForwardHoldV1 } from "./reviewScoreLoop";
 
 /**
@@ -32,7 +33,7 @@ export function findBlockingDecisionSinceRunStartV1(
     if (!isBlocking(decision)) {
       continue;
     }
-    const headline = decision.whatHappened.trim().split(/\r?\n/)[0] ?? "";
+    const headline = stripMoveOnSummaryV1(decision.whatHappened.trim()).split(/\r?\n/)[0] ?? "";
     return headline.length > 0 ? headline : decision.decisionKey;
   }
   return undefined;

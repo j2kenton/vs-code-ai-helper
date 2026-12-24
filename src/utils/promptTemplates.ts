@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { readExtensionResourceV1 } from "./extensionResourcesV1";
 import { appendRoundClockPolicyV1 } from "./roundClockV1";
+import { describeBuildOutputLocationsV1 } from "./buildOutputLocationsV1";
 
 /**
  * Reserved placeholder: expands to the shared review scoring rubric fragment
@@ -54,10 +55,17 @@ export async function renderPromptTemplate(
    * bugs6 item 41: the model an editing round will run on, so its clock block names `date -u` only when that model's
    * adapter may run it. Ignored for every template that is not an editing round.
    */
-  options: { readonly roundModelId?: string } = {}
+  options: { readonly roundModelId?: string; readonly projectRoot?: string } = {}
 ): Promise<string> {
   const content = await readExtensionResourceV1(extensionUri, ["resources", "prompts", templateFileName]);
   let template = new TextDecoder().decode(content);
+
+  // v1 fixes item 13: filled here so no render site can leave it in, or state another project's folders.
+  if (template.includes("{{buildOutputLocations}}")) {
+    template = template
+      .split("{{buildOutputLocations}}")
+      .join(describeBuildOutputLocationsV1(options.projectRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath));
+  }
 
   // Expand the reserved rubric placeholder before caller variables so that
   // variable values containing the literal placeholder are never expanded,

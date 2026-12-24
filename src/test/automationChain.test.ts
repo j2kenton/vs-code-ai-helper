@@ -22,6 +22,7 @@ import {
 } from "../utils/automationChain";
 import { hasAutomaticOriginV1 } from "../state/automationDispatchContextV1";
 import { reportAutomationCommandOutcomeV1 } from "../utils/automationCommandOutcomeV1";
+import { clearStageActionRefusalReasonV1, recordStageActionRefusalReasonV1 } from "../utils/stageActionRefusalV1";
 import { resolveRoundV1 } from "../utils/taskProgressTransforms";
 import { TaskProgress } from "../types/taskProgress";
 import { configureWorkflowPrivateStorageRootV1 } from "../services/workflowRuntimeServicesV1";
@@ -840,6 +841,36 @@ void test("a declined (false-resolving) automation dispatch closes its round-led
     assert.match(logContent, /Automation Round Not Started/);
     assert.match(logContent, /declined to run and no round was started/);
   } finally {
+    __extensionContextV1TestOnly.reset();
+    fsBridge.restore();
+    safeRemoveDir(fixture.folder);
+  }
+});
+
+void test("v1 fixes item 9: a declined dispatch that stored why closes its row as dropped with that reason", async () => {
+  const fixture = makeOwnedTaskFolder("ensemble-automation-chain-declined-reason-");
+  const fsBridge = installFsBridgeV1();
+  __extensionContextV1TestOnly.set({
+    workspaceState: new FakeMementoV1(),
+  } as unknown as vscode.ExtensionContext);
+  try {
+    await scheduleAutomationChain(
+      { command: "vs-code-ai-helper.fastForwardReviewWithAI", taskKey: fixture.folder, chainId: "declined-reason" },
+      undefined,
+      {
+        onDidEnd: () => ({ dispose: () => undefined }),
+        execute: () => {
+          recordStageActionRefusalReasonV1(fixture.folder, "the model claude-x is switched off.");
+          return Promise.resolve(false);
+        },
+      }
+    );
+
+    const raw = await waitUntilRowTerminalV1(fixture.folder);
+    assert.equal(raw.roundLedger?.[0]?.state, "dropped");
+    assert.match(raw.roundLedger?.[0]?.outcome?.rejectionReason ?? "", /claude-x is switched off/);
+  } finally {
+    clearStageActionRefusalReasonV1(fixture.folder);
     __extensionContextV1TestOnly.reset();
     fsBridge.restore();
     safeRemoveDir(fixture.folder);

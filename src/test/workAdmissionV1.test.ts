@@ -2057,13 +2057,21 @@ void test("readOrInitPauseFenceGenerationV1 racing a concurrent advancePauseFenc
   const initHeld = new Promise<void>((resolve) => {
     releaseInit = resolve;
   });
+  // Wait for `readOrInit` to reach its hold: under load `advance` could otherwise create g0 first, and
+  // returning 0 would then be a correct earlier read, not the stale one this test exists to catch.
+  let parked: (() => void) | undefined;
+  const initParked = new Promise<void>((resolve) => {
+    parked = resolve;
+  });
   setWorkAdmissionFsFailureInjectionForTestV1({
     onBeforeFenceInitWriteAsync: async () => {
+      parked!();
       await initHeld;
     },
   });
   try {
     const initPromise = readOrInitPauseFenceGenerationV1(task);
+    await initParked;
     const advanceResult = await advancePauseFenceGenerationV1(task);
     assert.equal(advanceResult, 1, "the lone advancer on a virgin directory must publish generation 1");
     releaseInit!();

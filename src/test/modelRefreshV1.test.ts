@@ -41,6 +41,9 @@ type Stub = (command: string) => Promise<readonly DiscoveredCliModel[]>;
 const KIRO = "kiro-cli";
 const originals = new Map<string, MutableDefinition>();
 
+// Windows runs the CLI through a shell, where the full executable path (with its spaces) does not start.
+const NODE_COMMAND = process.platform === "win32" ? "node" : process.execPath;
+
 /** Point every discoverable provider at this process's own executable, with the given stubs. */
 function stubDiscovery(stubs: Readonly<Record<string, Stub>>, commands: Readonly<Record<string, string>> = {}): void {
   for (const def of CLI_PROVIDERS) {
@@ -51,7 +54,7 @@ function stubDiscovery(stubs: Readonly<Record<string, Stub>>, commands: Readonly
     if (!originals.has(def.id)) {
       originals.set(def.id, { command: mutable.command, commandAliases: mutable.commandAliases, discoverModels: mutable.discoverModels });
     }
-    mutable.command = commands[def.id] ?? process.execPath;
+    mutable.command = commands[def.id] ?? NODE_COMMAND;
     mutable.commandAliases = [];
     mutable.discoverModels = stubs[def.id] ?? ((): Promise<readonly DiscoveredCliModel[]> => Promise.resolve([]));
   }
@@ -146,14 +149,14 @@ void describe("Refresh models (bugs3 Step 10)", () => {
     const status = getCliDiscoveryStatusV1(KIRO);
     assert.equal(status?.status, "fallback");
     assert.match(describeCliDiscoveryFallbackV1(KIRO) ?? "", /live list unavailable: the model listing (exited with code \d+|returned nothing Ensemble could read)/);
-    assert.ok(latestCliDiscoveryFailureV1(process.execPath, 0) !== undefined, "the failure was logged for the diagnostic output");
+    assert.ok(latestCliDiscoveryFailureV1(NODE_COMMAND, 0) !== undefined, "the failure was logged for the diagnostic output");
   });
 
   void it("a failure from before this refresh is not blamed on it", async () => {
     stubDiscovery({ [KIRO]: (command) => discoverKiroModelsWithTimeout(command, 10_000) });
     await refreshCliModelsV1();
     const future = Date.now() + 60_000;
-    assert.equal(latestCliDiscoveryFailureV1(process.execPath, future), undefined);
+    assert.equal(latestCliDiscoveryFailureV1(NODE_COMMAND, future), undefined);
   });
 
   void it("an empty answer with no logged failure still says the listing returned nothing", async () => {

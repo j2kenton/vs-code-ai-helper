@@ -1,6 +1,8 @@
 import * as path from "path";
 import * as vscode from "vscode";
 import { discoverAllTasks, DiscoveredTask } from "../utils/taskRoot";
+import { NotificationRouter } from "../utils/notificationRouter";
+import { formatNotificationTaskLabelV1 } from "../utils/notificationTaskContextV1";
 import { readTaskProgressStrictV1 } from "../services/taskProgressReaderV1";
 import { TaskProgressRecoveryEntryV1 } from "../services/taskProgressDiscoveryV1";
 import { TaskProgress } from "../types/taskProgress";
@@ -112,6 +114,24 @@ export class TaskInventory {
     return this.loadedOnce;
   }
 
+  private announcedUnloadable?: Set<string>;
+
+  /** v1 fixes item 17: one Notifications entry per folder and reason; nothing is written to the folder. */
+  private announceUnloadableTasksV1(entries: readonly TaskProgressRecoveryEntryV1[]): void {
+    const announced = (this.announcedUnloadable ??= new Set<string>());
+    for (const entry of entries) {
+      const key = `${entry.taskFolderPath}\n${entry.reason}`;
+      if (announced.has(key)) continue;
+      try {
+        const taskLabel = formatNotificationTaskLabelV1(undefined, entry.taskFolderPath);
+        NotificationRouter.showWarning(`${taskLabel} couldn't be loaded: ${entry.reason}`);
+        announced.add(key);
+      } catch {
+        // Notifications are not up yet; a later refresh announces it, and the row is there either way.
+      }
+    }
+  }
+
   /**
    * Refresh the task inventory by discovering all tasks and loading their progress.
    */
@@ -172,10 +192,16 @@ export class TaskInventory {
             ...task,
             progress: repaired.progress,
           });
-        } catch {
-          // Task folder exists but its progress could not be examined, skip
+        } catch (error) {
+          recovery.push({
+            folderName: task.folderName,
+            taskFolderPath: task.taskFolderPath,
+            code: "unexaminable",
+            reason: error instanceof Error ? error.message : String(error),
+          });
         }
       }
+      this.announceUnloadableTasksV1(recovery);
 
       // Keep a stable ID/date order, newest first. Status and activity must
       // not reshuffle tasks, which made paused tasks appear to move

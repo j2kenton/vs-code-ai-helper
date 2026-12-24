@@ -28,6 +28,7 @@ import * as vscode from "vscode";
 import { runPublishChecks } from "../commands/runPublishChecks";
 import { resumeAndSetTaskStageV1 } from "../commands/resumeTask";
 import { completeCommitAndPushTask } from "../commands/commitAndPushTask";
+import { execFileSync } from "node:child_process";
 import { peekTaskFolderPathSynchronouslyV1, resolveTaskContext } from "../utils/resolveTaskContext";
 import { TaskInventory } from "../state/taskInventory";
 import { TaskProgress } from "../types/taskProgress";
@@ -288,8 +289,8 @@ void describe("runPublishChecks work admission against applyCurrentStageAction's
       assert.ok(recovery);
       assert.match(recovery.whatHappened, /one failed acceptance check/);
       assert.equal(recovery.options[0]?.label, "Back to Implementation", "a test failure recommends implementation");
-      assert.deepEqual(recovery.options.map((option) => option.label), ["Back to Implementation", "Run Publish Checks", "Not now"]);
-      assert.deepEqual(recovery.options.map((option) => option.optionId), ["runAction", "alternative1", "notNow"]);
+      assert.deepEqual(recovery.options.map((option) => option.label), ["Back to Implementation", "Fix the 1 failing test", "Run Publish Checks", "Not now"]);
+      assert.deepEqual(recovery.options.map((option) => option.optionId), ["runAction", "alternative1", "alternative2", "notNow"]);
       assert.equal(recovery.recommendation.kind === "option" ? recovery.recommendation.optionId : undefined, "runAction");
       assert.ok(!recovery.options.some((option) => option.label === "Fix Linting & Code Errors"),
         "test failures do not recommend an unrelated lint-fix action");
@@ -300,6 +301,59 @@ void describe("runPublishChecks work admission against applyCurrentStageAction's
       assert.equal(durable.records?.[0]?.associations?.[0]?.itemText, itemText);
       assert.equal(durable.records?.[0]?.associations?.[0]?.disposition, "contradicted");
       assert.deepEqual(durable.records?.[0]?.associations?.[0]?.paths, ["out/test/retry.test.js", "src/test/retry.test.ts"]);
+    } finally {
+      __extensionContextV1TestOnly.reset();
+      run.restore();
+      rf.restore();
+      ws.restore();
+      deactivateNotificationRouter();
+    }
+  });
+
+  void it("v1 fixes items 4 and 5: chat1's 11:35 state on the main card", async () => {
+    const taskFolderPath = makeTaskFolder("publish-chat1-replay");
+    const progress = fixtureProgress(taskFolderPath, { currentStage: "publish" });
+    writeProgress(taskFolderPath, progress);
+    const titles = ["names the task", "keeps the order", "counts fields"];
+    const output = [
+      "✖ 1368 problems (0 errors, 1368 warnings)",
+      "ℹ tests 3",
+      "ℹ pass 0",
+      "ℹ fail 3",
+      "✖ failing tests:",
+      ...titles.flatMap((title) => ["test at out/test/sum.test.js:3:5", `✖ ${title} (1.2ms)`, "  AssertionError: nope"]),
+    ].join("\n");
+
+    const surface = new RecordingSurface();
+    const memento = fakeStatefulMemento();
+    __extensionContextV1TestOnly.set({
+      subscriptions: [],
+      extensionUri: vscode.Uri.file(REAL_ROOT),
+      workspaceState: memento,
+      globalState: memento,
+    } as unknown as vscode.ExtensionContext);
+    initNotificationRouter(surface);
+    const ws = installWorkspaceFoldersStub();
+    const rf = installReadFileBridge();
+    const run = stubPublishChecksRun({
+      passed: false,
+      passedModuloKnownFlakes: false,
+      summary: "1 completion check(s) failed",
+      issueCount: 1,
+      failedChecks: [{ command: "pnpm run verify", exitCode: 1, output }],
+      retriedPasses: [{ command: "[apps/mobile] pnpm run test" }],
+    });
+    try {
+      await runPublishChecks(makeInventory(taskFolderPath, progress), { taskFolderPath, canonicalId: taskFolderPath });
+      const card = new WorkflowDecisionStoreV1(memento).listPending(taskFolderPath)
+        .find((decision) => decision.decisionKey === "chatActionOffer:setTaskStage");
+      assert.ok(card, JSON.stringify(surface.entries));
+      assert.match(card.whatHappened, /3 tests fail:/);
+      for (const title of titles) assert.ok(card.whatHappened.includes(title), title);
+      assert.match(card.whatHappened, /lint reported 0 errors/);
+      assert.match(card.whatHappened, /For information only: \[apps\/mobile\] pnpm run test passed on a retry/);
+      assert.ok(card.options.some((option) => option.label === "Fix the 3 failing tests"), JSON.stringify(card.options));
+      assert.equal(card.options[0]?.label, "Back to Implementation");
     } finally {
       __extensionContextV1TestOnly.reset();
       run.restore();
@@ -1217,7 +1271,8 @@ void describe("runPublishChecks pass notice (RC9 item 2, b)", () => {
   async function runPassing(
     name: string,
     withParent: boolean,
-    repeat = false
+    repeat = false,
+    duringChecks?: () => void
   ): Promise<{ surface: RecordingSurface; decisions: ReturnType<WorkflowDecisionStoreV1["listPending"]> }> {
     const taskFolderPath = makeTaskFolder(name);
     const progress = fixtureProgress(taskFolderPath, { currentStage: "publish" });
@@ -1234,6 +1289,13 @@ void describe("runPublishChecks pass notice (RC9 item 2, b)", () => {
     const ws = installWorkspaceFoldersStub();
     const rf = installReadFileBridge();
     const run = stubPublishChecksRun();
+    if (duringChecks) {
+      const stubbed = completionLintModule.runCompletionLint;
+      completionLintModule.runCompletionLint = (...args: unknown[]): Promise<unknown> => {
+        duringChecks();
+        return (stubbed as (...inner: unknown[]) => Promise<unknown>)(...args);
+      };
+    }
     const modelsStub = stubOpenAiModelsCommand();
     const parent = withParent
       ? taskOperations.begin(taskFolderPath, {
@@ -1264,6 +1326,29 @@ void describe("runPublishChecks pass notice (RC9 item 2, b)", () => {
       deactivateNotificationRouter();
     }
   }
+
+  void it("v1 fixes item 8: a check command that rewrites a tracked file gets the three-part message", async () => {
+    const tracked = path.join(REAL_ROOT, "tasks", "generated.txt");
+    const git = (...args: string[]): void => {
+      execFileSync("git", ["-C", REAL_ROOT, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "ignore" });
+    };
+    fs.mkdirSync(path.dirname(tracked), { recursive: true });
+    fs.writeFileSync(tracked, "before\n", "utf8");
+    git("init");
+    git("add", "tasks/generated.txt");
+    git("commit", "-m", "base");
+    try {
+      const { surface } = await runPassing("item8-rewrite", false, false, () => fs.writeFileSync(tracked, "after\n", "utf8"));
+      const notice = surface.entries.find((e) => /these files changed while they ran/.test(e.message))?.message ?? "";
+      assert.match(notice, /generated\.txt/, JSON.stringify(surface.entries));
+      assert.match(notice, /may have written these files itself/);
+      assert.match(notice, /with nothing else changing, it should then pass/);
+      assert.match(notice, /If the same files change again, review them and commit them with the task/);
+    } finally {
+      fs.rmSync(path.join(REAL_ROOT, ".git"), { recursive: true, force: true });
+      fs.rmSync(tracked, { force: true });
+    }
+  });
 
   void it("with a parent operation the pass notice says the review runs next", async () => {
     const { surface, decisions } = await runPassing("rc9-pass-parent", true);

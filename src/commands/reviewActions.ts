@@ -158,6 +158,7 @@ import {
   claimImplementationRoundLedgerV1,
   captureRoundArtifactSnapshotV1,
   consumePendingAutomationRoundIntentV1,
+  keepPendingAutomationRoundIntentV1,
   RoundLedgerTerminalStateV1,
   terminalizeRoundV1,
 } from "../utils/roundLedgerV1";
@@ -308,6 +309,7 @@ import {
   runImplementationOrSealedV1,
 } from "./runEditActionV1";
 import {
+  describeGeneralModelAlsoMissingV1,
   describeStageSubstitutesV1,
   getAvailableModels,
   ResolvedStageModel,
@@ -482,6 +484,7 @@ import {
   isReviewedTreeProvablyChangedV1,
   REVIEWED_COMMIT_STAGES,
   REVIEW_TARGETS,
+  NEXT_REVIEW_FROM_IMPLEMENTATION_V1,
   IN_PROGRESS_REVIEW_PLACEHOLDER_PREFIX_V1,
   markReviewInProgressBannerV1,
   isStaleReviewArtifactV1,
@@ -503,6 +506,7 @@ import {
 } from "./ownerPlanDecisionCommandV1";
 import {
   computeReviewScopeGapV1,
+  describeReadCoverageV1,
   describeReviewedCountV1,
   describeTrackedScopeFallbackLineV1,
   formatMissingFilesSectionV1,
@@ -528,7 +532,19 @@ import {
   synthesizeMechanicalBlockers,
 } from "../utils/completionLint";
 import { checkPublishPreflight, endPreflightReasonSentenceV1 } from "../utils/publishPreflight";
-import { describePublishChecksFailureV1, PUBLISH_CHECKS_FIX_ACTION_LABEL_V1 } from "../utils/publishChecksFailureNoticeV1";
+import {
+  describePublishScoreHoldV1,
+  postPublishReviewNotCleanCardV1,
+  recommendForPublishReviewCardV1,
+  withdrawPublishReviewCardsV1,
+} from "../utils/publishReviewCardV1";
+import {
+  leadWithMoveOnSummaryV1,
+  loadMoveOnSummaryV1,
+  readReviewReadCoverageV1,
+  recordReviewReadCoverageV1,
+} from "../utils/moveOnSummaryLoaderV1";
+import { describePublishChecksFailureV1, planPublishChecksFixV1, PUBLISH_CHECKS_FIX_ACTION_LABEL_V1 } from "../utils/publishChecksFailureNoticeV1";
 import {
   derivePlanNonGoalSupersessionsV1,
   filterSupersededBlockersV1,
@@ -613,6 +629,7 @@ import { offerKimiReadConfigInChatV1 } from "./kimiReadConfigOfferV1";
 import { detectPlanArtifactDisagreementV1 } from "../utils/planArtifactMismatchV1";
 import { buildStandingBlockersNoticeV1 } from "../prompts/standingBlockersNoticeV1";
 import {
+  askForOwnerEvidenceV1,
   escalateReviewToHuman,
   isOwnerDecisionBlockerV1,
   postEnvironmentalAdvanceNoticeV1,
@@ -779,6 +796,40 @@ function handOverManualStepV1(stage: TaskStage, kind: HandOverKindV1): string {
 }
 
 /**
+ * v1 fixes item 9: Fast Forward refused at one of its checks of Implementation's model. Records the
+ * reason, and unless the caller reports the decline itself, raises one warning (and one chat line when
+ * asked for). The task is read only here, after the refusal; the folder name stands in if that fails.
+ */
+async function reportFastForwardProviderRefusalV1(input: {
+  readonly folderPath: string;
+  readonly reason: string;
+  readonly callerReports: boolean;
+  readonly chatLine: boolean;
+}): Promise<string> {
+  const folderUri = vscode.Uri.file(input.folderPath);
+  const progress = await readTaskProgressAdvisoryV1(folderUri).catch(() => undefined);
+  const stageName = progress ? STAGE_DISPLAY_NAMES[progress.currentStage] : undefined;
+  const taskLabel = formatNotificationTaskLabelV1(progress?.displayName, input.folderPath);
+  const detail =
+    `Fast Forward Review${stageName ? ` on ${stageName}` : ""} did not start. ` +
+    `It needs ${STAGE_DISPLAY_NAMES.impl}'s model: ${input.reason}`;
+  const text = `${taskLabel}: ${detail}`;
+  recordStageActionRefusalReasonV1(input.folderPath, text);
+  if (!input.callerReports) {
+    NotificationRouter.showWarning(`${taskLabel}: ${detail}`);
+    if (input.chatLine) {
+      await appendChatMessageV1(input.folderPath, {
+        role: "assistant",
+        text,
+        stage: progress?.currentStage ?? "publish",
+        at: new Date().toISOString(),
+      }).catch(() => undefined);
+    }
+  }
+  return text;
+}
+
+/**
  * The one warning for an automatic hand-over into the next stage that did not
  * start. Names the task, the stage, the real cause and the manual step.
  *
@@ -913,14 +964,20 @@ export async function warnHandOverNotStartedV1(
 export async function offerCompleteStageAndMoveOnInChatV1(
   folderUri: vscode.Uri,
   noticeText: string,
-  displayName?: string
+  displayName?: string,
+  /** What supports moving on, when `noticeText` reports a problem rather than a reason. */
+  why?: string
 ): Promise<Awaited<ReturnType<typeof offerActionInChatV1>>> {
+  // v1 fixes item 2: the card leads with what moving on leaves open; the reason stays the offer's own.
+  const summary = await loadMoveOnSummaryV1(folderUri, { recommended: true, why: why ?? noticeText });
   return offerActionInChatV1({
     taskFolderPath: folderUri.fsPath,
     actionLabel: "Complete Stage & Move On",
     command: "vs-code-ai-helper.nextStage",
     args: [{ taskFolderPath: folderUri.fsPath }],
-    noticeText,
+    noticeText:
+      why === undefined && summary?.includes("\n") ? summary : leadWithMoveOnSummaryV1(noticeText, summary),
+    recommend: { target: "action", reasoning: noticeText },
     optional: true,
     taskLabel: displayName,
   });
@@ -941,9 +998,55 @@ export async function offerCompletedImplementationReviewInChatV1(
     command: "vs-code-ai-helper.runReviewWithAI",
     args: [{ taskFolderPath: folderUri.fsPath }],
     noticeText:
-      "Implementation finished and no review was started automatically. Run the stage review next, or leave the task here.",
+      "Implementation finished and no review was started automatically. " +
+      `${NEXT_REVIEW_FROM_IMPLEMENTATION_V1}. Or leave the task here.`,
     optional: true,
     taskLabel: displayName,
+  });
+}
+
+/**
+ * v1 fixes items 4 and 5: the card for a saved failing Publish Checks result, used by Fast Forward and on
+ * entering Publish. Its recommendation and the fix option's name follow what actually failed.
+ */
+export async function offerPublishChecksFailureCardV1(
+  folderUri: vscode.Uri,
+  failedChecks: readonly { readonly command: string; readonly output?: string }[],
+  noticeText: string
+): Promise<Awaited<ReturnType<typeof offerActionInChatV1>>> {
+  const taskFolderPath = folderUri.fsPath;
+  const plan = planPublishChecksFixV1(failedChecks);
+  const args = [{ taskFolderPath }];
+  const fix = plan.fixLabel === undefined
+    ? undefined
+    : { label: plan.fixLabel, command: "vs-code-ai-helper.runLintingFixes", args };
+  const back = {
+    label: "Back to Implementation",
+    command: "vs-code-ai-helper.setTaskStage",
+    args: [{ taskFolderPath, stage: "impl" }],
+  };
+  const rerun = {
+    label: "Run Publish Checks",
+    command: "vs-code-ai-helper.runPublishChecks",
+    args,
+    consequence: "Runs the checks again on the same code. Only worth it if something outside the code changed.",
+  };
+  // A saved payload that names no failed check keeps the fix round, as before.
+  const primary =
+    failedChecks.length === 0
+      ? { label: PUBLISH_CHECKS_FIX_ACTION_LABEL_V1, command: "vs-code-ai-helper.runLintingFixes", args }
+      : plan.recommended === "fix" && fix
+        ? fix
+        : plan.recommended === "runChecks"
+          ? rerun
+          : back;
+  return offerActionInChatV1({
+    taskFolderPath,
+    actionLabel: primary.label,
+    command: primary.command,
+    args: primary.args,
+    noticeText,
+    alternatives: [back, ...(fix ? [fix] : []), rerun].filter((option) => option.label !== primary.label),
   });
 }
 
@@ -1924,6 +2027,10 @@ interface ResolvedTask {
  *
  * @internal exported for testing
  */
+function declineReportedByCallerV1(arg: unknown): boolean {
+  return !!arg && typeof arg === "object" && (arg as Record<string, unknown>).declineReportedByCallerV1 === true;
+}
+
 export function normalizeReviewArg(arg: ReviewCommandArg): TaskNodeArg {
   // Guard against primitives: the `in` operator throws a TypeError when
   // applied to a non-object (string, number, boolean). Treat primitives as
@@ -4495,6 +4602,7 @@ export async function handleReviewRoutingOutcome(options: {
       {
         taskFolderUri: folderUri,
         ...(fallbackReason ? { chatAttributionNote: backupUsedNoteV1(fallbackReason, reviewer?.storedModelId) } : {}),
+        readCoverageNote: [readReviewReadCoverageV1(folderUri.fsPath, targetStage)].find((note) => note !== "full"),
         ...(coordinatorOperationId ? { operationId: coordinatorOperationId } : {}),
         ...(coordinatorAttemptId ? { attemptId: coordinatorAttemptId } : {}),
         ...(coordinatorExtraAttemptIds?.length ? { extraAttemptIds: coordinatorExtraAttemptIds } : {}),
@@ -4653,6 +4761,12 @@ export async function handleReviewRoutingOutcome(options: {
       return { escalated: false };
     }
     if (decision.route === "advance-with-note") {
+      // v1 fixes item 7: Publish has no later stage, and its own "not clean" card names these blockers,
+      // so only the notice is left out there. Its owner-evidence question is still asked.
+      if (targetStage === "publish") {
+        await askForOwnerEvidenceV1(folderUri, targetStage, blockers, updated.displayName);
+        return { escalated: false };
+      }
       // 1.0.0 gate, Part 4 / Step 14 (B4): a plain toast here used to name
       // only the blocker's category ("only known-environmental blockers
       // remain"), never the concrete failure, the fact it will gate Publish
@@ -5563,7 +5677,8 @@ async function routeReviewOutcomeV1(
       await offerCompleteStageAndMoveOnInChatV1(
         folderUri,
         `The review was generated, but the stage transition stopped: ${message}.`,
-        outcomeRoutingProgress?.displayName
+        outcomeRoutingProgress?.displayName,
+        "the review itself was generated; only the automatic stage move failed."
       );
       return;
     }
@@ -5835,6 +5950,9 @@ async function routeReviewOutcomeV1(
         // button click — never scheduled here — so this always just nudges
         // toward the manual action, regardless of how the review was
         // triggered.
+        if (targetStage === "publish") {
+          await withdrawPublishReviewCardsV1({ canonicalId: folderUri.fsPath, taskFolderPath: folderUri.fsPath });
+        }
         if (!escalated && targetStage === "publish") {
           // Review blocker 2026-08-31 (item 13/35, round 3): this used to
           // attach commitAndPushTask directly to the toast — a background
@@ -5849,6 +5967,36 @@ async function routeReviewOutcomeV1(
             taskFolderPath: folderUri.fsPath,
             stage: targetStage,
           };
+          const holdReason =
+            !meetsThreshold && meetsAutoAdvanceThreshold(score, autoAdvanceThreshold)
+              ? describePublishScoreHoldV1({
+                  hasTrackedFileSet: !noTrackedFileSet,
+                  ...(partialScope && partialScopeHolds ? { partialScope: partialScope.summary } : {}),
+                  openPlanItems: isPlanIncomplete(gateProgress) ? gateProgress.total - gateProgress.complete : 0,
+                })
+              : undefined;
+          const postNotCleanCard = async (): Promise<unknown> => {
+            const evidence = parseReviewBlockersDetailed(content);
+            const findings = {
+              score,
+              blockers: [...evidence.blockers, ...getMechanicalBlockersForStage(folderUri, targetStage)],
+              unreadableLines: evidence.malformedLines,
+              ...(holdReason ? { holdReason } : {}),
+            };
+            const recommendation = recommendForPublishReviewCardV1(findings);
+            return postPublishReviewNotCleanCardV1(
+              folderUri,
+              findings,
+              await loadMoveOnSummaryV1(folderUri, {
+                stage: "publish",
+                recommended: recommendation.kind === "option" && recommendation.optionId === "commitAndPush",
+                why:
+                  recommendation.kind === "option" && recommendation.optionId === "commitAndPush"
+                    ? recommendation.reasoning
+                    : "Commit & Push stays yours to choose; the Publish checks run again before anything is committed.",
+              })
+            );
+          };
           if (meetsThreshold) {
             const noBlockers = reviewNamesNoBlockersV1(folderUri, targetStage, content);
             if (noBlockers) {
@@ -5857,7 +6005,14 @@ async function routeReviewOutcomeV1(
                 suppressNotification: true,
                 taskCanonicalId: publishNudgeTarget.canonicalId,
                 stage: targetStage,
-                whatHappened: "Publish review passed — Commit & Push is next.",
+                whatHappened: leadWithMoveOnSummaryV1(
+                  "Publish review passed — Commit & Push is next.",
+                  await loadMoveOnSummaryV1(folderUri, {
+                    stage: "publish",
+                    recommended: true,
+                    why: "the Publish review is clean and names no blocker.",
+                  })
+                ),
                 whyUserNeeded: "The Publish review passed, and committing and pushing always requires your explicit action.",
                 options: [
                   {
@@ -5910,6 +6065,7 @@ async function routeReviewOutcomeV1(
                 }
               );
             } else {
+              await postNotCleanCard();
               NotificationRouter.showWarning(
                 `Review score ${score}/10 reached the auto-advance threshold, but blockers remain. Resolve them before Commit & Push.`,
                 undefined,
@@ -5923,8 +6079,11 @@ async function routeReviewOutcomeV1(
               );
             }
           } else {
+            await postNotCleanCard();
             NotificationRouter.showWarning(
-              `Publish review scored ${score}/10, below the auto-advance threshold for ${folderUri.fsPath}. ` +
+              (holdReason
+                ? `Publish review scored ${score}/10 for ${folderUri.fsPath}. ${holdReason} `
+                : `Publish review scored ${score}/10, below the auto-advance threshold for ${folderUri.fsPath}. `) +
                 "Publish manually once you're satisfied, or use Publish Anyway from Commit and Push.",
               undefined,
               undefined,
@@ -6363,6 +6522,8 @@ async function routeReviewOutcomeV1(
                     command: reviewCommand,
                     arg: {
                       taskFolderPath: folderUri.fsPath,
+                      // `onDeclined` below reports a refusal, so Fast Forward only records it.
+                      declineReportedByCallerV1: true,
                     },
                     taskKey: folderUri.fsPath,
                     chainId: "auto-review",
@@ -7870,6 +8031,7 @@ export async function runReviewForFolder(
     let taskProgress = await readTaskProgressAdvisoryV1(folderUri);
     // bugs5 Step 27: set below for an implementation review whose scope is missing changed files.
     let scopeGapSection = "";
+    let reviewedScopeGap: { readonly changeSet: readonly string[]; readonly missing: readonly string[] } | undefined;
     // Implementation reviews must use task-owned round evidence when their
     // tracked scope is missing or incomplete. This runs before the context
     // pack can consider open editors, and it is shared by fresh, Resume and
@@ -7964,6 +8126,7 @@ export async function runReviewForFolder(
         taskRecordFolders: [path.relative(workspaceRoot.uri.fsPath, path.dirname(folderUri.fsPath))],
       });
       scopeGapSection = formatMissingFilesSectionV1(scopeGap);
+      reviewedScopeGap = scopeGap;
       // Carry the gap to routing (the way the open-editors fallback travels): the verdict names it and the
       // score does not clear the stage while it stands.
       for (const key of [
@@ -8151,6 +8314,13 @@ export async function runReviewForFolder(
       }
       maxTotalChars = shrinkFloorChars;
     }
+    // v1 fixes item 3: information for the result line only; score, gate and routing are unaffected.
+    const readCoverage = describeReadCoverageV1(
+      reviewedScopeGap?.changeSet ?? taskProgress?.implReviewFiles ?? [],
+      reviewedScopeGap?.missing ?? [],
+      lastOmittedRelPaths
+    );
+    recordReviewReadCoverageV1(folderUri.fsPath, targetStage, readCoverage ?? "full");
     if (oversizedAfterShrink) {
       const kb = Math.round(lastCanonicalBytes / 1024);
       const limitKb = Math.round(MAX_INPUT_SNAPSHOT_CANONICAL_BYTES_V1 / 1024);
@@ -8460,7 +8630,7 @@ export async function runReviewForFolder(
       : await resolveFreshModelForStage(folderUri, targetStage);
     const modelId = options.forcedModelId ?? resolvedModelId;
     if (!modelId) {
-      NotificationRouter.showWarning("No model is configured for this stage.");
+      NotificationRouter.showWarning("No model is configured for this stage." + describeGeneralModelAlsoMissingV1(targetStage));
       // 2026-08-27 review, blocker "review rows never attach the coordinator
       // operation or provider attempt identities": this early return happens
       // BEFORE `coordinator.executeAction` is ever called, so `handleReviewOutcomeV1`
@@ -10170,7 +10340,7 @@ export async function applyReviewWithAI(
 
     const { modelId } = await resolveFreshModelForStage(resolved.folderUri, "plan");
     if (!modelId) {
-      NotificationRouter.showWarning("No model is configured for plan stage.");
+      NotificationRouter.showWarning("No model is configured for plan stage." + describeGeneralModelAlsoMissingV1("plan"));
       return false;
     }
     // Notifications in-flight visibility (Step 5 audit): this dispatch path
@@ -10578,7 +10748,7 @@ export async function fastForwardReviewWithAI(
   context: vscode.ExtensionContext,
   arg?: ReviewCommandArg,
   chatViewProvider?: ChatViewProvider
-): Promise<void> {
+): Promise<false | void> {
   assertLegacyAiRouteAllowedV0("fastForward.v1");
 
   // RC2 item 13, Step 50: captured before anything else so the stalled-
@@ -10696,6 +10866,7 @@ export async function fastForwardReviewWithAI(
   // any reviewer ran. The refusal already settled its own outcome and card;
   // the loop must stop rather than re-dispatch over an unchanged artifact.
   let ffPreflightRefusedV1 = false;
+  let ffProviderRefusedV1 = false;
 
   try {
   // §7.5 provider-path gate (AC-HOST-03): task/model-INDEPENDENT — it never
@@ -10747,8 +10918,23 @@ export async function fastForwardReviewWithAI(
     // needs it and must not pay for it.
     earlyProviderPathGate = await checkEditActionProviderPathGateV1("impl");
     if (!earlyProviderPathGate.ok) {
-      NotificationRouter.showWarning(earlyProviderPathGate.reason);
-      return;
+      // AC-HOST-03: when VS Code itself cannot run edits, refuse without reading any task state.
+      if (ffEarlyFolderPath && checkEditActionHostGateV1().ok) {
+        await reportFastForwardProviderRefusalV1({
+          folderPath: ffEarlyFolderPath,
+          reason: earlyProviderPathGate.reason,
+          callerReports: declineReportedByCallerV1(arg),
+          chatLine: true,
+        });
+      } else {
+        if (ffEarlyFolderPath) {
+          recordStageActionRefusalReasonV1(ffEarlyFolderPath, earlyProviderPathGate.reason);
+        }
+        if (!ffEarlyFolderPath || !declineReportedByCallerV1(arg)) {
+          NotificationRouter.showWarning(earlyProviderPathGate.reason);
+        }
+      }
+      return false;
     }
   }
   if (knownTargetsImplReview === undefined && arg && typeof arg === "object") {
@@ -10923,9 +11109,20 @@ export async function fastForwardReviewWithAI(
         "impl",
         formatNotificationTaskLabelV1(resolved.progress.displayName, resolved.folderUri.fsPath)
       ));
+    // v1 fixes item 9: the operation's own ended line carries the reason, so no second chat line.
+    const refuseForProviderV1 = async (reason: string): Promise<false> => {
+      ffProviderRefusedV1 = true;
+      const text = await reportFastForwardProviderRefusalV1({
+        folderPath: resolved.folderUri.fsPath,
+        reason,
+        callerReports: declineReportedByCallerV1(arg),
+        chatLine: false,
+      });
+      op.settleAs("refused", text);
+      return false;
+    };
     if (!providerPathGate.ok) {
-      NotificationRouter.showWarning(providerPathGate.reason);
-      return;
+      return refuseForProviderV1(providerPathGate.reason);
     }
     const editWorkspaceRoot = resolveOwnerWorkspace(resolved.progress);
     if (!editWorkspaceRoot) {
@@ -10941,8 +11138,7 @@ export async function fastForwardReviewWithAI(
       stage: "impl",
     });
     if (!editAvailability.ok) {
-      NotificationRouter.showWarning(editAvailability.reason);
-      return;
+      return refuseForProviderV1(editAvailability.reason);
     }
   }
 
@@ -11057,7 +11253,7 @@ export async function fastForwardReviewWithAI(
         // On refusal the helper settles the operation with the reason (the
         // notice `runPublishChecks` raised, or a fixed fallback), so the
         // terminal row never reads as a bare refusal.
-        checksRefused = !(await runFastForwardPublishChecksV1({
+        const runChecksForReview = (): Promise<boolean> => runFastForwardPublishChecksV1({
           taskFolderPath: resolved.folderUri.fsPath,
           runChecks: () =>
             vscode.commands.executeCommand("vs-code-ai-helper.runPublishChecks", {
@@ -11076,7 +11272,15 @@ export async function fastForwardReviewWithAI(
               )
             ).status === "valid",
           op,
-        }));
+        });
+        checksRefused = !(await keepPendingAutomationRoundIntentV1(
+          resolved.folderUri.fsPath,
+          runChecksForReview,
+          async (fresh) => {
+            const saved = fresh ? (await readTaskProgressAdvisoryV1(resolved.folderUri))?.lintPayload : undefined;
+            return saved !== undefined && (saved.passedModuloKnownFlakes ?? saved.passed);
+          }
+        ));
       } finally {
         revokeWorkAdmissionHandoffV1(resolved.folderUri.fsPath);
       }
@@ -11108,21 +11312,7 @@ export async function fastForwardReviewWithAI(
           undefined,
           undefined,
           undefined,
-          await offerActionInChatV1({
-            taskFolderPath: resolved.folderUri.fsPath,
-            actionLabel: "Fix Linting & Code Errors",
-            command: "vs-code-ai-helper.runLintingFixes",
-            args: [{ taskFolderPath: resolved.folderUri.fsPath }],
-            noticeText: failedNotice,
-            alternatives: [
-              {
-                label: "Run Publish Checks",
-                command: "vs-code-ai-helper.runPublishChecks",
-                args: [{ taskFolderPath: resolved.folderUri.fsPath }],
-                consequence: "Runs the checks again on the same code. Only worth it if something outside the code changed.",
-              },
-            ],
-          })
+          await offerPublishChecksFailureCardV1(resolved.folderUri, savedChecksPayload?.failedChecks ?? [], failedNotice)
         );
       }
       return false;
@@ -12386,6 +12576,8 @@ export async function fastForwardReviewWithAI(
     recordAdmissionReleaseTriggerV1(ffSafeReleaseStateV1, ffCoordinatorOutcomeForAdmissionV1);
     await releaseFfAdmissionV1();
   }
+  // Only the two provider checks set this; every other early exit returns what it did before.
+  return ffProviderRefusedV1 ? false : undefined;
 }
 
 /**
@@ -13809,13 +14001,11 @@ export async function nextStage(
         undefined,
         undefined,
         undefined,
-        await offerActionInChatV1({
-          taskFolderPath: resolved.folderUri.fsPath,
-          actionLabel: PUBLISH_CHECKS_FIX_ACTION_LABEL_V1,
-          command: "vs-code-ai-helper.runLintingFixes",
-          args: [{ taskFolderPath: resolved.folderUri.fsPath }],
-          noticeText: failedChecksNotice,
-        })
+        await offerPublishChecksFailureCardV1(
+          resolved.folderUri,
+          publishPreflight.lintPayload.failedChecks ?? [],
+          failedChecksNotice
+        )
       );
     } else if (publishPreflight?.ok === false) {
       const failedChecksNotice =
@@ -14256,7 +14446,7 @@ export async function generateImplementationWithAI(
 
       const model = await resolveFreshModelForStage(resolved.folderUri, "impl");
       if (!model.modelId) {
-        NotificationRouter.showError("No model configured for Implementation stage.");
+        NotificationRouter.showError("No model configured for Implementation stage." + describeGeneralModelAlsoMissingV1("impl"));
         return;
       }
       const { availability, providerLabel } = await checkImplementationAvailabilityForModel(
@@ -18617,7 +18807,8 @@ export async function runImplementationWithAI(
       if (!checklistModel.modelId) {
         op.settleAs("refused", "no model is configured for impl");
         NotificationRouter.showWarning(
-          "No model is configured for impl. Open Ensemble Settings and choose a primary model before continuing.",
+          "No model is configured for impl. Open Ensemble Settings and choose a primary model before continuing." +
+            describeGeneralModelAlsoMissingV1("impl"),
           undefined,
           undefined,
           undefined,
@@ -19130,7 +19321,7 @@ export async function runImplementationWithAI(
         extensionUri,
         "run-implementation.md",
         dispatchedTemplateVariables,
-        { roundModelId: model.modelId }
+        { roundModelId: model.modelId, projectRoot: resolvePublishScopeFolder(resolved.folderUri, resolved.progress).folder }
       );
 
       // The hedge behind decidePostReviewActionV1's routing (see

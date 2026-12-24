@@ -134,6 +134,28 @@ export function discoverTaskFoldersFromConfiguredRootsV1(): string[] {
   return discoverTaskFoldersFromRootPathsV1(resolveTaskRootCandidates().map((candidate) => candidate.absolutePath));
 }
 
+/** v1 fixes item 21: Windows folders are compared without regard to case. */
+export function taskFolderKeyV1(folder: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32"
+    ? path.win32.resolve(folder).replace(/\\/g, "/").toLowerCase()
+    : normalizePath(folder);
+}
+
+/** Each folder once, in its first spelling; `excluded` (the task's own folder) never appears. */
+export function uniqueTaskFoldersV1(
+  folders: readonly string[],
+  excluded?: string,
+  platform: NodeJS.Platform = process.platform
+): string[] {
+  const seen = new Set<string>(excluded === undefined ? [] : [taskFolderKeyV1(excluded, platform)]);
+  return folders.filter((folder) => {
+    const key = taskFolderKeyV1(folder, platform);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /** Discover direct task children from explicit authoritative root candidates. */
 export function discoverTaskFoldersFromRootPathsV1(rootPaths: readonly string[]): string[] {
   const folders = new Set<string>();
@@ -151,7 +173,7 @@ export function discoverTaskFoldersFromRootPathsV1(rootPaths: readonly string[])
       // A missing or unreadable candidate root contributes no folders.
     }
   }
-  return [...folders];
+  return uniqueTaskFoldersV1([...folders]);
 }
 
 /**
@@ -162,14 +184,15 @@ export async function captureForeignTaskArtifactSnapshotV1(
   candidateForeignFolders?: readonly string[]
 ): Promise<ForeignTaskArtifactSnapshotV1> {
   const normalizedCurrent = normalizePath(currentTaskFolderPath);
-  const foreignFolders = candidateForeignFolders
-    ? candidateForeignFolders.map(normalizePath).filter((f) => f !== normalizedCurrent)
-    : [...new Set([
-        ...discoverTaskFoldersFromConfiguredRootsV1(),
-        ...discoverTaskFoldersV1(path.resolve(currentTaskFolderPath, "..", "..")),
-      ])].filter(
-        (f) => f !== normalizedCurrent
-      );
+  const foreignFolders = uniqueTaskFoldersV1(
+    candidateForeignFolders
+      ? candidateForeignFolders.map(normalizePath)
+      : [
+          ...discoverTaskFoldersFromConfiguredRootsV1(),
+          ...discoverTaskFoldersV1(path.resolve(currentTaskFolderPath, "..", "..")),
+        ],
+    normalizedCurrent
+  );
 
   const foreignArtifacts = new Map<string, Map<string, TaskArtifactFileFingerprintV1>>();
 
@@ -211,23 +234,24 @@ export async function detectForeignTaskArtifactChangesV1(
   candidateForeignFolders?: readonly string[]
 ): Promise<ForeignTaskArtifactChangeV1[]> {
   const changes: ForeignTaskArtifactChangeV1[] = [];
-  const foldersToCheck = candidateForeignFolders
-    ? candidateForeignFolders
-        .map(normalizePath)
-        .filter((f) => f !== snapshot.currentTaskFolderPath)
-    : [...new Set([
-        ...snapshot.foreignArtifacts.keys(),
-        ...discoverTaskFoldersFromConfiguredRootsV1()
-          .map(normalizePath)
-          .filter((folder) => folder !== snapshot.currentTaskFolderPath),
-        ...discoverTaskFoldersV1(path.resolve(snapshot.currentTaskFolderPath, "..", ".."))
-          .map(normalizePath)
-          .filter((folder) => folder !== snapshot.currentTaskFolderPath),
-      ])];
+  const foldersToCheck = uniqueTaskFoldersV1(
+    candidateForeignFolders
+      ? candidateForeignFolders.map(normalizePath)
+      : [
+          // The snapshot's own spellings come first, so they are the ones kept.
+          ...snapshot.foreignArtifacts.keys(),
+          ...discoverTaskFoldersFromConfiguredRootsV1().map(normalizePath),
+          ...discoverTaskFoldersV1(path.resolve(snapshot.currentTaskFolderPath, "..", "..")).map(normalizePath),
+        ],
+    snapshot.currentTaskFolderPath
+  );
+  const priorByKey = new Map(
+    [...snapshot.foreignArtifacts].map(([folder, artifacts]) => [taskFolderKeyV1(folder), artifacts])
+  );
 
   for (const folder of foldersToCheck) {
     const priorArtifacts: ReadonlyMap<string, TaskArtifactFileFingerprintV1> =
-      snapshot.foreignArtifacts.get(folder) ?? new Map<string, TaskArtifactFileFingerprintV1>();
+      priorByKey.get(taskFolderKeyV1(folder)) ?? new Map<string, TaskArtifactFileFingerprintV1>();
     for (const name of KNOWN_TASK_ARTIFACT_NAMES) {
       const filePath = path.join(folder, name);
       try {
@@ -615,36 +639,39 @@ export async function containForeignTaskArtifactChangesV1(
 export function sanitizeAuthoritativePromptContextV1(
   text: string,
   currentTaskFolderPath: string,
-  foreignTaskFolderPaths: readonly string[]
+  foreignTaskFolderPaths: readonly string[],
+  platform: NodeJS.Platform = process.platform
 ): string {
   if (!text || foreignTaskFolderPaths.length === 0) {
     return text;
   }
 
   let result = text;
-  const normalizedCurrent = normalizePath(currentTaskFolderPath);
+  const windows = platform === "win32";
+  const currentKey = taskFolderKeyV1(currentTaskFolderPath, platform);
 
   for (const foreignFolder of foreignTaskFolderPaths) {
-    const normalizedForeign = normalizePath(foreignFolder);
-    if (normalizedForeign === normalizedCurrent) {
+    if (taskFolderKeyV1(foreignFolder, platform) === currentKey) {
       continue;
     }
+    const normalizedForeign = windows
+      ? path.win32.resolve(foreignFolder).replace(/\\/g, "/")
+      : normalizePath(foreignFolder);
 
     for (const artifactName of KNOWN_TASK_ARTIFACT_NAMES) {
-      const foreignArtifactPath = path.join(normalizedForeign, artifactName);
+      // v1 fixes item 21: on Windows either slash, and a mix of them, names the same file.
+      const source = windows
+        ? `${normalizedForeign}/${artifactName}`.split("/").map(escapeRegex).join("[\\\\/]+")
+        : escapeRegex(path.join(normalizedForeign, artifactName));
+      const flags = windows ? "gi" : "g";
 
       // Foreign task artifacts are not authoritative for this prompt. Remove
       // their links rather than rewriting them to a different file that may
       // have unrelated contents.
-      const linkRegex = new RegExp(
-        `\\[([^\\]]+)\\]\\(${escapeRegex(foreignArtifactPath)}\\)`,
-        "g"
-      );
-      result = result.replace(linkRegex, "[foreign task artifact omitted]");
+      result = result.replace(new RegExp(`\\[([^\\]]+)\\]\\(${source}\\)`, flags), "[foreign task artifact omitted]");
 
       // Plain paths: /path/to/foreign/artifactName -> /path/to/current/artifactName
-      const pathRegex = new RegExp(escapeRegex(foreignArtifactPath), "g");
-      result = result.replace(pathRegex, "[foreign task artifact omitted]");
+      result = result.replace(new RegExp(source, flags), "[foreign task artifact omitted]");
     }
   }
 

@@ -182,7 +182,8 @@ export interface CompletionLintResult {
    * clean on the first try. Distinct from `knownFlakeFailures`, which
    * quarantines a check that never passed against a configured allowlist.
    * Optional for the same reason as `knownFlakeFailures` above. */
-  retriedPasses?: Array<{ command: string; retryCount: number }>;
+  /** `detailLines` are report-only and never saved into `lintPayload`. */
+  retriedPasses?: Array<{ command: string; retryCount: number; detailLines?: string[] }>;
   /** `scripts` entries (from the conventional `lint`/`test`/`build` names)
    * not found in the workspace `package.json`, and therefore skipped rather
    * than run. Reported as `inconclusive` — an undetected toolchain is never
@@ -1103,20 +1104,43 @@ const CACHE_BYPASS_RETRY_ENV: NodeJS.ProcessEnv = { TURBO_FORCE: "1" };
 export async function runWithRetry(
   attempt: (extraEnv?: NodeJS.ProcessEnv) => Promise<{ code: number; output: string }>,
   token?: vscode.CancellationToken
-): Promise<{ code: number; output: string; retryCount: number }> {
+): Promise<{ code: number; output: string; retryCount: number; failedOutputs?: string[] }> {
   let result = await attempt();
   if (result.code === 0) {
     return { ...result, retryCount: 0 };
   }
   let retryCount = 0;
+  const failedOutputs: string[] = [];
   while (retryCount < CHECK_ATTEMPTS_MAX - 1 && !token?.isCancellationRequested) {
+    failedOutputs.push(result.output);
     retryCount++;
     result = await attempt(CACHE_BYPASS_RETRY_ENV);
     if (result.code === 0) {
-      return { ...result, retryCount };
+      // v1 fixes item 10: what failed is otherwise overwritten by the retry that passed.
+      return { ...result, retryCount, failedOutputs };
     }
   }
   return { ...result, retryCount };
+}
+
+/** The indented lines kept under a check that passed on a retry: what failed, and where it all is. */
+export function describeFailedAttemptV1(output: string, logPath: string): string[] {
+  // eslint-disable-next-line no-control-regex
+  const plain = output.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "");
+  const failing = extractFailingTestsV1(plain);
+  const firstError = plain
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => /\b[A-Za-z]*Error\b|^error\b|✖|\bFAIL\b/.test(line) && !/^✖ failing tests:/.test(line));
+  const lines: string[] = [];
+  if (failing.tests.length > 0) {
+    const named = failing.tests.slice(0, 5).map((test) => `${test.file ? `${test.file}: ` : ""}${test.title}`);
+    if (failing.total > named.length) named.push(`and ${failing.total - named.length} more`);
+    lines.push(`  - Failing tests: ${named.join("; ")}`);
+  }
+  if (firstError) lines.push(`  - First error: ${firstError.slice(0, 300).replace(/<!--/g, "<! --")}`);
+  lines.push(`  - Failed attempt's full output: ${logPath}`);
+  return lines;
 }
 
 function packageManager(folder: string): string {
@@ -1363,7 +1387,7 @@ export async function collectCompletionLint(
     timeoutMs: options?.timeoutMs ?? getCompletionCheckTimeoutMs(),
   };
 
-  let checks: Array<{ command: string; code: number; output: string; retryCount: number }>;
+  let checks: Array<{ command: string; code: number; output: string; retryCount: number; failedOutputs?: string[] }>;
   let monorepoDetected = false;
   let monorepoChecks: NonNullable<CompletionLintResult["monorepoChecks"]> = [];
 
@@ -1571,9 +1595,39 @@ export async function collectCompletionLint(
       const execution = extractFailingTestsV1(check.output);
       return execution.closingSummaries !== undefined ? [{ command: check.command, execution }] : [];
     });
-  const retriedPasses = checks
-    .filter((check) => check.code === 0 && check.retryCount > 0)
-    .map((check) => ({ command: check.command, retryCount: check.retryCount }));
+  const retried = checks.filter((check) => check.code === 0 && check.retryCount > 0);
+  let retriedLogPath: string | undefined;
+  if (retried.length > 0 && options?.taskFolderUri) {
+    // Matches the per-run raw-log pattern the freshness rules already ignore.
+    const relPath = `runs/raw-check-output-${new Date().toISOString().replace(/[^0-9TZ]/g, "-")}-retried.log`;
+    try {
+      await fs.promises.mkdir(path.join(options.taskFolderUri.fsPath, "runs"), { recursive: true });
+      await fs.promises.writeFile(
+        path.join(options.taskFolderUri.fsPath, relPath),
+        retried
+          .flatMap((check) =>
+            (check.failedOutputs ?? []).map(
+              (output, index) => `=== ${check.command} (failed attempt ${index + 1}, passed later) ===\n${output}`
+            )
+          )
+          .join("\n\n"),
+        "utf8"
+      );
+      retriedLogPath = relPath;
+    } catch {
+      // Best-effort, like the raw report below.
+    }
+  }
+  const retriedPasses = retried.map((check) => {
+    const lastFailed = check.failedOutputs?.[check.failedOutputs.length - 1];
+    return {
+      command: check.command,
+      retryCount: check.retryCount,
+      ...(lastFailed !== undefined && retriedLogPath !== undefined
+        ? { detailLines: describeFailedAttemptV1(lastFailed, retriedLogPath) }
+        : {}),
+    };
+  });
   const issueCount = issues.length + commandFailures.length;
   const baseSummary = commandFailures.length > 0
     ? `${commandFailures.length} completion check(s) failed${issues.length ? `; ${issues.length} editor diagnostic(s) remain` : "."}`
@@ -2041,7 +2095,8 @@ function renderCompletionChecksSection(
     lines.push("", "#### Checks that required a retry to pass");
     for (const retried of result.retriedPasses) {
       lines.push(
-        `- \`${retried.command}\`: failed on the first attempt, passed on retry ${retried.retryCount} (cache disabled) — flaky, not clean.`
+        `- \`${retried.command}\`: failed on the first attempt, passed on retry ${retried.retryCount} (cache disabled) — flaky, not clean.`,
+        ...(retried.detailLines ?? [])
       );
     }
   }
@@ -2392,11 +2447,16 @@ export function parseRecordedCompletionChecksEvidenceV1(content: string): Comple
   }
 
   // Parse Checks that required a retry to pass
-  const retriedPasses: Array<{ command: string; retryCount: number }> = [];
+  const retriedPasses: Array<{ command: string; retryCount: number; detailLines?: string[] }> = [];
   const retriesSectionMatch = section.match(/#### Checks that required a retry to pass\n([\s\S]*?)(?=\n###|\n####|<!-- completion-checks:end -->|$)/);
   if (retriesSectionMatch && retriesSectionMatch[1]) {
     const lines = retriesSectionMatch[1].split("\n");
     for (const line of lines) {
+      const last = retriedPasses[retriedPasses.length - 1];
+      if (last && /^ {2}- /.test(line)) {
+        (last.detailLines ??= []).push(line.replace(/\r$/, ""));
+        continue;
+      }
       const retryMatch = line.match(/^-\s*`([^`]+)`:.*?passed on retry\s+(\d+)/);
       if (retryMatch && retryMatch[1] && retryMatch[2]) {
         retriedPasses.push({

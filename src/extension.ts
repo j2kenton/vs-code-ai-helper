@@ -1493,17 +1493,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   registerViewStageChangesCommands(context, inventory);
   registerRenameTaskCommands(context, inventory);
 
-  // Register the hello world command (keeping for backward compat)
-  const helloWorldDisposable = vscode.commands.registerCommand(
-    "vs-code-ai-helper.helloWorld",
-    () => {
-      NotificationRouter.showInformation(
-        "Hello from Ensemble!"
-      );
-    }
-  );
-  context.subscriptions.push(helloWorldDisposable);
-
   // Register the viewDisclaimer command — opens the packaged DISCLAIMER.md
   // in the markdown preview so users can read it inside VS Code at any time.
   // This command is also wired into the first-use consent modal's

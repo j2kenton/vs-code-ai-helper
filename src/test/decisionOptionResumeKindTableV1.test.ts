@@ -175,6 +175,17 @@ const INVENTORY: readonly InventoryRow[] = [
   { file: "commands/reviewActions.ts", optionId: "commitAndPush", occurrence: 0, resumeKind: "continue", dispatchProof: "publishOwnershipMatrix: clean Publish review offers Commit & Push" },
   { file: "commands/reviewActions.ts", optionId: "notNow", occurrence: 2, resumeKind: "unpause", dispatchProof: "publishOwnershipMatrix: notNow leaves the task at Publish" },
 
+  // src/commands/ownerPlanDecisionCommandV1.ts (v1 fixes item 18)
+  { file: "commands/ownerPlanDecisionCommandV1.ts", optionId: "dismiss-deviation", occurrence: 0, resumeKind: "unpause", dispatchProof: "planDeviationDismissV1.test.ts: Dismiss is doNothing" },
+
+  { file: "commands/ownerPlanDecisionCommandV1.ts", optionId: "settleItem", occurrence: 0, resumeKind: "unpause", dispatchProof: "ownerPlanDecisionCommandV1.test.ts: settleItem opens the form" },
+  { file: "commands/ownerPlanDecisionCommandV1.ts", optionId: "notNow", occurrence: 0, resumeKind: "unpause", dispatchProof: "ownerPlanDecisionCommandV1.test.ts: notNow is doNothing" },
+
+  // src/utils/publishReviewCardV1.ts (v1 fixes item 7)
+  { file: "utils/publishReviewCardV1.ts", optionId: "commitAndPush", occurrence: 0, resumeKind: "continue", dispatchProof: "publishReviewCardV1.test.ts: Commit & Push runs commitAndPushTask" },
+  { file: "utils/publishReviewCardV1.ts", optionId: "backToImplementation", occurrence: 0, resumeKind: "unpause", dispatchProof: "publishReviewCardV1.test.ts: Back to Implementation only moves the stage" },
+  { file: "utils/publishReviewCardV1.ts", optionId: "notNow", occurrence: 0, resumeKind: "unpause", dispatchProof: "publishReviewCardV1.test.ts: Not now is doNothing" },
+
   // src/commands/scheduleTaskResume.ts
   { file: "commands/scheduleTaskResume.ts", optionId: "resumeAndRerun", occurrence: 0, resumeKind: "continue", dispatchProof: "scheduleTaskResume.test.ts: resumeAndRerun dispatches the stage's current action" },
   { file: "commands/scheduleTaskResume.ts", optionId: "handleMyself", occurrence: 0, resumeKind: "unpause", dispatchProof: "scheduleTaskResume.test.ts: handleMyself leaves task paused" },
@@ -362,6 +373,12 @@ interface KnownGapEvidenceV1 {
 type RowEvidenceV1 = RuntimeTestEvidenceV1 | TrivialNoDispatchEvidenceV1 | KnownGapEvidenceV1;
 
 const ROW_EVIDENCE: ReadonlyMap<RowKey, RowEvidenceV1> = new Map<RowKey, RowEvidenceV1>([
+  [rowKey("commands/ownerPlanDecisionCommandV1.ts", "dismiss-deviation", 0), { kind: "trivial-no-dispatch" }],
+  [rowKey("commands/ownerPlanDecisionCommandV1.ts", "settleItem", 0), { kind: "runtime-test", proofFiles: ["planDeviationDismissV1.test.ts"] }],
+  [rowKey("commands/ownerPlanDecisionCommandV1.ts", "notNow", 0), { kind: "trivial-no-dispatch" }],
+  [rowKey("utils/publishReviewCardV1.ts", "commitAndPush", 0), { kind: "runtime-test", proofFiles: ["publishReviewCardV1.test.ts"] }],
+  [rowKey("utils/publishReviewCardV1.ts", "backToImplementation", 0), { kind: "runtime-test", proofFiles: ["publishReviewCardV1.test.ts"] }],
+  [rowKey("utils/publishReviewCardV1.ts", "notNow", 0), { kind: "trivial-no-dispatch" }],
   [rowKey("utils/reviewEscalation.ts", "advance", 0), { kind: "runtime-test", proofFiles: ["reviewEscalation.test.ts", "commandArgNormalization.test.ts"] }],
   [rowKey("utils/reviewEscalation.ts", "buildRemaining", 0), { kind: "runtime-test", proofFiles: ["reviewEscalation.test.ts"] }],
   [rowKey("utils/reviewEscalation.ts", "reconsiderRequirement", 0), { kind: "runtime-test", proofFiles: ["reviewEscalation.test.ts"] }],

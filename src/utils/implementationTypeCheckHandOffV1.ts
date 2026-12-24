@@ -1,5 +1,6 @@
 import * as path from "path";
 import type { TaskStage } from "../types/taskProgress";
+import { NEXT_REVIEW_FROM_IMPLEMENTATION_V1 } from "./reviewReadiness";
 import type { CreateWorkflowDecisionInputV1 } from "../types/workflowDecisionV1";
 
 /** Small, chat-safe excerpt of the post-round type-check output. */
@@ -91,7 +92,7 @@ export function buildImplementationTypeCheckFailedDecisionInputV1(input: {
         optionId: "fixBuildManually",
         label: "I'll fix the type-check errors, then continue to review",
         consequence:
-          "Leaves the task waiting and dispatches no work. Once the type-check passes, run Review (or Fast Forward) to continue.",
+          `Leaves the task waiting and dispatches no work. Once the type-check passes, ${NEXT_REVIEW_FROM_IMPLEMENTATION_V1}.`,
         resumeKind: "unpause",
         effect: { kind: "doNothing" },
       },

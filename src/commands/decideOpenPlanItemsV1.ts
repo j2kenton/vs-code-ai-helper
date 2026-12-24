@@ -38,6 +38,7 @@ import { FastForwardRunStateV1 } from "../utils/activeFastForwardRunsV1";
 import { computeNextStage } from "../utils/stageTransition";
 import { resolveConfiguredReviewStages } from "../utils/modelSelection";
 import { postWorkflowDecisionV1 } from "../utils/workflowDecisionDispatchV1";
+import { withMoveOnSummaryV1 } from "../utils/moveOnSummaryLoaderV1";
 import { ChatTarget } from "../views/chatView";
 import { readTaskProgressStrictV1 } from "../services/taskProgressReaderV1";
 import { patchTaskProgressStrictV1 } from "../services/taskProgressWriterV1";
@@ -521,7 +522,7 @@ async function continueAfterOpenPlanItemDecisionsInnerV1(
   const resumeFastForward = arg.resumeFastForwardV1 !== undefined;
   const nextStageName = STAGE_DISPLAY_NAMES[nextStage];
   const posted = await postWorkflowDecisionV1(
-    {
+    await withMoveOnSummaryV1(vscode.Uri.file(arg.taskFolderPath), arg.stage, {
       decisionKey: "openPlanItemsSettledOfferAdvance",
       taskCanonicalId: arg.taskFolderPath,
       stage: arg.stage,
@@ -569,7 +570,7 @@ async function continueAfterOpenPlanItemDecisionsInnerV1(
         unblocksProgress: true,
         detail: "This card does not pause the task; choosing Advance is what moves it forward.",
       },
-    },
+    }),
     target
   );
   return posted

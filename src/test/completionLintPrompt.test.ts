@@ -26,6 +26,6 @@ void test("run-implementation prompt states the full suite runs once before Publ
 void test("apply-impl-review-code prompt states the full suite runs once before Publish, not after each round", async () => {
   const promptPath = path.resolve(__dirname, "../../resources/prompts/apply-impl-review-code.md");
   const prompt = await readFile(promptPath, "utf8");
-  assert.match(prompt, /the full test suite and `verify:workflow-safety` are NOT run again for this review/);
+  assert.match(prompt, /the full test suite and other slow checks are NOT run again for this review/);
   assert.match(prompt, /run once, in full, before Publish/);
 });

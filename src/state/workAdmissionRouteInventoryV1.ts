@@ -60,7 +60,6 @@ export type WorkAdmissionRouteClassificationV1 =
  * against `package.json`).
  */
 export const WORK_ADMISSION_ROUTE_INVENTORY_V1: Readonly<Record<string, WorkAdmissionRouteClassificationV1>> = {
-  helloWorld: { kind: "notWatchdogSusceptible", reason: "demo command; no provider dispatch" },
   migrateMetaResources: { kind: "notWatchdogSusceptible", reason: "deterministic file migration; no provider dispatch" },
   startNewTask: { kind: "notWatchdogSusceptible", reason: "creates a task folder deterministically; no provider dispatch of its own" },
   resumeTask: { kind: "admissionWired", evidence: "src/commands/resumeTask.ts — resumePausedTask acquires admission before the active-status write" },

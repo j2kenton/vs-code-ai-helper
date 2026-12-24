@@ -357,6 +357,8 @@ export interface TerminalizeRoundOptionsV1 {
   readonly taskFolderUri: vscode.Uri;
   /** Ephemeral, sanitized backup provenance for Chat; deliberately not persisted in task-progress.json. */
   readonly chatAttributionNote?: string;
+  /** "read N of M changed files" for a partial review, shown beside the score; deliberately not persisted. */
+  readonly readCoverageNote?: string;
   /** Chat document canonical id, when the task uses a non-default one.
    * Defaults to `taskFolderUri.fsPath`, matching `appendChatMessageV1`'s own
    * default. */
@@ -604,7 +606,8 @@ export function formatRoundOutcomeMessageV1(
     | "scheduledResumeTime"
     | "roundLedger"
   >>,
-  chatAttributionNote?: string
+  chatAttributionNote?: string,
+  readCoverageNote?: string
 ): string {
   const stageName = STAGE_DISPLAY_NAMES[entry.stage] ?? entry.stage;
   // One plain name per step across row, notification and this line
@@ -634,7 +637,8 @@ export function formatRoundOutcomeMessageV1(
     } else if (outcome.score !== undefined) {
       const reviewer = outcome.reviewerBlockers ?? 0;
       const mechanical = outcome.mechanicalBlockers ?? 0;
-      parts.push(`score ${outcome.score} · ${reviewer} reviewer / ${mechanical} mechanical blocker(s)`);
+      const scored = readCoverageNote ? `${outcome.score}/10, ${readCoverageNote}` : outcome.score;
+      parts.push(`score ${scored} · ${reviewer} reviewer / ${mechanical} mechanical blocker(s)`);
     } else if (outcome.filesChangedUnknown) {
       parts.push("files changed (exact set unknown)");
     } else if (outcome.filesChanged !== undefined) {
@@ -976,7 +980,8 @@ export async function terminalizeRoundV1(
         ? patched.roundLedger?.find((candidate) => candidate.roundId === entry.continuationOf)?.startedAt
         : undefined,
       patched,
-      [options.chatAttributionNote, foreignArtifactNote].filter(Boolean).join("\n\n") || undefined
+      [options.chatAttributionNote, foreignArtifactNote].filter(Boolean).join("\n\n") || undefined,
+      options.readCoverageNote
     );
     if (mayPostOutcomeLine) {
       await appendChatMessageV1(
@@ -1300,6 +1305,28 @@ export function peekPendingAutomationRoundIntentV1(taskKey: string): string | un
     return undefined;
   }
   return entry.intentId;
+}
+
+/**
+ * v1 fixes item 7: checks that run between an automatic start and its review can outlast the staged
+ * id's two minutes, which gave that review a second row and a second "Ended" line. Stages the id again
+ * when the review will follow; a newer staged id is never replaced.
+ */
+export async function keepPendingAutomationRoundIntentV1<T>(
+  taskKey: string,
+  run: () => Promise<T>,
+  reviewFollows: (result: T) => boolean | Promise<boolean>
+): Promise<T> {
+  const intentId = peekPendingAutomationRoundIntentV1(taskKey);
+  const result = await run();
+  if (
+    intentId !== undefined &&
+    (await reviewFollows(result)) &&
+    peekPendingAutomationRoundIntentV1(taskKey) === undefined
+  ) {
+    setPendingAutomationRoundIntentV1(taskKey, intentId);
+  }
+  return result;
 }
 
 export interface ClaimedImplementationRoundLedgerV1 {

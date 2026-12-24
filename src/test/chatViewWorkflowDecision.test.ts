@@ -57,8 +57,10 @@ import {
   ChatInteractionServicesV1,
   ChatTarget,
   ChatViewProvider,
+  DISMISS_DECISION_OPTION_ID_V1,
   notifyPendingWorkflowDecision,
 } from "../views/chatView";
+import { buildMoveOnSummaryV1 } from "../utils/moveOnSummaryV1";
 import { CreateWorkflowDecisionInputV1, WorkflowDecisionV1 } from "../types/workflowDecisionV1";
 import { TASK_PROGRESS_FILENAME, TaskProgress } from "../types/taskProgress";
 import { acquireWorkAdmissionV1 } from "../state/workAdmissionV1";
@@ -1046,6 +1048,62 @@ void describe("Chat With AI — WorkflowDecisionV1 rendering and dispatch", () =
 });
 
 void describe("Chat With AI — PART 4: rendered state is derived from persisted state, never stale", () => {
+  void it("lines that quote a card quote its own text, not the move-on summary it leads with", async () => {
+    const folder = makeFolder();
+    const provider = new ChatViewProvider(makeMemento());
+    const fake = makeFakeWebviewView();
+    const notify = installNotificationRouterCapture();
+    const cmds = installExecuteCommandCapture();
+    const summary = buildMoveOnSummaryV1({
+      planOfRecord: "<!-- ensemble:implementation-checklist -->\n- [ ] Wire the new button.\n",
+      recommended: true,
+      why: "the review is clean.",
+    });
+    assert.ok(summary);
+    const card = (decisionId: string, decisionKey: string, own: string): CreateWorkflowDecisionInputV1 =>
+      decisionInput(folder, {
+        decisionId,
+        decisionKey,
+        whatHappened: `${summary}\n\n${own}`,
+        options: [
+          {
+            optionId: "advance",
+            label: "Advance",
+            consequence: "Moves the task on.",
+            resumeKind: "continue",
+            effect: { kind: "command", command: "ensemble.doIt", args: [] },
+          },
+        ],
+        recommendation: { kind: "option", optionId: "advance", reasoning: "The review is clean." },
+      });
+    try {
+      await provider.workflowDecisionStore.post(card("decision-1", "reviewPlateauEscalation", "The review stalled."));
+      await provider.workflowDecisionStore.post(card("decision-2", "watchdogStalledEscalation", "The task stalled."));
+      await provider.workflowDecisionStore.post(card("decision-3", "exampleDecision", "The publish review ended."));
+      provider.resolveWebviewView(fake.view);
+      await provider.open({ canonicalId: folder, taskFolderPath: folder, stage: "impl" });
+      await waitForStateMessage(fake);
+
+      await fake.send({
+        type: "resolveWorkflowDecision",
+        decisionId: "decision-3",
+        optionId: DISMISS_DECISION_OPTION_ID_V1,
+      });
+      await fake.send({ type: "resolveWorkflowDecision", decisionId: "decision-1", optionId: "advance" });
+
+      const lines = (await storedStatusLines(folder)).map((entry) => entry.text);
+      const text = lines.join("\n");
+      assert.ok(lines.some((line) => line.includes('"The publish review ended."')), text);
+      assert.ok(lines.some((line) => line.includes('closes: "The task stalled."')), text);
+      assert.doesNotMatch(text, /plan items are settled/);
+    } finally {
+      notify.restore();
+      cmds.restore();
+      provider.dispose();
+      safeRemoveDir(folder);
+    }
+  });
+
   void it("resolving a doNothing decision is acknowledged in the transcript as doing nothing further", async () => {
     const folder = makeFolder();
     const provider = new ChatViewProvider(makeMemento());

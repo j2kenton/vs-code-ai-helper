@@ -415,7 +415,7 @@ void describe("converted call sites (RC7 item 4)", () => {
 
   void it("failed and cancelled check hand-backs offer their next action in chat", () => {
     const publishChecks = fs.readFileSync(path.join(root, "commands/runPublishChecks.ts"), "utf8");
-    assert.match(publishChecks, /Publish checks found issues:[\s\S]*?await offerActionInChatV1\([\s\S]*?alternatives: \[[\s\S]*?label: "Fix Linting & Code Errors"/);
+    assert.match(publishChecks, /Publish checks found issues:[\s\S]*?await offerActionInChatV1\([\s\S]*?alternatives: \[[\s\S]*?fixOption/);
     assert.match(publishChecks, /Publish checks were cancelled\.[\s\S]*?await offerActionInChatV1\([\s\S]*?actionLabel: "Run Publish Checks"/);
     // Lint-fix branch reasons and their rendered options are exercised by
     // runLintingFixesExecutionV1's terminal-path integration cases.

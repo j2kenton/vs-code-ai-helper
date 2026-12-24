@@ -34,7 +34,7 @@
     {
       "file": "src/commands/chatWithStage.ts",
       "reason": "Synchronous pre-dispatch gate inline in the user-invoked Chat Send command when no model is configured for the stage — points to Ensemble Settings to fix the configuration, not a review/round decision. (Line moved 589 → 601 → 612 → 605 → 633 → 653 → 659 → 667 → 677 → 689 → 695 as admission-registration edits, including the 2026-09-14 ownership-legitimacy-signal doc-comment update, landed on this route; call is unchanged.)",
-      "snippet": "NotificationRouter.showWarning( \"No model is configured for this stage. Open Ensemble Settings and choose a primary model before continuing.\", undefined, undefi"
+      "snippet": "NotificationRouter.showWarning( \"No model is configured for this stage. Open Ensemble Settings and choose a primary model before continuing.\" + describeGeneralM"
     },
     {
       "file": "src/commands/draftTaskWithAI.ts",
@@ -44,12 +44,12 @@
     {
       "file": "src/commands/generatePlanWithAI.ts",
       "reason": "Synchronous pre-dispatch gate inline in the user-invoked Generate Plan command when no model is configured for the Plan stage — points to Ensemble Settings, not a review/round decision. (Line moved 734 -> 775 -> 791 -> 804: the 2026-09-22 pre-1.0.0 fixes register round's second review-fix follow-up added the enterStageV1-routed refusal branch above this call (net +41), then a completion-blocker fix (reporting that refusal as succeeded: false, plus a stageEntryRefusalReason variable and run-log addendum) added 16 more lines above it, then this round's review-pass-18 fix (routing the tracked operation's terminal state through refusedWhenFalse, with an explanatory comment) added 13 more lines above it.)",
-      "snippet": "NotificationRouter.showWarning( \"No model is configured for the Plan stage. Open Ensemble Settings and choose a primary model before continuing.\", undefined, un"
+      "snippet": "NotificationRouter.showWarning( \"No model is configured for the Plan stage. Open Ensemble Settings and choose a primary model before continuing.\" + describeGene"
     },
     {
       "file": "src/commands/reviewActions.ts",
       "reason": "Synchronous pre-dispatch gate inline in the create-implementation-checklist path when no model is configured for Implementation — points to Ensemble Settings, not a review/round decision. (Line moved 11736 -> ... -> 12890 -> 12930 as the fixes noted in prior revisions of this entry, see reviewActions.ts:9695's note, landing at 12930, then this round's fix refreshing the stage-entry recovery lock source scan's exact-line allowlist (2026-09-24 review, narrowed completion blocker `04617511-d1ba-4902-adb7-87371ca86dbf-1`) found this entry itself stale by +22 lines against the already-present working-tree edits it was tracking — no lines were added by this round's own change; landing at 12952; call is unchanged, verified by content match.)",
-      "snippet": "NotificationRouter.showWarning( \"No model is configured for impl. Open Ensemble Settings and choose a primary model before continuing.\", undefined, undefined, u"
+      "snippet": "NotificationRouter.showWarning( \"No model is configured for impl. Open Ensemble Settings and choose a primary model before continuing.\" + describeGeneralModelAl"
     },
     {
       "file": "src/commands/reviewActions.ts",

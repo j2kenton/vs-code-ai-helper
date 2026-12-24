@@ -30,7 +30,7 @@ function failedTests(
 }
 
 void describe("describePublishChecksFailureV1", () => {
-  void it("counts failing tests per package and recommends Fix Linting & Code Errors", () => {
+  void it("counts failing tests per package and recommends Back to Implementation", () => {
     const text = describePublishChecksFailureV1({
       failedChecks: [
         failedTests("pnpm run verify", [
@@ -45,9 +45,9 @@ void describe("describePublishChecksFailureV1", () => {
     });
     assert.equal(
       text,
-      "Publish Checks failed: 6 tests (5 in unit tests, 1 in ensemble-core). Recommended: Fix Linting & Code Errors."
+      "Publish Checks failed: 6 tests (5 in unit tests, 1 in ensemble-core). Recommended: Back to Implementation."
     );
-    assert.ok(text.includes(PUBLISH_CHECKS_FIX_ACTION_LABEL_V1));
+    assert.ok(!text.includes(PUBLISH_CHECKS_FIX_ACTION_LABEL_V1));
   });
 
   void it("reads the counts back from a persisted payload, which keeps only the failing-test index in the output", () => {

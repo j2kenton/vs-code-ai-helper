@@ -10,6 +10,7 @@ import { formatNotificationTaskLabelV1 } from "../utils/notificationTaskContextV
 import {
   clearTaskStageModels,
   describeCliDiscoveryFallbackV1,
+  describeSwitchedOffStageLabelsV1,
   findTaskModelConflicts,
   getAvailableModels,
   hasUndiscoveredCliProvidersV1,
@@ -544,6 +545,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       stageNames: STAGE_DISPLAY_NAMES,
       stageTitleOverrides: STAGE_TITLE_OVERRIDES,
       stageHints: STAGE_ROLE_HINTS,
+      stageFallbackLabels: describeSwitchedOffStageLabelsV1(settings),
       enabledProviders: getEnabledProviders(),
       providers: this._buildProviderViewModels(),
       showProviderSignInButtons: isProviderSignInButtonsEnabled(),
@@ -1121,6 +1123,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           let providers = [];
           let stageTitleOverrides = {};
           let stageHints = {};
+          let stageFallbackLabels = {};
           let showProviderSignInButtons = false;
           let showProviderUsageButtons = false;
           let warnUnsavedSettings = true;
@@ -1279,6 +1282,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
               providers = message.providers || [];
               stageTitleOverrides = message.stageTitleOverrides || {};
               stageHints = message.stageHints || {};
+              stageFallbackLabels = message.stageFallbackLabels || {};
               showProviderSignInButtons = message.showProviderSignInButtons === true;
               showProviderUsageButtons = message.showProviderUsageButtons === true;
               warnUnsavedSettings = message.warnUnsavedSettings !== false;
@@ -2097,6 +2101,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
               row.innerHTML =
                 '<h3 class="stage-heading">' + escapeHtml(stageTitle) + '</h3>' +
                 (stageHint ? '<p class="stage-hint">' + escapeHtml(stageHint) + '</p>' : '') +
+                (stageFallbackLabels[stage] ? '<p class="stage-hint">' + escapeHtml(stageFallbackLabels[stage]) + '</p>' : '') +
                 '<div class="form-row primary-container">' +
                   modelRowHtml('primary', stage, setting.primary || '', setting.primaryEnabled !== false) +
                 '</div>' +

@@ -18,7 +18,7 @@
  */
 
 import { createHash } from "crypto";
-import { BlockerLineageDeclaration, TaskProgress, TaskStage } from "../types/taskProgress";
+import { BlockerLineageDeclaration, STAGE_DISPLAY_NAMES, TaskProgress, TaskStage } from "../types/taskProgress";
 
 /**
  * Stages from which a review can be run, mapped to the review stage it
@@ -39,6 +39,10 @@ export const REVIEW_TARGETS: Partial<Record<TaskStage, TaskStage>> = {
   "impl-low-review": "impl-low-review",
   publish: "publish",
 };
+
+/** v1 fixes item 14: what Review or Fast Forward starts from Implementation, in the words cards use. */
+export const NEXT_REVIEW_FROM_IMPLEMENTATION_V1 =
+  `Review or Fast Forward starts the ${STAGE_DISPLAY_NAMES[REVIEW_TARGETS.impl!]}, not another Implementation round`;
 
 export interface ReadinessResult {
   score: number | null;
@@ -1621,6 +1625,8 @@ export interface ParsedOwnerDecisionOptionV1 {
   readonly id: string;
   readonly label: string;
   readonly consequence: string;
+  /** Choosing it only closes the card: nothing is recorded in the plan. */
+  readonly dismisses?: boolean;
   readonly tradeOffs?: string;
   readonly planAction?: {
     readonly kind: "exclude" | "reword" | "approveDeviation";
@@ -1981,6 +1987,12 @@ export function parsePlanDeviationsV1(content: string): readonly ParsedOwnerDeci
           label: "Reject plan deviation",
           consequence: "Rejects this deviation; next round must implement according to original plan.",
           rejects: true,
+        },
+        {
+          id: "dismiss-deviation",
+          label: "Dismiss, no deviation",
+          consequence: "Closes this card. Nothing is written to plan-final.md.",
+          dismisses: true,
         },
       ],
       recommendation: {

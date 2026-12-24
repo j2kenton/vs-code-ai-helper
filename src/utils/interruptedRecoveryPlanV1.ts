@@ -9,6 +9,7 @@
  * Pure module (no `vscode` import) so the choice is unit-testable.
  */
 import type { OperationKind } from "./operationTaxonomy";
+import type { PublishChecksFixPlanV1 } from "./publishChecksFailureNoticeV1";
 
 export interface RecoveryActionV1 {
   /** The button name, as it appears on the stage row. */
@@ -16,6 +17,8 @@ export interface RecoveryActionV1 {
   readonly command: string;
   /** What choosing it runs, in words that are not just the label. */
   readonly consequence: string;
+  /** Arguments the command needs besides the task folder path. */
+  readonly extraArgs?: Readonly<Record<string, string>>;
 }
 
 export const RECOVERY_COMMANDS_V1 = {
@@ -29,6 +32,7 @@ export const RECOVERY_COMMANDS_V1 = {
   generatePlan: "vs-code-ai-helper.generatePlanWithAI",
   draftTask: "vs-code-ai-helper.draftTaskWithAI",
   release: "vs-code-ai-helper.release",
+  setStage: "vs-code-ai-helper.setTaskStage",
 } as const;
 
 /** What the Publish checks have proved about the tree as it is now. */
@@ -40,6 +44,8 @@ export interface InterruptedRecoveryInputV1 {
   /** True when the task is at the Publish stage. */
   readonly atPublish: boolean;
   readonly checksState?: PublishChecksStateV1;
+  /** What the saved report of the failed run calls for; absent when no saved report says what failed. */
+  readonly failure?: PublishChecksFixPlanV1;
   /** The commands the last checks run ran, for the consequence text; omitted when unknown. */
   readonly lastRunCommands?: readonly string[];
   /** Minutes the last completed checks run took, when known. */
@@ -64,14 +70,22 @@ function checksConsequence(input: InterruptedRecoveryInputV1): string {
   return `Runs Publish Checks${commands}${minutes}.`;
 }
 
-/** The four real Publish actions, each with a consequence that names what it runs. */
-function publishActions(input: InterruptedRecoveryInputV1): Record<"checks" | "fix" | "commit" | "complete", RecoveryActionV1> {
+type PublishActionKeyV1 = "checks" | "fix" | "back" | "commit" | "complete";
+
+/** The real Publish actions, each with a consequence that names what it runs. */
+function publishActions(input: InterruptedRecoveryInputV1): Record<PublishActionKeyV1, RecoveryActionV1> {
   return {
     checks: { label: "Run Publish Checks", command: RECOVERY_COMMANDS_V1.publishChecks, consequence: checksConsequence(input) },
     fix: {
-      label: "Fix Linting & Code Errors",
+      label: (input.checksState === "failed" ? input.failure?.fixLabel : undefined) ?? "Fix Linting & Code Errors",
       command: RECOVERY_COMMANDS_V1.fixLinting,
       consequence: "Runs automatic and AI fixes from the last failing check output, then re-runs the checks.",
+    },
+    back: {
+      label: "Back to Implementation",
+      command: RECOVERY_COMMANDS_V1.setStage,
+      consequence: "Moves the task back to Implementation to work on what failed. Nothing runs by itself.",
+      extraArgs: { stage: "impl" },
     },
     commit: {
       label: "Commit & Push",
@@ -144,13 +158,22 @@ function interruptedActionAgain(input: InterruptedRecoveryInputV1): RecoveryActi
 
 /** Which Publish action the state recommends, and the one line saying why. */
 export function recommendPublishActionV1(
-  state: PublishChecksStateV1 | undefined
-): { readonly action: "checks" | "fix" | "commit"; readonly reasoning: string } {
+  state: PublishChecksStateV1 | undefined,
+  failure?: PublishChecksFixPlanV1
+): { readonly action: "checks" | "fix" | "back" | "commit"; readonly reasoning: string } {
   switch (state) {
     case "passedOnCurrentTree":
       return { action: "commit", reasoning: "The Publish Checks already passed on these files, so there is nothing to re-run." };
     case "failed":
-      return { action: "fix", reasoning: "The last Publish Checks run failed, so the fix round comes before any re-run." };
+      if (failure === undefined) {
+        return { action: "checks", reasoning: "No saved report says what failed, so running the checks again is the way to find out." };
+      }
+      if (failure.recommended === "fix") {
+        return { action: "fix", reasoning: "The last Publish Checks run failed on lint or type checks, so the fix round comes before any re-run." };
+      }
+      return failure.recommended === "runChecks"
+        ? { action: "checks", reasoning: "The last run failed only on a missing tool or service, which an edit round cannot fix." }
+        : { action: "back", reasoning: "The last Publish Checks run failed on something other than lint or types, so the work goes back to Implementation." };
     default:
       return { action: "checks", reasoning: "There is no passing Publish Checks result for these files, so the checks come first." };
   }
@@ -160,10 +183,17 @@ export function planInterruptedRecoveryV1(input: InterruptedRecoveryInputV1): In
   const again = interruptedActionAgain(input);
   if (input.atPublish) {
     const publish = publishActions(input);
-    const recommended = recommendPublishActionV1(input.checksState);
-    const ordered = [publish[recommended.action], publish.checks, publish.fix, publish.commit, publish.complete].filter(
-      (action, index, all) => all.findIndex((other) => other.command === action.command) === index
-    );
+    const recommended = recommendPublishActionV1(input.checksState, input.failure);
+    const known = input.checksState === "failed" ? input.failure : undefined;
+    const offersFix = known === undefined || known.fixLabel !== undefined;
+    const ordered = [
+      publish[recommended.action],
+      publish.checks,
+      ...(offersFix ? [publish.fix] : []),
+      ...(known !== undefined ? [publish.back] : []),
+      publish.commit,
+      publish.complete,
+    ].filter((action, index, all) => all.findIndex((other) => other.command === action.command) === index);
     const interruptedRecommended =
       again !== undefined && again.command === publish[recommended.action].command ? again : undefined;
     const primary: RecoveryActionV1 = interruptedRecommended ?? publish[recommended.action];

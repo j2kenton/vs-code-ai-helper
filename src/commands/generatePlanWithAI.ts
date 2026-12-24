@@ -23,7 +23,7 @@ import { reportAutomationCommandOutcomeV1 } from "../utils/automationCommandOutc
 import { recordOperationTerminalOutcomeV1 } from "../utils/operationEndedLineV1";
 import { pickTaskFolder } from "../utils/pickTaskFolder";
 import { checkRunnerAvailabilityForModel } from "../runners/runnerRegistry";
-import { resolveFreshModelForStage } from "../utils/modelSelection";
+import { describeGeneralModelAlsoMissingV1, resolveFreshModelForStage } from "../utils/modelSelection";
 import { TASK_FILENAME, TaskStage } from "../types/taskProgress";
 import { ensureAiConsent } from "../utils/aiConsent";
 import { checkAndConfirmPromptSize } from "../utils/promptSizeGuard";
@@ -935,7 +935,8 @@ async function generatePlanWithAIForResolvedTask(
   if (!resolved.ok) {
     if (resolved.failure.kind === "noModel") {
       NotificationRouter.showWarning(
-        "No model is configured for the Plan stage. Open Ensemble Settings and choose a primary model before continuing.",
+        "No model is configured for the Plan stage. Open Ensemble Settings and choose a primary model before continuing." +
+          describeGeneralModelAlsoMissingV1("plan"),
         undefined,
         undefined,
         undefined,

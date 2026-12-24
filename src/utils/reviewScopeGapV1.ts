@@ -135,6 +135,20 @@ export function describeReviewedCountV1(gap: ReviewScopeGapV1): string {
   return `${base} (${gap.productionReviewedCount} of ${gap.productionChangedCount} production files)`;
 }
 
+/**
+ * v1 fixes item 3: "read 4 of 34 changed files", counting a file once whether it was left out of the
+ * review's list or had its contents dropped for size. `undefined` when the review got every changed file.
+ */
+export function describeReadCoverageV1(
+  changedFiles: readonly string[],
+  notInScope: readonly string[],
+  omittedForSize: readonly string[]
+): string | undefined {
+  const changed = new Set(changedFiles.map(normalizeRelV1));
+  const unread = new Set([...notInScope, ...omittedForSize].map(normalizeRelV1).filter((file) => changed.has(file)));
+  return unread.size === 0 ? undefined : `read ${changed.size - unread.size} of ${changed.size} changed files`;
+}
+
 const MAX_LISTED_MISSING_V1 = 120;
 
 /**

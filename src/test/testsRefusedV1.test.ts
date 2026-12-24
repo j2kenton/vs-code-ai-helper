@@ -55,7 +55,28 @@ void describe("detectTestsRefusedV1", () => {
 
   void it("a refusal statement with no command still reports the refusal", () => {
     const refused = detectTestsRefusedV1("tests could not run: the provider refused");
-    assert.deepEqual(refused?.commands, ["(command not named)"]);
+    assert.deepEqual(refused?.commands, []);
+  });
+
+  void it("v1 fixes item 15: never quotes a sentence fragment as a command", () => {
+    const summary =
+      "Tests could not run: the provider refused the commands. No pass or fail counts exist, and none of these edits has been tested or type-checked.";
+    const refused = detectTestsRefusedV1(summary);
+    assert.ok(refused);
+    assert.deepEqual(refused.commands, []);
+    const text = formatTestsRefusedRemedyV1(refused);
+    assert.match(text, /The round reports it couldn't run the tests\./);
+    assert.match(text, /Publish Checks run the tests/);
+    assert.doesNotMatch(text, /`/);
+    assert.doesNotMatch(formatTestsRefusedSectionV1(refused), /`/);
+  });
+
+  void it("takes an unquoted command only when it starts with a known runner", () => {
+    assert.deepEqual(
+      detectTestsRefusedV1("tests could not run: the provider refused the command pnpm run test:unit -- a.ts. Nothing ran.")?.commands,
+      ["pnpm run test:unit -- a.ts"]
+    );
+    assert.deepEqual(detectTestsRefusedV1("tests could not run: the provider refused to start anything")?.commands, []);
   });
 });
 

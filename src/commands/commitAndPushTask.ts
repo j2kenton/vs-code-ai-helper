@@ -27,7 +27,7 @@ import { estimateChecksMinutesV1, readPublishChecksOutcomeV1 } from "../utils/pu
 import { appendChatMessageV1 } from "../utils/chatHistoryStore";
 import { runPublishScopeCheck } from "../utils/publishScopeCheck";
 import { checkPublishPreflight } from "../utils/publishPreflight";
-import { runGitCommand, resolveGitRepo, checkGitPublishReadiness, GitPublishReadiness, resolveHeadCommitSha } from "../utils/gitRepoInfo";
+import { runGitCommand, resolveGitRepo, checkGitPublishReadiness, GitPublishReadiness, resolveHeadCommitSha, repoRelativePathV1 } from "../utils/gitRepoInfo";
 import { buildCommitPushUnstagedListV1, describeCommitPushUnstagedListV1 } from "../utils/commitPushUnstagedListV1";
 import { refreshStaleReviewBannersForTaskV1 } from "../utils/reviewFreshness";
 import { runLintingFixes } from "./runLintingFixes";
@@ -396,7 +396,8 @@ async function askCommitPushInChatV1(args: {
 type CommitMessageReviewResultV1 =
   | { kind: "confirmed"; message: string }
   | { kind: "questionsPosted"; interactionId: InteractionIdV1; correlation: ActionCorrelationV1 }
-  | { kind: "declined" };
+  | { kind: "declined" }
+  | { kind: "refused" };
 
 async function reviewCommitMessage(
   repoRoot: string,
@@ -479,6 +480,9 @@ async function reviewCommitMessage(
   };
 
   const generated = await generate();
+  if (generated.kind === "refused") {
+    return { kind: "refused" };
+  }
   if (generated.kind === "questionsPosted") {
     return { kind: "questionsPosted", interactionId: generated.interactionId, correlation: generated.correlation };
   }
@@ -521,6 +525,9 @@ async function reviewCommitMessage(
     });
     if (choice === "regenerate") {
       const regenerated = await generate();
+      if (regenerated.kind === "refused") {
+        return { kind: "refused" };
+      }
       if (regenerated.kind === "questionsPosted") {
         return { kind: "questionsPosted", interactionId: regenerated.interactionId, correlation: regenerated.correlation };
       }
@@ -547,6 +554,7 @@ async function reviewCommitMessage(
  * is ever committed.
  */
 type CommitMessageResultV1 =
+  | { kind: "refused" }
   | { kind: "message"; text: string }
   | { kind: "questionsPosted"; interactionId: InteractionIdV1; correlation: ActionCorrelationV1 };
 
@@ -789,6 +797,13 @@ async function resumeCommitMessage(
   });
   recordCommitMetadataDispatchProbeOutcomeV1(dispatchProbe, outcome);
 
+  // v1 fixes item 24: the saved question already reads "settled" from the Resume that used it, so the
+  // refusal itself decides. No confirmation and no commit for this attempt.
+  if (outcome.kind === "failed" && outcome.code === "interactionAlreadySettled") {
+    onSettled({ ok: false, reason: "This question was already answered and used. Start Commit & Push again." });
+    return { kind: "refused" };
+  }
+
   if (outcome.kind === "questions" && chatViewProvider) {
     const record = await orchestrator.getRecord(interactionRef);
     if (record) {
@@ -1025,7 +1040,7 @@ const SENSITIVE_TASK_FILE_BASENAMES = new Set([
  */
 function taskRootRelativeFor(repoRoot: string, taskFolderPath: string): string | undefined {
   const taskRoot = path.resolve(taskFolderPath, "..");
-  const relative = path.relative(repoRoot, taskRoot).replace(/\\/g, "/");
+  const relative = repoRelativePathV1(repoRoot, taskRoot);
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
     return undefined;
   }
@@ -1181,9 +1196,7 @@ export async function getChangedFiles(
     const allEntries = parsePorcelainV2Z(stdout);
 
     // Compute the task folder relative to the repo root
-    const taskRelative = path
-      .relative(repoRoot, taskFolderPath)
-      .replace(/\\/g, "/");
+    const taskRelative = repoRelativePathV1(repoRoot, taskFolderPath);
     const taskRootRelative = taskRootRelativeFor(repoRoot, taskFolderPath);
 
     // Identify run-artifact paths (runs/ and context-pack.md under the task folder)
@@ -2568,7 +2581,7 @@ export async function resolveCommitPushStagingScopeV1(
             const unstagedList = buildCommitPushUnstagedListV1({
               unstagedOutput,
               untrackedOutput,
-              taskFolderRelative: path.relative(repoRoot, resolvedTask.taskFolderPath).replace(/\\/g, "/"),
+              taskFolderRelative: repoRelativePathV1(repoRoot, resolvedTask.taskFolderPath),
             });
             const choice = await askCommitPushInChatV1({
               taskFolderUri: vscode.Uri.file(resolvedTask.taskFolderPath),
@@ -3209,7 +3222,8 @@ export async function reviewCommitPushMessageV1(
             correlation: reviewResult.correlation,
           };
         }
-        if (reviewResult.kind === "declined") {
+        // "refused": a used Resume, already reported through the resume's own `onSettled`.
+        if (reviewResult.kind === "declined" || reviewResult.kind === "refused") {
           return { kind: "notCompleted", reason: "commitMessageCancelled" };
         }
         return { kind: "confirmed", message: reviewResult.message };

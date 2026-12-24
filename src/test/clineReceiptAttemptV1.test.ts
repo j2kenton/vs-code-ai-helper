@@ -140,7 +140,8 @@ void describe("execCliAgent judges a Cline run by its receipt (bugs3 Step 6)", (
   const fakeCline: CliProviderDefinition = {
     id: "cline-cli",
     label: "Cline CLI",
-    command: process.execPath,
+    // Windows runs the CLI through a shell, where the full executable path (with its spaces) does not start.
+    command: process.platform === "win32" ? "node" : process.execPath,
     installHint: "install",
     loginHint: "login",
     authErrorMarkers: [],

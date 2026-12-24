@@ -24,6 +24,8 @@ import {
 } from "./reviewReadiness";
 import { resolveEffectiveProvider } from "../runners/runnerRegistry";
 import { checkPublishChecksFreshnessV1 } from "./publishChecksFreshness";
+import { readPublishChecksOutcomeV1 } from "./publishChecksOutcomeV1";
+import { describePublishChecksFailureV1 } from "./publishChecksFailureNoticeV1";
 import { resolvePublishScopeFolder } from "./completionLint";
 import { PUBLISH_STAGE_ACTIONS_V1, publishNextStepFromActionsV1, type PublishStepV1 } from "./publishStageActionsV1";
 import { countChecklistEvidenceProgressV1 } from "./implementationChecklist";
@@ -45,7 +47,12 @@ import { readTaskProgressStrictV1 } from "../services/taskProgressReaderV1";
  * - `blocked`: no valid action exists; stay paused and say which precondition failed.
  */
 export type ResumeActionPlanV1 =
-  | { readonly kind: "resume-only"; readonly reason: string }
+  | {
+      readonly kind: "resume-only";
+      readonly reason: string;
+      /** At Publish: no passing checks cover the current code, so the card offers Run Publish Checks. */
+      readonly publishChecksNeeded?: boolean;
+    }
   | { readonly kind: "run-review"; readonly label: string }
   | { readonly kind: "apply-review"; readonly label: string }
   | { readonly kind: "stage-default"; readonly label: string }
@@ -56,7 +63,44 @@ export type ResumeActionPlanV1 =
       readonly restoreSummary?: boolean;
     };
 
+/** At Publish: what the run record and the freshness stamp say about the checks. */
+export type PublishCheckStateFactV1 =
+  | { readonly state: "notRun" }
+  | { readonly state: "failed"; readonly at: string; readonly what: string }
+  | { readonly state: "passedCurrent" | "passedStale" | "running" | "cancelled" | "interrupted"; readonly at: string };
+
+function localClockV1(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/** The Publish wait's reason, from the real state of the checks. */
+export function describePublishWaitV1(check: PublishCheckStateFactV1 | undefined): string {
+  const lead = "Publish is waiting for you.";
+  if (check === undefined) return `${lead} Whether Publish Checks ran could not be read.`;
+  switch (check.state) {
+    case "notRun":
+      return `${lead} Publish Checks haven't run for this change.`;
+    case "passedCurrent":
+      return `${lead} Publish Checks passed at ${localClockV1(check.at)} and still cover the current code, so the next step is yours.`;
+    case "passedStale":
+      return `${lead} Publish Checks passed at ${localClockV1(check.at)}, but the code changed since.`;
+    case "failed": {
+      const what = check.what.replace(/^Publish Checks failed[:.]?\s*/, "");
+      return `${lead} Publish Checks failed at ${localClockV1(check.at)}${what ? `: ${what}` : "."}`;
+    }
+    case "running":
+      return `${lead} Publish Checks are still running (started ${localClockV1(check.at)}).`;
+    case "cancelled":
+      return `${lead} Publish Checks were cancelled at ${localClockV1(check.at)}, so there is no result.`;
+    case "interrupted":
+      return `${lead} Publish Checks were interrupted at ${localClockV1(check.at)} before they finished.`;
+  }
+}
+
 export interface ResumeActionFactsV1 {
+  readonly publishCheckState?: PublishCheckStateFactV1;
   readonly stage: TaskStage;
   readonly nextActor: TaskProgress["nextActor"];
   /** Content of the current stage's review artifact; absent when there is none or it is empty. */
@@ -126,14 +170,17 @@ function withProvider(label: string, provider: string | undefined): string {
   return provider ? `${label} (${provider})` : label;
 }
 
-function noModelPrecondition(what: string): string {
-  return `No AI model is configured for ${what}. Choose one in AI Models, then resume.`;
+function noModelPrecondition(what: string, stage: TaskStage): string {
+  return (
+    `No AI model is configured for ${what}: neither the ${STAGE_DISPLAY_NAMES[stage]} stage nor the general model ` +
+    "has one available. Choose one in AI Models, then resume."
+  );
 }
 
 /** Review is only arrangeable when a model is configured and the notes it is built from are usable. */
 function planRunReview(facts: ResumeActionFactsV1, label: string): ResumeActionPlanV1 {
   if (facts.noModel?.review) {
-    return { kind: "blocked", precondition: noModelPrecondition("the review") };
+    return { kind: "blocked", precondition: noModelPrecondition("the review", facts.stage) };
   }
   const unusable = facts.unusableSummary;
   if (unusable) {
@@ -177,15 +224,27 @@ export function planResumeActionV1(facts: ResumeActionFactsV1): ResumeActionPlan
       }
       return planRunReview(facts, withProvider("Resume and run the Publish review", facts.providers.review));
     }
+    // A failed run writes the freshness stamp too, so "fresh" alone is not "passed".
+    const checked = facts.publishCheckState;
+    if (checked === undefined || checked.state === "notRun") {
+      return {
+        kind: "resume-only",
+        reason: "Publish checks already passed for this commit — Commit & Push is the next step, and it is yours.",
+      };
+    }
     return {
       kind: "resume-only",
-      reason: "Publish checks already passed for this commit — Commit & Push is the next step, and it is yours.",
+      reason: describePublishWaitV1(checked),
+      ...(checked.state !== "passedCurrent" && checked.state !== "running" ? { publishChecksNeeded: true } : {}),
     };
   }
   if (facts.nextActor === "human" && stage === "publish") {
     return {
       kind: "resume-only",
-      reason: "Publish is waiting for you — its checks already ran, so the next step is yours.",
+      reason: describePublishWaitV1(facts.publishCheckState),
+      ...(facts.publishCheckState?.state !== "passedCurrent" && facts.publishCheckState?.state !== "running"
+        ? { publishChecksNeeded: true }
+        : {}),
     };
   }
 
@@ -212,7 +271,7 @@ export function planResumeActionV1(facts: ResumeActionFactsV1): ResumeActionPlan
       return { kind: "blocked", precondition: facts.unmet.apply };
     }
     if (facts.noModel?.apply) {
-      return { kind: "blocked", precondition: noModelPrecondition("applying the review") };
+      return { kind: "blocked", precondition: noModelPrecondition("applying the review", stage.startsWith("plan") ? "plan" : "impl") };
     }
     const blockers = parseReviewBlockers(review).length;
     const what =
@@ -288,6 +347,8 @@ export async function loadResumeActionPlanV1(
   const unusableSummary = await loadUnusableSummaryFactV1(taskFolderUri, stage);
   const publishChecksFresh =
     stage === "publish" ? await loadPublishChecksFreshFactV1(taskFolderUri, progress) : undefined;
+  const publishCheckState =
+    stage === "publish" ? loadPublishCheckStateFactV1(taskFolderPath, progress, publishChecksFresh) : undefined;
   const applyStage: TaskStage = stage.startsWith("plan") ? "plan" : "impl";
   const [review, apply, stageProvider] = await Promise.all([
     isReview || stage === "publish" ? providerFactForStageV1(taskFolderUri, stage) : undefined,
@@ -319,6 +380,7 @@ export async function loadResumeActionPlanV1(
     },
     unusableSummary,
     ...(publishChecksFresh !== undefined ? { publishChecksFresh } : {}),
+    ...(publishCheckState !== undefined ? { publishCheckState } : {}),
     ...(Object.keys(noModel).length > 0 ? { noModel } : {}),
     providers: { review: review?.label, apply: apply?.label, stage: stageProvider },
   });
@@ -335,6 +397,37 @@ async function loadPublishChecksFreshFactV1(
   } catch {
     return undefined;
   }
+}
+
+/** @internal exported for testing */
+export function loadPublishCheckStateFactV1(
+  taskFolderPath: string,
+  progress: Pick<TaskProgress, "lintPayload">,
+  fresh: boolean | undefined
+): PublishCheckStateFactV1 {
+  const record = readPublishChecksOutcomeV1(taskFolderPath);
+  const payload = progress.lintPayload;
+  const whatFailed = (): string =>
+    payload?.failedChecks?.length
+      ? describePublishChecksFailureV1(payload, { recommendation: false })
+      : "no report of what failed is saved.";
+  if (record === undefined) {
+    // A preflight can fail and stamp the checks without writing a run record.
+    return fresh === true && payload?.passed === false
+      ? { state: "failed", at: payload.runAt, what: whatFailed() }
+      : { state: "notRun" };
+  }
+  if (record.outcome === "passed") {
+    const current = fresh === true && (record.changedDuringRun?.length ?? 0) === 0;
+    return { state: current ? "passedCurrent" : "passedStale", at: record.at };
+  }
+  if (record.outcome === "failed") {
+    // A fix round saves its own result but not the run record.
+    const fixedSince = payload?.passed === true && Date.parse(payload.runAt) > Date.parse(record.at);
+    const what = fixedSince ? "a fix round has passed since, so run them again." : whatFailed();
+    return { state: "failed", at: record.at, what };
+  }
+  return { state: record.outcome, at: record.at };
 }
 
 /** Only implementation-review stages build their prompt from the implementation notes. */

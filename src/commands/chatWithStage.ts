@@ -24,7 +24,7 @@ import {
   TaskStage,
 } from "../types/taskProgress";
 import { IncompleteTask } from "../types/incompleteTask";
-import { resolveFreshModelForStage } from "../utils/modelSelection";
+import { describeGeneralModelAlsoMissingV1, resolveFreshModelForStage } from "../utils/modelSelection";
 import {
   checkRunnerAvailabilityForModel,
 } from "../runners/runnerRegistry";
@@ -1036,7 +1036,8 @@ async function chatWithStageSendV1(
     const { modelId } = await resolveFreshModelForStage(taskFolderUri, targetStage);
     if (!modelId) {
       NotificationRouter.showWarning(
-        "No model is configured for this stage. Open Ensemble Settings and choose a primary model before continuing.",
+        "No model is configured for this stage. Open Ensemble Settings and choose a primary model before continuing." +
+          describeGeneralModelAlsoMissingV1(targetStage),
         undefined,
         undefined,
         undefined,

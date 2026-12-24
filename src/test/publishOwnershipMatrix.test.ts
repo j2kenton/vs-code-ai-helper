@@ -34,7 +34,8 @@ import * as path from "node:path";
 import { after, describe, it } from "node:test";
 import * as vscode from "vscode";
 
-import { fastForwardReviewWithAI, isUnusableAsExistingReview, nextStage, PUBLISH_SCOPE_REFUSAL_REASON_V1, resumeReviewInteractionV1, runReviewForFolder } from "../commands/reviewActions";
+import { fastForwardReviewWithAI, isUnusableAsExistingReview, nextStage, PUBLISH_SCOPE_REFUSAL_REASON_V1, resumeReviewInteractionV1, runReviewForFolder, warnHandOverNotStartedV1 } from "../commands/reviewActions";
+import { peekRecentStageActionRefusalReasonV1 } from "../utils/stageActionRefusalV1";
 import { rerunReviewAfterUnchangedTreeCardV1 } from "../commands/rerunReviewAfterUnchangedTreeCardV1";
 import { setTaskStage } from "../commands/setTaskStage";
 import { commitAndPushTask, completeCommitAndPushTask } from "../commands/commitAndPushTask";
@@ -45,6 +46,12 @@ import {
   getImplementationSummaryUri,
 } from "../utils/implementationArtifactResolver";
 import { previousVersionUri } from "../utils/artifactBackups";
+import { checkAndReviewPublishV1 } from "../commands/checkAndReviewPublish";
+import {
+  __resetPendingAutomationRoundIntentsForTestV1,
+  openAutomationRoundLedgerRowBestEffortV1,
+  setPendingAutomationRoundIntentV1,
+} from "../utils/roundLedgerV1";
 import { computeWorkingTreeFingerprintV1 } from "../utils/gitRepoInfo";
 import type { AgentTransportV1 } from "../types/agentExecutionV1";
 import { taskOperations } from "../utils/taskOperations";
@@ -77,6 +84,7 @@ import { safeRemoveDir } from "./testFsUtils";
 import { __extensionContextV1TestOnly } from "../utils/extensionContextV1";
 import { WorkflowDecisionStoreV1 } from "../state/workflowDecisionStoreV1";
 import { DISCLAIMER_VERSION } from "../legal/disclaimerVersion";
+import { __reviewEscalationChatTestOnly, initReviewEscalationChat } from "../utils/reviewEscalation";
 
 /* eslint-disable @typescript-eslint/no-var-requires */
 const settingsModule = require("../config/settings") as Record<string, unknown>;
@@ -933,6 +941,77 @@ void describe("Publish review — failure/below-threshold outcomes still offer a
       provider.dispose();
       deactivateNotificationRouter();
     }
+  });
+
+  // v1 fixes item 7: what the Publish card and chat still say when a high score does not land.
+  async function runHeldPublishReview(plan: string | undefined, reviewText: string) {
+    const { folderPath } = makeTaskFolder(`held-${Math.floor(Math.random() * 1e9)}`, "publish");
+    if (plan !== undefined) fs.writeFileSync(path.join(folderPath, "plan-final.md"), plan, "utf8");
+    // Passing checks, so the review's own blockers are the only ones.
+    const fixturePackageJson = path.join(path.dirname(folderPath), "package.json");
+    const passing = 'node -e "process.exit(0)"';
+    fs.writeFileSync(fixturePackageJson, JSON.stringify({
+      name: "held-publish-review-fixture",
+      scripts: { lint: passing, "check-types": passing, test: passing },
+    }), "utf8");
+    const provider = new StatusTreeProvider();
+    initNotificationRouter(provider);
+    const fsBridge = installFsBridge();
+    const wsStub = installWorkspaceFoldersStub();
+    const memento = makeMemento();
+    const questions: string[] = [];
+    __extensionContextV1TestOnly.set({
+      subscriptions: [],
+      extensionUri: vscode.Uri.file(REAL_ROOT),
+      workspaceState: memento,
+      globalState: memento,
+    } as unknown as vscode.ExtensionContext);
+    initReviewEscalationChat({
+      ask: (input: { question: string }) => {
+        questions.push(input.question);
+        return Promise.resolve();
+      },
+    } as unknown as Parameters<typeof initReviewEscalationChat>[0]);
+    const patches: Patched[] = [
+      patch(settingsModule, "isAutoAdvanceEnabled", () => false),
+      patch(settingsModule, "getAutoAdvanceScoreThreshold", () => 8),
+    ];
+    try {
+      await runPassingReview(folderPath, [], reviewText, "publish");
+      const pending = new WorkflowDecisionStoreV1(memento).listPending(vscode.Uri.file(folderPath).fsPath);
+      return { pending, questions, notices: provider.getEntries().map((entry) => entry.message) };
+    } finally {
+      for (const p of patches.reverse()) { p.restore(); }
+      __reviewEscalationChatTestOnly.reset();
+      __extensionContextV1TestOnly.reset();
+      wsStub.restore();
+      fsBridge.restore();
+      provider.dispose();
+      deactivateNotificationRouter();
+      fs.rmSync(fixturePackageJson, { force: true });
+    }
+  }
+
+  void it("an environmental owner-evidence blocker at Publish is still asked about, with no advance notice card", async () => {
+    const { pending, questions } = await runHeldPublishReview(
+      undefined,
+      "Readiness: 9/10\n\n<!-- blockers:start -->\n- [completion] [environmental] Owner evidence needed: paste the deploy log\n<!-- blockers:end -->\n"
+    );
+    assert.equal(questions.length, 1, JSON.stringify(pending));
+    assert.match(questions[0] ?? "", /paste the deploy log/);
+    assert.deepEqual(pending.map((card) => card.decisionKey), ["publishReviewNotClean"]);
+  });
+
+  void it("a high score held by an open plan item is never called low", async () => {
+    const { pending, notices } = await runHeldPublishReview(
+      "<!-- ensemble:implementation-checklist -->\n- [x] Build it.\n- [ ] Wire the button.\n",
+      "Readiness: 9/10\n\n<!-- blockers:start -->\n<!-- blockers:end -->\n"
+    );
+    const card = pending.find((candidate) => candidate.decisionKey === "publishReviewNotClean");
+    assert.ok(card, JSON.stringify(pending));
+    assert.match(card.recommendation?.reasoning ?? "", /meets the threshold, but \d+ plan items? (is|are) still open/, card.whatHappened);
+    assert.ok(notices.some((message) => /meets the threshold, but/.test(message)), JSON.stringify(notices));
+    assert.ok(!notices.some((message) => /below the auto-advance threshold/.test(message)), JSON.stringify(notices));
   });
 
   void it("review with no Readiness line (failed/unusable output): does not dispatch auto-publish, but warns with a Publish Anyway action", async () => {
@@ -2610,7 +2689,17 @@ void describe("Publish auto-run ownership matrix — passing review, composite, 
     }
   });
 
-  void it("a Fast Forward dispatched Publish review emits one Commit & Push hand-off, never auto-advance text", async () => {
+  // v1 fixes item 7: the second run has a blocker, and an older clean card is already open.
+  // v1 fixes item 7 (duplicate line): the same automatic start through both check-then-review routes,
+  // with fresh checks and with checks that outlast the staged id's two minutes.
+  const publishReviewRuns = [
+    { name: "a Fast Forward dispatched Publish review emits one Commit & Push hand-off, never auto-advance text", blocked: false, slow: false, route: "fastForward" },
+    { name: "a Fast Forward Publish review with a blocker leaves exactly one open card, replacing an older clean one", blocked: true, slow: false, route: "fastForward" },
+    { name: "Fast Forward with checks outlasting two minutes keeps one ledger row and one ended line", blocked: false, slow: true, route: "fastForward" },
+    { name: "Check and Review with fresh checks keeps one ledger row and one ended line", blocked: false, slow: false, route: "checkAndReview" },
+    { name: "Check and Review with checks outlasting two minutes keeps one ledger row and one ended line", blocked: false, slow: true, route: "checkAndReview" },
+  ] as const;
+  for (const { name, blocked, slow, route } of publishReviewRuns) void it(name, async () => {
     const { folderPath } = makeTaskFolder(`fast-forward-publish-${Math.floor(Math.random() * 1e9)}`, "publish", []);
     const progressPath = path.join(folderPath, "task-progress.json");
     const progress = JSON.parse(fs.readFileSync(progressPath, "utf8")) as TaskProgress;
@@ -2657,7 +2746,7 @@ void describe("Publish auto-run ownership matrix — passing review, composite, 
         },
       })),
       patch(promptTemplatesModule, "renderPromptTemplate", () => Promise.resolve("stub prompt")),
-      stubV1RunnerSelection([markdownTransportV1("Readiness: 9/10\n\n## Summary verdict\n\nReady.\n\n<!-- blockers:start -->\n<!-- blockers:end -->\n")]),
+      stubV1RunnerSelection([markdownTransportV1(`Readiness: 9/10\n\n## Summary verdict\n\nReady.\n\n<!-- blockers:start -->\n${blocked ? "- [review-confidence] [unverifiable] The review covered 60 of 220 files.\n" : ""}<!-- blockers:end -->\n`)]),
     ];
     try {
       const memento = makeMemento();
@@ -2672,7 +2761,86 @@ void describe("Publish auto-run ownership matrix — passing review, composite, 
         globalState: memento,
       } as unknown as vscode.ExtensionContext;
       __extensionContextV1TestOnly.set(context);
-      await fastForwardReviewWithAI(vscode.Uri.file(REAL_ROOT), context, { taskFolderPath: folderPath }, undefined);
+      const store = new WorkflowDecisionStoreV1(memento);
+      const taskId = vscode.Uri.file(folderPath).fsPath;
+      if (blocked) {
+        await store.post({
+          decisionId: "earlier-clean",
+          decisionKey: "publishReadyToCommit",
+          taskCanonicalId: taskId,
+          stage: "publish",
+          whatHappened: "Publish review passed — Commit & Push is next.",
+          whyUserNeeded: "Committing needs you.",
+          options: [{ optionId: "notNow", label: "Not now", consequence: "Later.", resumeKind: "unpause", effect: { kind: "doNothing" } }],
+          recommendation: { kind: "none", reasoning: "r" },
+          createdAt: "2026-01-01T00:00:00.000Z",
+        });
+      }
+      const commandsObj = vscode.commands as unknown as {
+        _executeCommandOverride?: (id: string, ...args: unknown[]) => Promise<unknown>;
+      };
+      const realNow = Date.now;
+      let checksRuns = 0;
+      const originalOverride = commandsObj._executeCommandOverride;
+      commandsObj._executeCommandOverride = (id: string): Promise<unknown> => {
+        if (id === "vs-code-ai-helper.runPublishChecks") {
+          checksRuns += 1;
+          const now = realNow() + 3 * 60 * 1000;
+          Date.now = () => now;
+          stampPublishChecksFreshnessV1(folderPath);
+        }
+        return Promise.resolve(undefined);
+      };
+      if (slow) {
+        fs.rmSync(path.join(folderPath, STAGE_ARTIFACT_FILENAMES.publish ?? PUBLISH_CHECKS_FILENAME), { force: true });
+      }
+      const intentId = "00000000-0000-4000-8000-0000000000aa";
+      await openAutomationRoundLedgerRowBestEffortV1({
+        taskFolderUri: vscode.Uri.file(folderPath),
+        roundId: intentId,
+        stage: "publish",
+        command: "vs-code-ai-helper.fastForwardReviewWithAI",
+      });
+      setPendingAutomationRoundIntentV1(vscode.Uri.file(folderPath).fsPath, intentId);
+      try {
+        if (route === "fastForward") {
+          await fastForwardReviewWithAI(vscode.Uri.file(REAL_ROOT), context, { taskFolderPath: folderPath }, undefined);
+        } else {
+          await checkAndReviewPublishV1(
+            { taskFolderPath: folderPath },
+            {
+              isPublishChecksFresh: () => Promise.resolve(!slow || checksRuns > 0),
+              executeCommand: async (command) => {
+                if (command !== "vs-code-ai-helper.runReviewWithAI") return commandsObj._executeCommandOverride?.(command);
+                return runReviewForFolder(
+                  vscode.Uri.file(REAL_ROOT),
+                  vscode.Uri.file(folderPath),
+                  { uri: vscode.Uri.file(REAL_ROOT), name: "ws", index: 0 },
+                  "publish",
+                  true,
+                  {}
+                );
+              },
+            }
+          );
+        }
+      } finally {
+        Date.now = realNow;
+        commandsObj._executeCommandOverride = originalOverride;
+        __resetPendingAutomationRoundIntentsForTestV1();
+      }
+      assert.equal(checksRuns, slow ? 1 : 0);
+      const ledger = (JSON.parse(fs.readFileSync(progressPath, "utf8")) as TaskProgress).roundLedger ?? [];
+      assert.equal(ledger.filter((row) => row.stage === "publish").length, 1, JSON.stringify(ledger));
+      const chatPath = path.join(folderPath, "chat-v1.json");
+      const chat = fs.existsSync(chatPath) ? fs.readFileSync(chatPath, "utf8") : "";
+      assert.equal(chat.split("Ended: Review (Publish)").length - 1, 1, chat);
+      if (blocked) {
+        const pending = store.listPending(taskId);
+        assert.deepEqual(pending.map((card) => card.decisionKey), ["publishReviewNotClean"], JSON.stringify(pending));
+        assert.match(pending[0]?.whatHappened ?? "", /60 of 220 files/);
+        return;
+      }
       const notices = provider.getEntries().filter((entry) => /Publish review passed|Auto-advancing stage/i.test(entry.message));
       assert.equal(notices.length, 1, JSON.stringify(provider.getEntries()));
       assert.equal(notices[0]?.level, "info");
@@ -2702,6 +2870,99 @@ void describe("Publish auto-run ownership matrix — passing review, composite, 
  * would have succeeded at execution) for exactly the same task at the same
  * instant.
  */
+void describe("v1 fixes item 9: a refused Fast Forward is recorded as refused, never completed", () => {
+  async function run(name: string, check: "early" | "inner", reportedByCaller: boolean): Promise<void> {
+    const stage = check === "early" ? "publish" : "impl-low-review";
+    const { folderPath } = makeTaskFolder(`${name}-${Math.floor(Math.random() * 1e9)}`, stage);
+    const provider = new StatusTreeProvider();
+    initNotificationRouter(provider);
+    const fsBridge = installFsBridge();
+    const wsStub = installWorkspaceFoldersStub();
+    const refusal = { ok: false, code: "providerModeUnavailable", reason: "the model claude-x is switched off." };
+    const patches: Patched[] = [
+      patch(runEditActionModule, "checkEditActionProviderPathGateV1", () => Promise.resolve(check === "early" ? refusal : { ok: true })),
+      patch(runEditActionModule, "checkEditActionAvailabilityV1", () => Promise.resolve(refusal)),
+      patch(modelSelectionModule, "resolveFreshModelForStage", () => Promise.resolve({ source: "settings", modelId: "stub:model" })),
+      patch(workAdmissionModule, "acquireOrAdoptWorkAdmissionV1", () => Promise.resolve({
+        outcome: "acquired",
+        handle: {
+          ownerToken: "t", claimId: "c", taskFolderPath: folderPath, commandId: "fastForwardReviewWithAI", purpose: "admission",
+          heartbeat: (): Promise<void> => Promise.resolve(),
+          release: (): Promise<void> => Promise.resolve(),
+          handover: (): Promise<void> => Promise.resolve(),
+        },
+      })),
+    ];
+    // The operation's own "Ended" line (posted by the chat view) carries what it was settled with.
+    const settled: string[] = [];
+    const operations = taskOperations as unknown as Record<string, unknown>;
+    const begin = taskOperations.begin.bind(taskOperations);
+    patches.push(patch(operations, "begin", (...args: Parameters<typeof begin>) => {
+      const handle = begin(...args);
+      if (handle) {
+        const settle = handle.settleAs.bind(handle);
+        handle.settleAs = (state, text): void => {
+          settled.push(`${state}: ${text}`);
+          settle(state, text);
+        };
+      }
+      return handle;
+    }));
+    try {
+      const memento = makeMemento();
+      await memento.update(`aiHelper.consent.v${DISCLAIMER_VERSION}`, {
+        acceptedAt: "2026-01-01T00:00:00.000Z",
+        version: DISCLAIMER_VERSION,
+      });
+      const context = {
+        subscriptions: [],
+        extensionUri: vscode.Uri.file(REAL_ROOT),
+        workspaceState: memento,
+        globalState: memento,
+      } as unknown as vscode.ExtensionContext;
+      __extensionContextV1TestOnly.set(context);
+      const result = await fastForwardReviewWithAI(
+        vscode.Uri.file(REAL_ROOT),
+        context,
+        { taskFolderPath: folderPath, ...(reportedByCaller ? { declineReportedByCallerV1: true } : {}) } as never,
+        undefined
+      );
+      assert.equal(result, false);
+      const reason = peekRecentStageActionRefusalReasonV1(folderPath) ?? "";
+      assert.match(reason, /Fast Forward Review on .+ did not start\. It needs Implementation's model: the model claude-x is switched off\./);
+      if (reportedByCaller) {
+        await warnHandOverNotStartedV1(vscode.Uri.file(folderPath), undefined, stage, "declined", "review");
+      }
+      const warnings = provider.getEntries().filter((entry) => entry.level === "warning");
+      assert.equal(warnings.length, 1, JSON.stringify(provider.getEntries()));
+      assert.match(warnings[0]?.message ?? "", /switched off/);
+      const chatPath = path.join(folderPath, "chat-v1.json");
+      const chat = fs.existsSync(chatPath) ? fs.readFileSync(chatPath, "utf8") : "";
+      const cards = new WorkflowDecisionStoreV1(memento).listPending(vscode.Uri.file(folderPath).fsPath);
+      const linesInChat = chat.split("claude-x is switched off").length - 1;
+      const inCards = cards.filter((card) => card.whatHappened.includes("switched off")).length;
+      // Inside the tracked operation, a hand-started run adds no line of its own beside the ended line.
+      const endedLineSpeaks = check === "inner" && !reportedByCaller;
+      assert.equal(Math.max(linesInChat, inCards), endedLineSpeaks ? 0 : 1, JSON.stringify({ chat, cards }));
+      if (check === "inner") {
+        assert.match(settled.join("\n"), /^refused: .*claude-x is switched off/);
+      }
+    } finally {
+      __extensionContextV1TestOnly.reset();
+      for (const patchItem of patches.reverse()) patchItem.restore();
+      wsStub.restore();
+      fsBridge.restore();
+      provider.dispose();
+      deactivateNotificationRouter();
+    }
+  }
+
+  void it("early check, started by hand or automatically without the flag", () => run("refused-early", "early", false));
+  void it("early check, reported by the caller", () => run("refused-early-caller", "early", true));
+  void it("check inside the tracked operation", () => run("refused-inner", "inner", false));
+  void it("check inside the tracked operation, reported by the caller", () => run("refused-inner-caller", "inner", true));
+});
+
 void describe("Publish auto-run ownership matrix — implReviewFiles scope consistency", () => {
   const scopeFiles = ["src/only-tracked-by-impl-review.ts"];
 

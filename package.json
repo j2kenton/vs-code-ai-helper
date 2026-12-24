@@ -25,11 +25,6 @@
   "contributes": {
     "commands": [
       {
-        "command": "vs-code-ai-helper.helloWorld",
-        "title": "Hello World",
-        "category": "Ensemble"
-      },
-      {
         "command": "vs-code-ai-helper.migrateMetaResources",
         "title": "Move Ensemble Resources to .ensemble",
         "category": "Ensemble"

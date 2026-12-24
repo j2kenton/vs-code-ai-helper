@@ -133,7 +133,8 @@ import {
 } from "../utils/publishChecksFreshness";
 import { resolveHeadCommitSha } from "../utils/gitRepoInfo";
 import { readPublishChecksOutcomeV1 } from "../utils/publishChecksOutcomeV1";
-import { describeNoUsableChecksResultV1 } from "../utils/publishChecksFailureNoticeV1";
+import { describeNoUsableChecksResultV1, planPublishChecksFixV1 } from "../utils/publishChecksFailureNoticeV1";
+import { readTaskProgressStrictV1 } from "../services/taskProgressReaderV1";
 import { reconcileWatchdogPauseAgainstAdmissionV1 } from "../state/workAdmissionReconciliationV1";
 import type { decideAdmissionReleaseSafetyV1 } from "../state/recordedCliStopV1";
 
@@ -247,7 +248,7 @@ export function buildFailureClustersForPromptV1(
 }
 
 /** Build the user-visible recovery choice shared by every lint-fix hand-back. */
-export function offerLintFixRecoveryInChatV1(
+export async function offerLintFixRecoveryInChatV1(
   taskFolderPath: string,
   taskLabel: string,
   noticeText: string,
@@ -322,10 +323,13 @@ export function offerLintFixRecoveryInChatV1(
         },
       });
     }
+    const progressRead = await readTaskProgressStrictV1(vscode.Uri.file(taskFolderPath)).catch(() => undefined);
+    const stillFailing = progressRead?.ok ? progressRead.decoded.progress.lintPayload?.failedChecks ?? [] : [];
+    const remaining = planPublishChecksFixV1(stillFailing);
     return offerActionInChatV1({
       taskFolderPath,
       taskLabel,
-      actionLabel: "Fix Linting & Code Errors again",
+      actionLabel: remaining.kind === "test" && remaining.fixLabel ? remaining.fixLabel : "Fix Linting & Code Errors again",
       command: "vs-code-ai-helper.runLintingFixes",
       args: [{ taskFolderPath }],
       actionConsequence: chainBlocked

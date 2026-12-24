@@ -2183,6 +2183,13 @@ export function describeOpenAndHandOffsV1(planOfRecord: string): string | undefi
   return `${counted.remaining + handOffs} open, of which ${handOffs} are owner hand-offs`;
 }
 
+/** The text of each open owner hand-off, in plan order. */
+export function listOpenOwnerHandOffTextsV1(planOfRecord: string): string[] {
+  return itemsInLatestRendering(planOfRecord)
+    .filter((item) => !item.nested && item.excluded && !item.checked)
+    .map((item) => unescapeChecklistItemTextV1(item.text).replace(/\s*<!-- ensemble:excluded -->\s*/g, " ").trim());
+}
+
 /** Excluded top-level items whose box is still unticked: waiting on a person, not unbuilt work. */
 export function countOpenOwnerHandOffsV1(planOfRecord: string): number {
   return itemsInLatestRendering(planOfRecord).filter((item) => !item.nested && item.excluded && !item.checked).length;

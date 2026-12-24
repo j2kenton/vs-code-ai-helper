@@ -4,6 +4,7 @@ import { readTaskProgressStrictV1 } from "../services/taskProgressReaderV1";
 import { resolvePublishScopeFolder } from "../utils/completionLint";
 import { resolveHeadCommitSha } from "../utils/gitRepoInfo";
 import { checkPublishChecksFreshnessV1 } from "../utils/publishChecksFreshness";
+import { keepPendingAutomationRoundIntentV1 } from "../utils/roundLedgerV1";
 
 /** The single Publish-row "Run Publish Checks, Then Review" command (1.0 item 13, retitled RC3 item 7). */
 export const CHECK_AND_REVIEW_PUBLISH_COMMAND_ID_V1 = "vs-code-ai-helper.checkAndReviewPublish";
@@ -54,8 +55,15 @@ export async function checkAndReviewPublishV1(
   }
   const target = { taskFolderPath };
   if (!(await deps.isPublishChecksFresh(taskFolderPath))) {
-    await deps.executeCommand("vs-code-ai-helper.runPublishChecks", { taskFolderPath, reviewFollowsV1: true });
-    if (!(await deps.isPublishChecksFresh(taskFolderPath))) {
+    const freshAfter = await keepPendingAutomationRoundIntentV1(
+      vscode.Uri.file(taskFolderPath).fsPath,
+      async () => {
+        await deps.executeCommand("vs-code-ai-helper.runPublishChecks", { taskFolderPath, reviewFollowsV1: true });
+        return deps.isPublishChecksFresh(taskFolderPath);
+      },
+      (fresh) => fresh
+    );
+    if (!freshAfter) {
       return "checks-not-fresh";
     }
   }

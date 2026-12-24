@@ -28,7 +28,7 @@ export function describeChainExhaustionTailV1(
   const tried =
     candidates.length > 0
       ? `Models tried, in order: ${describeChainCandidatesV1(candidates)}. `
-      : "No model is configured for this stage. ";
+      : `No model is configured for the ${stageName} stage or for the general model. `;
   return (
     `${tried}To change the list, choose "Change the model in AI Models"; it opens AI Models focused on ${stageName}.`
   );

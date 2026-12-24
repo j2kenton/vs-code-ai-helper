@@ -75,6 +75,7 @@ import { KEEP_ITERATING_SEQUENCE_NOTE_V1 } from "./plateauFixCycleV1";
 import { normalizeReviewEvidenceV1 } from "./reviewEvidenceNormalizerV1";
 import { effectiveReviewProgressV1, readDisplayPlanChecklistProgressV1 } from "./effectiveReviewProgress";
 import { PostWorkflowDecisionInputV1, postWorkflowDecisionV1 } from "./workflowDecisionDispatchV1";
+import { withMoveOnSummaryV1 } from "./moveOnSummaryLoaderV1";
 import {
   WorkflowDecisionOptionEffectV1,
   WorkflowDecisionOptionV1,
@@ -1704,22 +1705,32 @@ export async function postEnvironmentalAdvanceNoticeV1(
           `stays on ${stageName} until you pick an option.`,
     },
   };
-  const posted = await postWorkflowDecisionV1(decisionInput, {
+  const posted = await postWorkflowDecisionV1(await withMoveOnSummaryV1(folderUri, stage, decisionInput), {
     canonicalId: target.canonicalId,
     taskFolderPath: target.taskFolderPath,
     stage,
     taskName: target.taskName,
   });
   if (posted) {
-    const ownerEvidenceBlocker = nonFixable.find(({ description, resolver }) =>
-      (resolver === "environmental" || resolver === "needs-toolchain") &&
-      OWNER_EVIDENCE_PREFIX_RE.test(description)
-    )?.description;
-    if (ownerEvidenceBlocker) {
-      await postOwnerEvidenceQuestionV1(folderUri, stage, ownerEvidenceBlocker, target.taskName);
-    }
+    await askForOwnerEvidenceV1(folderUri, stage, blockers, target.taskName);
   }
   return posted !== undefined;
+}
+
+/** Asks in chat for the evidence a non-fixable "Owner evidence needed:" blocker names, if there is one. */
+export async function askForOwnerEvidenceV1(
+  folderUri: vscode.Uri,
+  stage: TaskStage,
+  blockers: readonly ReviewBlocker[],
+  taskName?: string
+): Promise<void> {
+  const blocker = blockers.find(({ description, resolver }) =>
+    (resolver === "environmental" || resolver === "needs-toolchain") &&
+    OWNER_EVIDENCE_PREFIX_RE.test(description)
+  )?.description;
+  if (blocker) {
+    await postOwnerEvidenceQuestionV1(folderUri, stage, blocker, taskName);
+  }
 }
 
 /**
@@ -1800,7 +1811,7 @@ export async function postLatchedOpenItemsDecisionV1(
     },
   ];
   const posted = await postWorkflowDecisionV1(
-    {
+    await withMoveOnSummaryV1(vscode.Uri.file(target.taskFolderPath), stage, {
       decisionKey: "latchedCleanReviewOpenItems",
       taskCanonicalId: target.canonicalId,
       stage,
@@ -1827,7 +1838,7 @@ export async function postLatchedOpenItemsDecisionV1(
         unblocksProgress: true,
         detail: `The task stays on ${stageName} until you choose; a Fast Forward run waits here.`,
       },
-    },
+    }),
     { canonicalId: target.canonicalId, taskFolderPath: target.taskFolderPath, stage, taskName: target.taskName }
   );
   return posted !== undefined;
@@ -1875,7 +1886,7 @@ export async function postUnbuiltStepsHoldDecisionV1(
       : []),
   ];
   const posted = await postWorkflowDecisionV1(
-    {
+    await withMoveOnSummaryV1(vscode.Uri.file(target.taskFolderPath), stage, {
       decisionKey: "reviewNamesUnbuiltSteps",
       taskCanonicalId: target.canonicalId,
       stage,
@@ -1894,7 +1905,7 @@ export async function postUnbuiltStepsHoldDecisionV1(
         unblocksProgress: true,
         detail: `The task stays on ${stageName} until you choose.`,
       },
-    },
+    }),
     { canonicalId: target.canonicalId, taskFolderPath: target.taskFolderPath, stage, taskName: target.taskName }
   );
   return posted !== undefined;
@@ -2582,7 +2593,7 @@ async function postReviewPlateauDecisionV1(
   // remaining job is exactly the async evidence-gathering above, which the
   // synchronous builder cannot do itself (it has no `folderUri`).
   const decision = await postWorkflowDecisionV1(
-    buildEscalationDecisionV1("plateau", stage, reason, target, {
+    await withMoveOnSummaryV1(folderUri, stage, buildEscalationDecisionV1("plateau", stage, reason, target, {
       blockersCount: normalized.blockers.length,
       primaryBlockerDescription: primaryBlocker?.description,
       allBlockerDescriptions: normalized.blockers.map((b) => b.description),
@@ -2608,7 +2619,7 @@ async function postReviewPlateauDecisionV1(
       unbuiltWorkReferences,
       ownerChecksOwed,
       ...(narrowing ? { narrowing } : {}),
-    }),
+    })),
     target
   );
   return decision !== undefined;
@@ -2812,7 +2823,7 @@ export async function escalateReviewToHuman(
       genericPlanItemsOpen,
       breakerContext
     );
-    const genericDecision = await postWorkflowDecisionV1(genericDecisionInput, {
+    const genericDecision = await postWorkflowDecisionV1(await withMoveOnSummaryV1(folderUri, stage, genericDecisionInput), {
       canonicalId: normalizePath(folderUri.fsPath),
       taskFolderPath: folderUri.fsPath,
       stage,

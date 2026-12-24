@@ -1,4 +1,5 @@
 import { classifyEnvironmentCheckFailureV1, describeEnvironmentCheckFailureV1 } from "../utils/environmentCheckFailureV1";
+import { describePublishChecksFailureDetailV1, planPublishChecksFixV1 } from "../utils/publishChecksFailureNoticeV1";
 import * as vscode from "vscode";
 import { describeWorkAdmissionRefusalForUserV1 } from "../utils/busyAdmissionTextV1";
 import { offerBusyRefusalChoicesOnceV1 } from "../utils/busyRefusalChoicesV1";
@@ -27,6 +28,7 @@ import { maybeWarnAboutAutoUpdateV1 } from "../utils/autoUpdateWarningV1";
 import {
   describePublishCancelSourceV1,
   estimateChecksMinutesV1,
+  FILES_CHANGED_DURING_CHECKS_ADVICE_V1,
   readPublishChecksOutcomeV1,
   recordPublishChecksOutcomeV1,
   recordPublishChecksRunningV1,
@@ -984,7 +986,7 @@ export async function runPublishChecks(
                 const more = changedDuringRun.length > 5 ? ` and ${changedDuringRun.length - 5} more` : "";
                 const changedNotice =
                   `Publish Checks passed, but these files changed while they ran: ${shown}${more}. ` +
-                  "Run them again to cover the change.";
+                  FILES_CHANGED_DURING_CHECKS_ADVICE_V1;
                 NotificationRouter.showWarning(
                   changedNotice,
                   undefined,
@@ -1145,11 +1147,12 @@ export async function runPublishChecks(
                     ).catch(() => undefined);
                   }
                 }
+                const fixPlan = planPublishChecksFixV1(failedChecks);
                 const failureNotice =
-                  `Publish checks found issues: ${result.summary} ` +
+                  `Publish checks found issues:\n${describePublishChecksFailureDetailV1(result) || result.summary}\n` +
                   (hasContradictedPlanWork
                     ? 'A checked plan item is contradicted by a failing check; return to Implementation to address the missing behavior.'
-                    : 'Choose the next action based on the failing check type.') +
+                    : 'Choose the next action based on what failed.') +
                   (associationReport ? `\n\n${associationReport}` : "") +
                   (openPlanItemsSentence ? `\n\n${openPlanItemsSentence}` : "");
                 recordStageActionTerminalOutcomeV1(taskFolderUri.fsPath, {
@@ -1159,14 +1162,11 @@ export async function runPublishChecks(
                   operationId: operation.id,
                 });
                 operation.settleAs("failed", `Publish checks found issues: ${result.summary}`);
-                const hasLintOrTypeFailure = failedChecks.some((check) =>
-                  /lint|type(?:check| checking)?/i.test(check.command) || /\beslint\b|\bTS\d{3,5}\b|lint(?:ing)? error|type error/i.test(check.output)
-                );
                 // 1.19.8 report item 9: a failure that only shows a missing tool or local service (no Docker on the
                 // box) is an environment failure. Recommend running the checks again, never an AI edit round.
-                const environmentFailure = hasContradictedPlanWork || hasLintOrTypeFailure
-                  ? undefined
-                  : classifyEnvironmentCheckFailureV1(failedChecks.map(({ command, output }) => ({ command, output })));
+                const environmentFailure = !hasContradictedPlanWork && fixPlan.kind === "environment"
+                  ? classifyEnvironmentCheckFailureV1(failedChecks.map(({ command, output }) => ({ command, output })))
+                  : undefined;
                 if (environmentFailure) {
                   postEnvironmentCardV1 = async (): Promise<void> => {
                     const environmentNotice = describeEnvironmentCheckFailureV1(environmentFailure, result.summary) +
@@ -1190,17 +1190,20 @@ export async function runPublishChecks(
                     NotificationRouter.showWarning(environmentNotice, undefined, undefined, undefined, environmentCard);
                   };
                 }
-                const recommendedAction = hasContradictedPlanWork || !hasLintOrTypeFailure
-                  ? {
-                      label: "Back to Implementation",
-                      command: "vs-code-ai-helper.setTaskStage",
-                      args: [{ taskFolderPath: taskFolderUri.fsPath, stage: "impl" }],
-                    }
-                  : {
-                      label: "Fix Linting & Code Errors",
-                      command: "vs-code-ai-helper.runLintingFixes",
-                      args: [{ taskFolderPath: taskFolderUri.fsPath }],
-                    };
+                const backToImplementation = {
+                  label: "Back to Implementation",
+                  command: "vs-code-ai-helper.setTaskStage",
+                  args: [{ taskFolderPath: taskFolderUri.fsPath, stage: "impl" }],
+                };
+                const fixOption = fixPlan.fixLabel === undefined ? undefined : {
+                  label: fixPlan.fixLabel,
+                  command: "vs-code-ai-helper.runLintingFixes",
+                  args: [{ taskFolderPath: taskFolderUri.fsPath }],
+                };
+                const recommendedAction =
+                  !hasContradictedPlanWork && fixPlan.recommended === "fix" && fixOption
+                    ? fixOption
+                    : backToImplementation;
                 if (!environmentFailure) {
                   const recoveryCard = await offerActionInChatV1({
                     taskFolderPath: taskFolderUri.fsPath,
@@ -1210,19 +1213,7 @@ export async function runPublishChecks(
                     args: recommendedAction.args,
                     noticeText: failureNotice,
                     alternatives: [
-                      ...(hasLintOrTypeFailure
-                        ? [recommendedAction.command === "vs-code-ai-helper.runLintingFixes"
-                            ? {
-                                label: "Back to Implementation",
-                                command: "vs-code-ai-helper.setTaskStage",
-                                args: [{ taskFolderPath: taskFolderUri.fsPath, stage: "impl" }],
-                              }
-                            : {
-                                label: "Fix Linting & Code Errors",
-                                command: "vs-code-ai-helper.runLintingFixes",
-                                args: [{ taskFolderPath: taskFolderUri.fsPath }],
-                              }]
-                        : []),
+                      ...(fixOption ? [recommendedAction === fixOption ? backToImplementation : fixOption] : []),
                       {
                         label: "Run Publish Checks",
                         command: "vs-code-ai-helper.runPublishChecks",

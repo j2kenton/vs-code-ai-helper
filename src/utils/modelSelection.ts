@@ -194,6 +194,38 @@ function hasAnyConfiguredCandidate(setting: StageModelSetting | undefined): bool
   );
 }
 
+export const ALL_SWITCHED_OFF_REASON_V1 = "because every model on this stage is switched off";
+
+/** True when the stage lists models and every one of them is switched off. */
+export function isStageAllSwitchedOffV1(stage: TaskStage, settings: ModelSettings = getModelSettings()): boolean {
+  return hasAnyConfiguredCandidate(settings[stage]) && !skipFilteredChainOf(settings[stage]).primary;
+}
+
+/**
+ * Added to a "no model is configured" message: the stage and the general model are both named. Empty when a
+ * model does resolve, so a refusal for a disabled provider never says there is none.
+ */
+export function describeGeneralModelAlsoMissingV1(stage: TaskStage, settings: ModelSettings = getModelSettings()): string {
+  if (stage === GENERAL_MODEL_STAGE || resolveEffectiveStageChainV1(stage, settings).primary) return "";
+  const own = isStageAllSwitchedOffV1(stage, settings) ? "has every model switched off" : "has no model";
+  return ` The ${STAGE_DISPLAY_NAMES[stage]} stage ${own}, and the general model (${STAGE_DISPLAY_NAMES[GENERAL_MODEL_STAGE]}) has none available either.`;
+}
+
+/** The AI Models row text for each stage that runs on the general model because its own models are all off. */
+export function describeSwitchedOffStageLabelsV1(
+  settings: ModelSettings = getModelSettings()
+): Partial<Record<TaskStage, string>> {
+  const labels: Partial<Record<TaskStage, string>> = {};
+  for (const stage of AI_MODEL_STAGES) {
+    if (stage === GENERAL_MODEL_STAGE || !isStageAllSwitchedOffV1(stage, settings)) continue;
+    const chain = resolveEffectiveStageChainV1(stage, settings);
+    if (!chain.primary) continue;
+    const uses = `uses the general model (${describeModelWithProviderV1(chain.primary)})`;
+    labels[stage] = OPTIONAL_REVIEW_STAGES.includes(stage) ? `skipped automatically; ${uses} if you start it` : uses;
+  }
+  return labels;
+}
+
 /**
  * The single, central resolver for "which model chain does this stage
  * actually run with". Synchronous and settings-only: it reads exclusively
@@ -209,14 +241,10 @@ function hasAnyConfiguredCandidate(setting: StageModelSetting | undefined): bool
  *     is never silently unresolvable;
  *  3. nothing configured anywhere (`source: "none"`).
  *
- * Item 11 (2026-08-18, runs 060/061): tier 2 must trigger only when the
- * stage has NOTHING configured at all — not when the stage has a primary and
- * backups that the user explicitly disabled one by one. A fully-disabled
- * stage is a deliberate "run nothing here" signal; silently substituting the
- * general model's chain overrides that choice and was observed reaching
- * Copilot on a stage where every entry (impl's primary and every backup) was
- * off. `hasAnyConfiguredCandidate` distinguishes "genuinely blank" from
- * "configured, all disabled" so only the former falls through to general.
+ * Owner decision (v1 fixes item 12, 2026-11-12): a stage whose models are all
+ * switched off falls through to the general chain exactly like a blank stage.
+ * What went wrong in August (runs 060/061) was that the fallback was silent, so
+ * it is now always named: in AI Models, the start line and the run record.
  *
  * Skip filtering lives ONLY here (and in the identical per-stage helper
  * above): `getBackupModels` in modelFallback.ts stays raw, and
@@ -234,7 +262,7 @@ export function resolveEffectiveStageChainV1(stage: TaskStage, settings: ModelSe
       strategy: settings[stage]?.strategy,
     };
   }
-  if (stage !== GENERAL_MODEL_STAGE && !hasAnyConfiguredCandidate(settings[stage])) {
+  if (stage !== GENERAL_MODEL_STAGE) {
     const general = skipFilteredChainOf(settings[GENERAL_MODEL_STAGE]);
     if (general.primary) {
       return {
@@ -484,6 +512,11 @@ export async function resolveModelForStage(
     return { source: "none" };
   }
   const source = chain.source === "general" ? "general" : "workspace";
+  // v1 fixes item 12: a fallback the owner didn't ask for is always named in the start line and run record.
+  const allOffNote =
+    chain.source === "general" && isStageAllSwitchedOffV1(stage)
+      ? `model: ${describeModelWithProviderV1(chain.primary)}, from the general model, ${ALL_SWITCHED_OFF_REASON_V1}`
+      : undefined;
   let progressRead = false;
   let progressForSkips: TaskProgress | undefined;
   // bugs5 Step 25: configured candidates the chain passes over, each with the reason, for the run log and
@@ -556,7 +589,8 @@ export async function resolveModelForStage(
           setModelResolutionNoteV1(
             taskFolderUri.fsPath,
             stage,
-            describeRememberedFallbackV1(rememberedFallback, notTried, describeModelWithProviderV1) +
+            (allOffNote ? `${allOffNote}; ` : "") +
+              describeRememberedFallbackV1(rememberedFallback, notTried, describeModelWithProviderV1) +
               (otherNote ? `; ${otherNote}` : "")
           );
           return { modelId, source, rememberedFallback, skippedCandidates };
@@ -569,6 +603,12 @@ export async function resolveModelForStage(
     }
   }
   if (options.ignoreActiveFallback) {
+    if (allOffNote) {
+      const existing = getModelResolutionNoteV1(taskFolderUri.fsPath, stage);
+      if (!existing?.includes(allOffNote)) {
+        setModelResolutionNoteV1(taskFolderUri.fsPath, stage, existing ? `${existing}; ${allOffNote}` : allOffNote);
+      }
+    }
     return { modelId: chain.primary, source };
   }
   if (!progressRead) {
@@ -581,10 +621,15 @@ export async function resolveModelForStage(
   }
   const skippedCandidates = reasonedSkipsFor(chain.primary);
   const skipNote = describeSkippedCandidatesV1(skippedCandidates, describeModelWithProviderV1);
-  if (skipNote) {
+  const existing = getModelResolutionNoteV1(taskFolderUri.fsPath, stage);
+  const added = [allOffNote, skipNote].filter((note) => note && !(allOffNote && existing?.includes(note))).join("; ");
+  if (added) {
     // Keep a "remembered fallback cleared" note set just above; add what else was passed over.
-    const existing = getModelResolutionNoteV1(taskFolderUri.fsPath, stage);
-    setModelResolutionNoteV1(taskFolderUri.fsPath, stage, existing ? `${existing}; ${skipNote}` : skipNote);
+    setModelResolutionNoteV1(taskFolderUri.fsPath, stage, existing ? `${existing}; ${added}` : added);
+  } else if (!allOffNote && existing?.includes(ALL_SWITCHED_OFF_REASON_V1)) {
+    setModelResolutionNoteV1(taskFolderUri.fsPath, stage, undefined);
+  }
+  if (skipNote) {
     return { modelId: chain.primary, source, skippedCandidates };
   }
   return { modelId: chain.primary, source };
@@ -659,7 +704,8 @@ export async function ensureStageModelConfigured(
     // general model.
     if (resolved.source === "none") {
       NotificationRouter.showWarning(
-        `${taskLabel}: no AI model is configured for the ${stageName} stage. Configure one in AI Models.`
+        `${taskLabel}: no AI model is configured for the ${stageName} stage. Configure one in AI Models.` +
+          describeGeneralModelAlsoMissingV1(stage)
       );
       void vscode.commands.executeCommand("vs-code-ai-helper.openAiModels");
       return false;
@@ -741,7 +787,8 @@ export function resolveConfiguredReviewStages(
     // overall source is "none". A stage left blank still inherits the
     // General Model like any other stage (source "general"); it is only
     // skipped when there is truly no model configured anywhere for it.
-    if (resolveEffectiveStageChainV1(stage).source === "none") {
+    // v1 fixes item 12: switching every model off still skips an optional review.
+    if (isStageAllSwitchedOffV1(stage) || resolveEffectiveStageChainV1(stage).source === "none") {
       configured.delete(stage);
     }
   }

@@ -15,7 +15,8 @@ import {
   isOwnerOnlyTestRunItemV1,
   unproducibleTestEvidenceHoldV1,
 } from "../utils/fastForwardHoldV1";
-import { isBlockingDecisionV1 } from "../views/chatView";
+import { decisionCardTitleV1, isBlockingDecisionV1 } from "../views/chatView";
+import { buildMoveOnSummaryV1 } from "../utils/moveOnSummaryV1";
 import type { RoundLedgerEntryV1 } from "../types/taskProgress";
 import type { WorkflowDecisionV1 } from "../types/workflowDecisionV1";
 
@@ -79,6 +80,25 @@ void describe("findBlockingDecisionSinceRunStartV1", () => {
   void it("finds a card raised since the run started that waits on the owner, and names it", () => {
     const found = findBlockingDecisionSinceRunStartV1([decision()], RUN_START, isBlockingDecisionV1);
     assert.match(found ?? "", /plan checklist is flagged as behind/);
+  });
+
+  // v1 fixes item 2: a card leads with the move-on summary; the quoted headline is still its own question.
+  void it("quotes the card's own question, not the move-on summary above it", () => {
+    const question = "The review scored 9/10. Advance anyway?";
+    for (const items of [["- [x] Build it."], ["- [x] Build it.", "- [ ] Wire it."]]) {
+      const summary = buildMoveOnSummaryV1({
+        planOfRecord: ["<!-- ensemble:implementation-checklist -->", ...items, ""].join("\n"),
+        recommended: true,
+        why: "nothing blocks it.\n\nReally.",
+      });
+      assert.ok(summary);
+      const whatHappened = `${summary}\n\n${question}`;
+      assert.equal(
+        findBlockingDecisionSinceRunStartV1([decision({ whatHappened })], RUN_START, isBlockingDecisionV1),
+        question
+      );
+      assert.equal(decisionCardTitleV1("Decision", whatHappened), `Decision: ${question}`);
+    }
   });
 
   void it("ignores a card from before the run, a resolved card and an optional (single-option) notice", () => {

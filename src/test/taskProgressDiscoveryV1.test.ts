@@ -21,6 +21,9 @@ import {
   findIncompleteTasksStrictV1,
 } from "../services/taskProgressDiscoveryV1";
 import { TaskInventory } from "../state/taskInventory";
+import { ProgressRecoveryNode } from "../views/taskTreeProvider";
+import { deactivateNotificationRouter, initNotificationRouter } from "../utils/notificationRouter";
+import { formatNotificationTaskLabelV1 } from "../utils/notificationTaskContextV1";
 import { TaskCreationStartupReconcilerV1 } from "../state/taskCreationStartupReconcilerV1";
 import { safeRemoveDir } from "./testFsUtils";
 
@@ -184,6 +187,48 @@ void describe("TaskInventory strict refresh (plan §3.12 step 4)", () => {
       assert.equal(recovery[0]!.folderName, "2026-07-01_task_2");
       assert.ok(recovery[0]!.reason.length > 0);
     } finally {
+      bridge.restore();
+      workspace.restore();
+      config.restore();
+      safeRemoveDir(root);
+    }
+  });
+
+  void it("v1 fixes item 17: an unknown stage shows a row with the reason, announced once, beside a healthy task", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-inventory-unloadable-"));
+    const meta = path.join(root, ".ensemble");
+    fs.mkdirSync(meta, { recursive: true });
+    const config = installConfigStub(".ensemble");
+    const workspace = installWorkspaceFoldersStub([root]);
+    const bridge = installReadBridge();
+    const notices: string[] = [];
+    initNotificationRouter({ addEntry: (message: string): void => void notices.push(message) });
+    TaskCreationStartupReconcilerV1.resetForTests();
+    try {
+      writeTaskFixture(meta, "2026-07-01_task_1", validProgress("2026-07-01_task_1"));
+      writeTaskFixture(meta, "2026-07-01_task_2", validProgress("2026-07-01_task_2", { currentStage: "someday" }));
+      const progressPath = path.join(meta, "2026-07-01_task_2", "task-progress.json");
+      const before = fs.readFileSync(progressPath, "utf8");
+
+      const inventory = new TaskInventory();
+      await inventory.refresh();
+      await inventory.refresh();
+
+      assert.deepEqual(inventory.getTasks().map((t) => t.folderName), ["2026-07-01_task_1"]);
+      const [entry] = inventory.getRecoveryEntries();
+      assert.ok(entry);
+      const row = new ProgressRecoveryNode(entry);
+      assert.equal(row.description, "couldn't be loaded");
+      assert.ok(String(row.tooltip).includes(entry.reason));
+      const announced = notices.filter((message) => /couldn't be loaded/.test(message));
+      assert.deepEqual(
+        announced,
+        [`${formatNotificationTaskLabelV1(undefined, entry.taskFolderPath)} couldn't be loaded: ${entry.reason}`],
+        notices.join("\n")
+      );
+      assert.equal(fs.readFileSync(progressPath, "utf8"), before);
+    } finally {
+      deactivateNotificationRouter();
       bridge.restore();
       workspace.restore();
       config.restore();

@@ -7,6 +7,7 @@ import * as vscode from "vscode";
 import {
   offerCompleteStageAndMoveOnInChatV1,
   offerCompletedImplementationReviewInChatV1,
+  offerPublishChecksFailureCardV1,
   routeAutomaticReviewAfterAdvanceV1,
   routeAutomaticPublishReviewAfterFreshnessV1,
   warnHandOverNotStartedV1,
@@ -82,6 +83,34 @@ void describe("automatic review advancement hand-back", () => {
         command: "vs-code-ai-helper.runReviewWithAI",
         args: [{ taskFolderPath: dir }],
       });
+    } finally {
+      fsBridge.readFile = previousReadFile;
+      deactivateNotificationRouter();
+    }
+  });
+
+  void it("v1 fixes items 4 and 5: the Fast Forward and Next Stage failure card follows what failed", async () => {
+    const dir = makeTask();
+    const memento = makeMemento();
+    __extensionContextV1TestOnly.set({
+      subscriptions: [],
+      extensionUri: vscode.Uri.file(ROOT),
+      workspaceState: memento,
+      globalState: memento,
+    } as unknown as vscode.ExtensionContext);
+    initNotificationRouter({ addEntry: () => undefined });
+    const fsBridge = vscode.workspace.fs as unknown as { readFile: (uri: vscode.Uri) => Promise<Uint8Array> };
+    const previousReadFile = fsBridge.readFile;
+    fsBridge.readFile = (uri): Promise<Uint8Array> => fs.promises.readFile(uri.fsPath).then((b) => new Uint8Array(b));
+    try {
+      const recommendedLabel = async (command: string, output: string): Promise<string | undefined> => {
+        await offerPublishChecksFailureCardV1(vscode.Uri.file(dir), [{ command, output }], `failed: ${command}`);
+        const card = new WorkflowDecisionStoreV1(memento).listPending(dir)
+          .find((item) => item.whatHappened === `failed: ${command}`);
+        return card?.options[0]?.label;
+      };
+      assert.equal(await recommendedLabel("pnpm run test", "AssertionError: nope"), "Back to Implementation");
+      assert.equal(await recommendedLabel("pnpm run lint", "✖ 1 problem (1 error, 0 warnings)"), "Fix Linting & Code Errors");
     } finally {
       fsBridge.readFile = previousReadFile;
       deactivateNotificationRouter();

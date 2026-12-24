@@ -12,12 +12,19 @@ import { AllowedTestCommandV1 } from "./allowedTestCommandV1";
  */
 
 export interface TestsRefusedV1 {
-  /** Commands the round reported as refused, in the order stated, de-duplicated. */
+  /**
+   * Commands the round reported as refused, in the order stated, de-duplicated. Empty when the round
+   * reports a refusal without naming anything that is recognisably a command.
+   */
   readonly commands: readonly string[];
 }
 
 const REFUSAL_STATEMENT_V1 =
-  /tests?\s+could\s+not\s+run\b[:\s—–-]*(?:the\s+provider\s+)?(?:refused|declined|denied|blocked|required\s+approval\s+for)\b(?:\s+(?:the\s+)?command)?\s*(.*)$/i;
+  /tests?\s+could\s+not\s+run\b[:\s—–-]*(?:the\s+provider\s+)?(?:refused|declined|denied|blocked|required\s+approval\s+for)\b(?:\s+(?:the\s+)?commands?\b)?\s*(.*)$/i;
+
+/** Unquoted text is only taken as a command when it starts with a known runner. */
+const KNOWN_RUNNER_V1 =
+  /^(?:(?:npm|npx|pnpm|yarn|node|bun|deno|vitest|jest|mocha|tsc|pytest|python3?|cargo|dotnet|mvn|gradle|gradlew|\.\/gradlew)\s+\S|(?:vitest|jest|mocha|tsc|pytest)$|go\s+test\b|make\s+\S*test)/;
 
 /** A line that says a command was refused / needs approval, without the canonical prefix. */
 const LOOSE_REFUSAL_V1 =
@@ -43,7 +50,8 @@ function backtickedV1(text: string): string[] {
  */
 export function detectTestsRefusedV1(summary: string): TestsRefusedV1 | undefined {
   const commands: string[] = [];
-  const add = (command: string): void => {
+  let stated = false;
+  const add =(command: string): void => {
     const cleaned = command.replace(/[.;,]+$/, "").trim();
     if (cleaned.length > 0 && !commands.includes(cleaned)) commands.push(cleaned);
   };
@@ -52,16 +60,15 @@ export function detectTestsRefusedV1(summary: string): TestsRefusedV1 | undefine
     if (line.length === 0) continue;
     const canonical = REFUSAL_STATEMENT_V1.exec(line);
     if (canonical) {
-      const rest = canonical[1] ?? "";
+      stated = true;
+      const rest = (canonical[1] ?? "").trim();
       const quoted = backtickedV1(rest);
       if (quoted.length > 0) {
         quoted.forEach(add);
-      } else if (rest.trim().length > 0) {
-        add(rest.replace(/^["'<]|[">']$/g, ""));
       } else {
-        const inLine = backtickedV1(line);
-        inLine.forEach(add);
-        if (inLine.length === 0) add("(command not named)");
+        const sentence = rest.split(/(?<=\.)\s+(?=[A-Z])/)[0]!.replace(/^["'<]|[">']$/g, "");
+        if (KNOWN_RUNNER_V1.test(sentence)) add(sentence);
+        else backtickedV1(line).forEach(add);
       }
       continue;
     }
@@ -71,11 +78,18 @@ export function detectTestsRefusedV1(summary: string): TestsRefusedV1 | undefine
       }
     }
   }
-  return commands.length > 0 ? { commands } : undefined;
+  return stated || commands.length > 0 ? { commands } : undefined;
 }
 
 /** What the owner can do about a refused test command; Ensemble never edits permissions itself. */
 export function formatTestsRefusedRemedyV1(refused: TestsRefusedV1, allowed?: AllowedTestCommandV1): string {
+  if (refused.commands.length === 0) {
+    return (
+      "The round reports it couldn't run the tests. That is not a test failure: the work was built, but no passing " +
+      "test report exists, so test-dependent items stay provisional. Publish Checks run the tests; you can also run " +
+      "them yourself and record the run."
+    );
+  }
   const listed = refused.commands.slice(0, 5).map((command) => `\`${command}\``).join(", ");
   const more = refused.commands.length > 5 ? ` and ${refused.commands.length - 5} more` : "";
   const remedies: string[] = [];
@@ -93,7 +107,7 @@ export function formatTestsRefusedRemedyV1(refused: TestsRefusedV1, allowed?: Al
     "That is a refused command, not a test failure: the work was built, but no passing test report exists, " +
     "so test-dependent items stay provisional. To get the report: " +
     remedies.map((remedy, index) => `(${index + 1}) ${remedy}`).join("; ") +
-    "."
+    ". Publish Checks run the tests."
   );
 }
 
@@ -101,9 +115,10 @@ export function formatTestsRefusedRemedyV1(refused: TestsRefusedV1, allowed?: Al
 export function formatTestsRefusedSectionV1(refused: TestsRefusedV1): string {
   return (
     "\n\n## Tests could not run (testsRefused)\n\n" +
-    "The round reported that the provider refused these test commands. This is recorded separately from " +
-    "tests that ran and failed:\n\n" +
-    refused.commands.map((command) => `- \`${command}\``).join("\n") +
-    "\n"
+    "The round reports it couldn't run the tests. This is recorded separately from " +
+    "tests that ran and failed. Publish Checks run the tests.\n" +
+    (refused.commands.length > 0
+      ? `\nCommands it reports as refused:\n\n${refused.commands.map((command) => `- \`${command}\``).join("\n")}\n`
+      : "")
   );
 }

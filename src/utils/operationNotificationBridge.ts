@@ -130,6 +130,7 @@ export async function offerInterruptedOperationRecoveryV1(
     ...(snapshot.kind !== undefined ? { kind: snapshot.kind } : {}),
     atPublish: (snapshot.stage ?? state?.stage) === "publish",
     ...(state !== undefined ? { checksState: state.checksState } : {}),
+    ...(state?.failure !== undefined ? { failure: state.failure } : {}),
     ...(state?.lastRunCommands !== undefined ? { lastRunCommands: state.lastRunCommands } : {}),
     ...(state?.lastRunMinutes !== undefined ? { lastRunMinutes: state.lastRunMinutes } : {}),
   });
@@ -148,13 +149,13 @@ export async function offerInterruptedOperationRecoveryV1(
     taskLabel: snapshot.taskName,
     actionLabel: plan.primary.label,
     command: plan.primary.command,
-    args,
+    args: plan.primary.extraArgs ? [{ taskFolderPath: snapshot.key, ...plan.primary.extraArgs }] : args,
     actionConsequence: plan.primary.consequence,
     alternatives: [
       ...plan.alternatives.map((action) => ({
         label: action.label,
         command: action.command,
-        args,
+        args: action.extraArgs ? [{ taskFolderPath: snapshot.key, ...action.extraArgs }] : args,
         consequence: action.consequence,
       })),
       ...(snapshot.resultTargetUri

@@ -236,6 +236,8 @@ void describe("reverting in a real repository (bugs3 Step 6)", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ens-undelivered-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     git(dir, "init", "-q");
+    // Windows git would otherwise restore the files with CRLF line endings.
+    git(dir, "config", "core.autocrlf", "false");
     fs.writeFileSync(path.join(dir, "tracked.txt"), "original\n");
     fs.writeFileSync(path.join(dir, "later.txt"), "original\n");
     git(dir, "add", ".");
@@ -291,6 +293,7 @@ void describe("baseline-bound revert and the durable offer record (bugs3 Step 6)
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ens-undelivered-rec-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     git(dir, "init", "-q");
+    git(dir, "config", "core.autocrlf", "false");
     fs.writeFileSync(path.join(dir, "a.txt"), "original\n");
     git(dir, "add", ".");
     git(dir, "commit", "-q", "-m", "init");

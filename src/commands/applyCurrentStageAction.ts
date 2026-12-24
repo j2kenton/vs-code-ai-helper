@@ -4,7 +4,7 @@ import { TaskInventory } from "../state/taskInventory";
 import { resolveTaskContext } from "../utils/resolveTaskContext";
 import { CurrentTaskStore } from "../utils/currentTaskStore";
 import { STAGE_ARTIFACT_FILENAMES } from "../types/taskProgress";
-import { ensureStageModelConfigured } from "../utils/modelSelection";
+import { describeGeneralModelAlsoMissingV1, ensureStageModelConfigured } from "../utils/modelSelection";
 import { NotificationRouter } from "../utils/notificationRouter";
 import { showPausedTaskRefusalV1 } from "../utils/pausedTaskRefusalV1";
 import { captureRaisedNoticesV1, formatNotificationTaskLabelV1 } from "../utils/notificationTaskContextV1";
@@ -166,7 +166,8 @@ async function applyCurrentStageActionCore(
       resolvedTask.progress.displayName
     ))
   ) {
-    refusal.reason = `no model is configured for the ${stage} stage, or its provider is disabled`;
+    refusal.reason =
+      `no model is configured for the ${stage} stage, or its provider is disabled.` + describeGeneralModelAlsoMissingV1(stage);
     return false;
   }
 

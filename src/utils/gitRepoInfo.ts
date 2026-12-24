@@ -1,6 +1,6 @@
 import { spawn } from "child_process";
 import { createHash } from "crypto";
-import { promises as fsPromises } from "fs";
+import { promises as fsPromises, realpathSync } from "fs";
 import * as path from "path";
 import { classifyWorkflowPathV1 } from "../services/workflowPrivacyClassifierV1";
 import { buildIndexLockFailureDiagnosisV1, isStaleIndexLockFailureV1 } from "./gitIndexLockV1";
@@ -137,6 +137,40 @@ function parseWorkingTreeStatusV2Z(output: string): WorkingTreeStatusEntryV1[] {
   return entries;
 }
 
+/** The real form of a path, resolved through the nearest existing parent when the file itself is missing. */
+function realPathOfV1(target: string): string {
+  let current = path.resolve(target);
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      return path.join(realpathSync.native(current), ...missing);
+    } catch (error) {
+      const parent = path.dirname(current);
+      if (parent === current) throw error;
+      missing.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
+ * v1 fixes item 22: `target` relative to the repo, with forward slashes. Git reports the real path while
+ * VS Code reports the path the folder was opened with (a symlink, a short Windows name), so when the plain
+ * comparison places the target outside the repo, both sides are resolved first. Falls back to the plain result.
+ */
+export function repoRelativePathV1(repoRoot: string, target: string): string {
+  const relative = (from: string, to: string): string => path.relative(from, to).replace(/\\/g, "/");
+  const outside = (value: string): boolean => value === ".." || value.startsWith("../") || path.isAbsolute(value);
+  const plain = relative(repoRoot, target);
+  if (!outside(plain)) return plain;
+  try {
+    const real = relative(realPathOfV1(repoRoot), realPathOfV1(target));
+    return outside(real) ? plain : real;
+  } catch {
+    return plain;
+  }
+}
+
 /**
  * Fingerprint the UNCOMMITTED working tree: `git status --porcelain=v2` (which
  * non-workflow-control paths changed, and how) plus the diff content of every
@@ -180,9 +214,7 @@ export async function computeWorkingTreeFingerprintV1(
       "--untracked-files=all",
     ]);
     const excludedRelative = new Set(
-      (options.excludeAbsolutePaths ?? []).map((absPath) =>
-        path.relative(repoRoot, absPath).replace(/\\/g, "/")
-      )
+      (options.excludeAbsolutePaths ?? []).map((absPath) => repoRelativePathV1(repoRoot, absPath))
     );
     const entries = parseWorkingTreeStatusV2Z(statusOut)
       .filter(

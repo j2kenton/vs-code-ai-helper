@@ -37,6 +37,7 @@ import {
   parseReviewedCommitSha,
   REVIEWED_COMMIT_STAGES,
   REVIEW_TARGETS,
+  NEXT_REVIEW_FROM_IMPLEMENTATION_V1,
 } from "../utils/reviewReadiness";
 import { describeTaskFixableBlockersV1 } from "../utils/reviewRouting";
 import { describeDeferredChecklistCountsV1 } from "../utils/deferredPlanScopeV1";
@@ -1211,6 +1212,9 @@ export class StageNode extends vscode.TreeItem {
     if (stage === "publish") {
       tooltipStr += `\n\n${PUBLISH_ROW_TOOLTIP_V1}`;
     }
+    if (stage === "impl" && task.progress.currentStage === "impl") {
+      tooltipStr += `\n\nAfter an Implementation round, ${NEXT_REVIEW_FROM_IMPLEMENTATION_V1}.`;
+    }
     if (stage === "impl" && (implementationProgress?.closedBeforeImplementation ?? 0) > 0) {
       const closedBefore = implementationProgress!.closedBeforeImplementation!;
       tooltipStr +=
@@ -1373,10 +1377,10 @@ export class EmptyTasksNode extends vscode.TreeItem {
 export class ProgressRecoveryNode extends vscode.TreeItem {
   constructor(public readonly entry: TaskProgressRecoveryEntryV1) {
     super(entry.folderName, vscode.TreeItemCollapsibleState.None);
-    this.description = `needs recovery — ${entry.code}`;
+    this.description = "couldn't be loaded";
     this.tooltip =
       `${entry.reason}\n\n` +
-      "This task's task-progress.json did not strictly decode. Open it to " +
+      `This task's task-progress.json couldn't be loaded (${entry.code}). Open it to ` +
       "inspect and repair the recorded fields, then refresh the Tasks panel.";
     this.iconPath = new vscode.ThemeIcon("warning");
     this.contextValue = "ensemble.task.progressRecovery";

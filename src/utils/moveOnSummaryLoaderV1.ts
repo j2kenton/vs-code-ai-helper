@@ -1,0 +1,76 @@
+/** Reads the facts `buildMoveOnSummaryV1` needs for one task. Read-only and best-effort. */
+import type * as vscode from "vscode";
+
+import { readTaskProgressStrictV1 } from "../services/taskProgressReaderV1";
+import { isPlanReviewStage, type TaskStage } from "../types/taskProgress";
+import { readPlanOfRecordForDisplayV1 } from "./implementationArtifactResolver";
+import { buildMoveOnSummaryV1, type MoveOnFactsV1 } from "./moveOnSummaryV1";
+
+/** What the last dispatched review of a task's stage could read: `"full"` or "read N of M changed files". */
+const readCoverageByTaskStage = new Map<string, string>();
+
+export function recordReviewReadCoverageV1(taskFolderPath: string, stage: TaskStage, coverage: string): void {
+  readCoverageByTaskStage.set(`${taskFolderPath}::${stage}`, coverage);
+}
+
+/** `undefined` when no review of that stage was dispatched in this session. */
+export function readReviewReadCoverageV1(taskFolderPath: string, stage: TaskStage): string | undefined {
+  return readCoverageByTaskStage.get(`${taskFolderPath}::${stage}`);
+}
+
+export async function loadMoveOnSummaryV1(
+  folderUri: vscode.Uri,
+  facts: Pick<MoveOnFactsV1, "recommended" | "why"> & { readonly stage?: TaskStage }
+): Promise<string | undefined> {
+  try {
+    const read = await readTaskProgressStrictV1(folderUri);
+    const progress = read.ok ? read.decoded.progress : undefined;
+    const stage = facts.stage ?? progress?.currentStage;
+    // A task rolled back to planning keeps its old plan-final.md; that checklist says nothing about this move.
+    if (stage === "desc" || stage === "plan" || (stage && isPlanReviewStage(stage))) return undefined;
+    const plan = await readPlanOfRecordForDisplayV1(folderUri);
+    if (!plan.hasChecklist || plan.text === undefined) return undefined;
+    const coverage = stage ? readReviewReadCoverageV1(folderUri.fsPath, stage) : undefined;
+    return buildMoveOnSummaryV1({
+      recommended: facts.recommended,
+      why: facts.why,
+      planOfRecord: plan.text,
+      itemEvidence: progress?.planItemEvidence ?? [],
+      ownerDecisions: progress?.planItemOwnerDecisions ?? [],
+      ...(coverage !== undefined ? { coverage } : {}),
+      ...(stage === "impl-high-review" ? { nextReader: "Low-Level Code Review" } : {}),
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+const MOVE_ON_OPTION_IDS_V1 = new Set(["advance", "moveOn", "acknowledgeAdvance", "publishAnyway", "checkAfterInstall"]);
+
+/** Any card with an option that moves on leads with what that leaves open; only its text changes. */
+export async function withMoveOnSummaryV1<
+  T extends {
+    readonly whatHappened: string;
+    readonly options: readonly { readonly optionId: string }[];
+    readonly recommendation: { readonly kind: string; readonly optionId?: string; readonly reasoning: string };
+  },
+>(folderUri: vscode.Uri, stage: TaskStage, input: T): Promise<T> {
+  if (!input.options.some((option) => MOVE_ON_OPTION_IDS_V1.has(option.optionId))) {
+    return input;
+  }
+  const { recommendation } = input;
+  const recommended = recommendation.optionId !== undefined && MOVE_ON_OPTION_IDS_V1.has(recommendation.optionId);
+  const summary = await loadMoveOnSummaryV1(folderUri, {
+    stage,
+    recommended,
+    why: recommended
+      ? recommendation.reasoning
+      : "you can still choose it; what is open stays recorded and is checked again at Publish.",
+  });
+  return { ...input, whatHappened: leadWithMoveOnSummaryV1(input.whatHappened, summary) };
+}
+
+/** The summary first, then what the card already said. */
+export function leadWithMoveOnSummaryV1(text: string, summary: string | undefined): string {
+  return summary ? `${summary}\n\n${text}` : text;
+}

@@ -178,7 +178,11 @@ export function buildPartialScopeDecisionInputV1(options: {
         label: `Accept the partial scope (${scope.missingCount} files not reviewed)`,
         consequence:
           `Records that you accept leaving these ${scope.missingCount} files unreviewed, then runs the review again so its score can count. ` +
-          "Nothing is asked again for this exact set of files.",
+          "Nothing is asked again for this exact set of files. " +
+          (stage === "impl-high-review"
+            ? "That can be right when you know what they are: Low-Level Code Review reads the code next and is where the gap closes. "
+            : "That can be right when you know what they are: you close the gap by reading them yourself. ") +
+          "If the gap is real, a fault in one of them goes unnoticed.",
         resumeKind: "continue",
         effect: { kind: "command", command: RESOLVE_PARTIAL_REVIEW_SCOPE_COMMAND_V1, args: [arg("accept")] },
       },

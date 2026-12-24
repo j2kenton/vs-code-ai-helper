@@ -199,7 +199,7 @@ export function resolveEffectiveProvider(
     return { kind: "copilot", model: parsed.model };
   }
 
-  throw new Error("No model is configured for this stage. Open Settings and select a primary model.");
+  throw new Error("No model is configured for this stage or for the general model. Open Settings and select a primary model.");
 }
 
 export interface ResolvedRunner {

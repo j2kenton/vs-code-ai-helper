@@ -38,13 +38,21 @@ void describe("planInterruptedRecoveryV1 (bugs5 Step 12)", () => {
   });
 
   void it("an interrupted Commit & Push is still offered by name first when the state recommends something else", () => {
-    const plan = planInterruptedRecoveryV1({ label: "Commit and Push", kind: "commit-push", atPublish: true, checksState: "failed" });
+    const plan = planInterruptedRecoveryV1({
+      label: "Commit and Push",
+      kind: "commit-push",
+      atPublish: true,
+      checksState: "failed",
+      failure: { kind: "lintOrType", recommended: "fix", fixLabel: "Fix Linting & Code Errors" },
+    });
     assert.equal(plan.primary?.label, "Fix Linting & Code Errors");
     assert.equal(plan.alternatives[0]?.label, "Commit & Push again");
   });
 
   void it("recommends the fix after a failure, the checks when none passed, Commit & Push after a pass", () => {
-    assert.equal(recommendPublishActionV1("failed").action, "fix");
+    assert.equal(recommendPublishActionV1("failed").action, "checks");
+    assert.equal(recommendPublishActionV1("failed", { kind: "lintOrType", recommended: "fix" }).action, "fix");
+    assert.equal(recommendPublishActionV1("failed", { kind: "test", recommended: "backToImplementation" }).action, "back");
     assert.equal(recommendPublishActionV1("neverRanOrStale").action, "checks");
     assert.equal(recommendPublishActionV1(undefined).action, "checks");
     assert.equal(recommendPublishActionV1("passedOnCurrentTree").action, "commit");

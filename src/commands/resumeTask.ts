@@ -39,6 +39,7 @@ import { TaskCreationStartupReconcilerV1 } from "../state/taskCreationStartupRec
 import { readTaskProgressStrictV1 } from "../services/taskProgressReaderV1";
 import { goToReviewAndApplyV1 } from "./goToReviewAndApplyV1";
 import { loadResumeActionPlanV1, preflightFixedDispatchV1 } from "../utils/resumeActionPlanV1";
+import { reportResumeStartedNothingV1 } from "../utils/resumeStartedNothingV1";
 import {
   FastForwardResumeStateV1,
   buildFastForwardResumeDispatchV1,
@@ -251,7 +252,12 @@ export async function resumePausedTask(
   inventory: TaskInventory,
   currentTaskStore: CurrentTaskStore,
   explicitArg?: ResumeTaskArg,
-  options?: { readonly arrangeStageDispatch?: boolean; readonly holdAdmissionForCaller?: boolean }
+  options?: {
+    readonly arrangeStageDispatch?: boolean;
+    readonly holdAdmissionForCaller?: boolean;
+    /** Told which task folder was resumed, when one was. */
+    readonly onResumed?: (taskFolderPath: string) => void;
+  }
 ): Promise<ResumePausedTaskOutcomeV1> {
   const arrangeStageDispatch = options?.arrangeStageDispatch ?? false;
   const holdAdmissionForCaller = options?.holdAdmissionForCaller ?? false;
@@ -593,6 +599,7 @@ export async function resumePausedTask(
       await releaseAdmissionV1();
     }
   }
+  options?.onResumed?.(resolvedTask.taskFolderPath);
   return { outcome: "resumed", release: holdAdmissionForCaller ? releaseAdmissionV1 : undefined };
 }
 
@@ -1319,6 +1326,7 @@ export async function resumeAndApplyCurrentStageActionV1(
     });
     if (resumed.outcome === "resumed") {
       NotificationRouter.showInformation(`Resumed "${taskName}". ${plan.reason}`);
+      await reportResumeStartedNothingV1(target.taskFolderPath);
     }
     return;
   }
@@ -1681,7 +1689,12 @@ export async function resumeAndSetTaskStageV1(
               label: "Draft with AI",
               command: "vs-code-ai-helper.draftTaskWithAI",
             }
-          : {
+          : plan.kind === "resume-only" && plan.publishChecksNeeded === true
+            ? {
+                label: "Run Publish Checks",
+                command: "vs-code-ai-helper.runPublishChecks",
+              }
+            : {
               label: "Run Current Stage Action",
               command: "vs-code-ai-helper.applyCurrentStageAction",
             };
@@ -1802,6 +1815,24 @@ export async function resumeIfPausedThenGoToReviewAndApplyV1(
 /**
  * Register the resumeTask command
  */
+/** The plain Resume command: internal callers that dispatch their own work use `resumePausedTask`. */
+export async function resumeTaskCommandV1(
+  inventory: TaskInventory,
+  currentTaskStore: CurrentTaskStore,
+  arg?: ResumeTaskArg
+): Promise<ResumePausedTaskOutcomeV1> {
+  let resumedFolder: string | undefined;
+  const result = await resumePausedTask(inventory, currentTaskStore, arg, {
+    onResumed: (taskFolderPath) => {
+      resumedFolder = taskFolderPath;
+    },
+  });
+  if (result.outcome === "resumed" && resumedFolder !== undefined) {
+    await reportResumeStartedNothingV1(resumedFolder);
+  }
+  return result;
+}
+
 export function registerResumeTaskCommand(
   context: vscode.ExtensionContext,
   inventory: TaskInventory,
@@ -1809,8 +1840,7 @@ export function registerResumeTaskCommand(
 ): void {
   const disposable = vscode.commands.registerCommand(
     "vs-code-ai-helper.resumeTask",
-    (arg?: ResumeTaskArg) =>
-      resumePausedTask(inventory, currentTaskStore, arg)
+    (arg?: ResumeTaskArg) => resumeTaskCommandV1(inventory, currentTaskStore, arg)
   );
   context.subscriptions.push(disposable);
 

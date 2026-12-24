@@ -67,6 +67,7 @@ import {
 } from "../utils/chatHistoryStore";
 import { applyOpenPlanItemsFormSubmissionV1, dismissOpenPlanItemsFormV1 } from "../commands/decideOpenPlanItemsV1";
 import { stripAttributionHeaders } from "../utils/fileUtils";
+import { stripMoveOnSummaryV1 } from "../utils/moveOnSummaryV1";
 import { writeRunLog } from "../utils/runLog";
 import { formatDisplayTimestampPairV1, formatTimeHHmm, formatTimestampForDisplay } from "../utils/timeFormat";
 import { buildRunStripV1, runStripChangedV1, type RunStripV1 } from "./chatRunStripV1";
@@ -851,7 +852,7 @@ export function describeInteractionAnswersV1(interaction: {
 
 /** chat1 Step 8: a card's one-line title: its heading plus the first line of what happened, kept short. */
 export function decisionCardTitleV1(headingText: string, whatHappened: string): string {
-  const firstLine = (whatHappened.split(/\r?\n/)[0] ?? "").replace(/\s+/g, " ").trim();
+  const firstLine = (stripMoveOnSummaryV1(whatHappened).split(/\r?\n/)[0] ?? "").replace(/\s+/g, " ").trim();
   const cut = firstLine.length > 90 ? `${firstLine.slice(0, 87).trimEnd()}…` : firstLine;
   return cut.length > 0 ? `${headingText}: ${cut}` : headingText;
 }
@@ -2125,7 +2126,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     const identity = this.identityForDecision(decision, ctx);
     if (identity) {
       await this.appendStatusLineV1(
-        describeCardDismissalV1(`"${truncateChecklistItemTextV1(decision.whatHappened, 80)}"`, {
+        describeCardDismissalV1(`"${truncateChecklistItemTextV1(stripMoveOnSummaryV1(decision.whatHappened), 80)}"`, {
           holdsTask: decision.gating?.holdsTaskPaused === true && status === "paused",
           ...(status !== undefined ? { taskStatus: status } : {}),
           stage: decision.stage,
@@ -3557,7 +3558,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         const closedNote =
           closedByResumeV1.length > 0
             ? ` This also resumes the task, which closes: ${closedByResumeV1
-                .map((d) => `"${truncateChecklistItemTextV1(d.whatHappened, 80)}"`)
+                .map((d) => `"${truncateChecklistItemTextV1(stripMoveOnSummaryV1(d.whatHappened), 80)}"`)
                 .join(", ")}.`
             : "";
         // bugs5 Step 7: "this does nothing further" is for choices that truly change nothing; a

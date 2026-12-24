@@ -27,6 +27,11 @@ import type { CancelSourceV1 } from "./taskOperations";
 
 export const PUBLISH_CHECKS_OUTCOME_FILENAME_V1 = "publish-checks-outcome-v1.json";
 
+/** v1 fixes item 8: said wherever a passing run's files changed under it. The result is unchanged. */
+export const FILES_CHANGED_DURING_CHECKS_ADVICE_V1 =
+  "The check command may have written these files itself. Run Publish Checks again: with nothing else changing, " +
+  "it should then pass. If the same files change again, review them and commit them with the task.";
+
 /** Serializes the running record's read-modify-write per task so parallel commands cannot lose an update. */
 const runningRecordQueuesV1 = new Map<string, Promise<void>>();
 
@@ -242,7 +247,7 @@ export function publishStatusLineForOutcomeV1(outcome: PublishChecksOutcomeV1): 
       const more = changed.length > 5 ? ` and ${changed.length - 5} more` : "";
       return (
         `**Publish Checks passed, but these files changed while they ran:** ${shown}${more}. ` +
-        "Run Publish Checks again to cover the change."
+        FILES_CHANGED_DURING_CHECKS_ADVICE_V1
       );
     }
     default:

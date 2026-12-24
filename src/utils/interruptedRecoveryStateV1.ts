@@ -8,6 +8,7 @@ import { readTaskProgressStrictV1 } from "../services/taskProgressReaderV1";
 import { parseRecordedCompletionChecksEvidenceV1, resolveCurrentPublishCommandPlanV1, resolvePublishScopeFolder } from "./completionLint";
 import { resolveHeadCommitSha } from "./gitRepoInfo";
 import type { PublishChecksStateV1 } from "./interruptedRecoveryPlanV1";
+import { planPublishChecksFixV1, type PublishChecksFixPlanV1 } from "./publishChecksFailureNoticeV1";
 import {
   checkPublishChecksReuseEligibilityV1,
   computeCommandIdentityV1,
@@ -24,6 +25,8 @@ import * as path from "node:path";
 export interface InterruptedRecoveryStateV1 {
   readonly stage?: TaskStage;
   readonly checksState: PublishChecksStateV1;
+  /** What the saved report of the failed run calls for; absent when no saved report says what failed. */
+  readonly failure?: PublishChecksFixPlanV1;
   readonly lastRunCommands?: readonly string[];
   readonly lastRunMinutes?: number;
 }
@@ -36,8 +39,11 @@ export async function readInterruptedRecoveryStateV1(taskFolderPath: string): Pr
   const progress = read?.ok ? read.decoded.progress : undefined;
   const base = { ...(progress ? { stage: progress.currentStage } : {}), ...(lastRunMinutes !== undefined ? { lastRunMinutes } : {}) };
   const ownFailure = outcome?.outcome === "interrupted" && failedCommandsAmongFinishedV1(outcome.finishedCommands).length > 0;
-  if (ownFailure || lastCompletedPublishChecksV1(outcome)?.outcome === "failed") {
-    return { ...base, checksState: "failed" };
+  const completedFailed = lastCompletedPublishChecksV1(outcome)?.outcome === "failed";
+  if (ownFailure || completedFailed) {
+    const payload = progress?.lintPayload;
+    const saved = completedFailed && payload !== undefined && payload.source !== "review" ? payload.failedChecks ?? [] : [];
+    return { ...base, checksState: "failed", ...(saved.length > 0 ? { failure: planPublishChecksFixV1(saved) } : {}) };
   }
   try {
     const scopeFolder = resolvePublishScopeFolder(taskFolderUri, progress).folder;

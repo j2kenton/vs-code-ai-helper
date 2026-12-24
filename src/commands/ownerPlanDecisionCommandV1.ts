@@ -289,7 +289,13 @@ export async function postOwnerPlanDecisionCardV1(options: {
     },
     // Technical detail is labelled "Details", which the chat card renders behind a collapsed toggle.
     evidence: block.technicalDetails ? [{ label: "Details", detail: block.technicalDetails }] : [],
-    options: block.options.map((opt) => ({
+    options: block.options.map((opt) => opt.dismisses ? {
+      optionId: "dismiss-deviation",
+      label: opt.label,
+      consequence: opt.consequence,
+      resumeKind: "unpause",
+      effect: { kind: "doNothing" },
+    } : {
       optionId: opt.id,
       label: opt.label,
       consequence: opt.consequence,
@@ -310,7 +316,7 @@ export async function postOwnerPlanDecisionCardV1(options: {
           } satisfies RecordOwnerPlanDecisionArgV1,
         ],
       },
-    })),
+    }),
     recommendation: {
       kind: "option",
       optionId: recommended.optionId,

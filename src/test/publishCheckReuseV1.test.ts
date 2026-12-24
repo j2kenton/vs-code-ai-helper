@@ -93,12 +93,12 @@ void describe("Publish Check Fingerprinting & Reuse (Steps 29-31 / Part 5)", () 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-tree-fp-test-"));
     try {
       childProcess.execSync("git init", { cwd: tmpDir, stdio: "ignore" });
-      childProcess.execSync("git config user.name 'Test User'", { cwd: tmpDir, stdio: "ignore" });
-      childProcess.execSync("git config user.email 'test@example.com'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["config", "user.name", "Test User"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tmpDir, stdio: "ignore" });
 
       fs.writeFileSync(path.join(tmpDir, "file1.txt"), "hello\n", "utf8");
       childProcess.execSync("git add file1.txt", { cwd: tmpDir, stdio: "ignore" });
-      childProcess.execSync("git commit -m 'initial'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["commit", "-m", "initial"], { cwd: tmpDir, stdio: "ignore" });
 
       const fpBaseline = await computeTreeFingerprintV1(tmpDir);
       assert.ok(fpBaseline, "expected baseline fingerprint");
@@ -118,7 +118,8 @@ void describe("Publish Check Fingerprinting & Reuse (Steps 29-31 / Part 5)", () 
       // Colliding source paths (e.g. src/runs/runner.ts) MUST alter fingerprint
       fs.mkdirSync(path.join(tmpDir, "src", "runs"), { recursive: true });
       fs.writeFileSync(path.join(tmpDir, "src", "runs", "runner.ts"), "export const run = 1;\n", "utf8");
-      childProcess.execSync("git add src/runs/runner.ts && git commit -m 'add runner'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["add", "src/runs/runner.ts"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["commit", "-m", "add runner"], { cwd: tmpDir, stdio: "ignore" });
       const fpWithRunner = await computeTreeFingerprintV1(tmpDir);
       assert.notStrictEqual(fpWithRunner, fpBaseline);
 
@@ -156,7 +157,8 @@ void describe("Publish Check Fingerprinting & Reuse (Steps 29-31 / Part 5)", () 
       // Gitignored untracked file does not change fingerprint
       fs.unlinkSync(path.join(tmpDir, "untracked.ts"));
       fs.writeFileSync(path.join(tmpDir, ".gitignore"), "*.ignored\n", "utf8");
-      childProcess.execSync("git add .gitignore && git commit -m 'add gitignore'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["add", ".gitignore"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["commit", "-m", "add gitignore"], { cwd: tmpDir, stdio: "ignore" });
       const fpWithIgnore = await computeTreeFingerprintV1(tmpDir);
       fs.writeFileSync(path.join(tmpDir, "foo.ignored"), "ignore me\n", "utf8");
       const fpIgnored = await computeTreeFingerprintV1(tmpDir);
@@ -170,10 +172,11 @@ void describe("Publish Check Fingerprinting & Reuse (Steps 29-31 / Part 5)", () 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-reuse-eligibility-"));
     try {
       childProcess.execSync("git init", { cwd: tmpDir, stdio: "ignore" });
-      childProcess.execSync("git config user.name 'Test User'", { cwd: tmpDir, stdio: "ignore" });
-      childProcess.execSync("git config user.email 'test@example.com'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["config", "user.name", "Test User"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tmpDir, stdio: "ignore" });
       fs.writeFileSync(path.join(tmpDir, "index.ts"), "export const x = 42;\n", "utf8");
-      childProcess.execSync("git add index.ts && git commit -m 'init'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["add", "index.ts"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["commit", "-m", "init"], { cwd: tmpDir, stdio: "ignore" });
       const headSha = childProcess.execSync("git rev-parse HEAD", { cwd: tmpDir, encoding: "utf8" }).trim();
 
       const taskFolder = path.join(tmpDir, ".ensemble", "2026-10-24_task_1");
@@ -331,14 +334,15 @@ void describe("Publish Check Fingerprinting & Reuse (Steps 29-31 / Part 5)", () 
       fs.promises.readFile(uri.fsPath).then((buf) => new Uint8Array(buf));
     try {
       childProcess.execSync("git init", { cwd: tmpDir, stdio: "ignore" });
-      childProcess.execSync("git config user.name 'Test User'", { cwd: tmpDir, stdio: "ignore" });
-      childProcess.execSync("git config user.email 'test@example.com'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["config", "user.name", "Test User"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tmpDir, stdio: "ignore" });
       fs.writeFileSync(path.join(tmpDir, "file.ts"), "export const a = 1;\n", "utf8");
       // The review reuses a recorded pass only for the commands that would run now
       // (bugs3 Step 17): a pnpm project whose `verify` script is the Publish command.
       fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ scripts: { verify: "echo ok" } }), "utf8");
       fs.writeFileSync(path.join(tmpDir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n", "utf8");
-      childProcess.execSync("git add file.ts package.json pnpm-lock.yaml && git commit -m 'init'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["add", "file.ts", "package.json", "pnpm-lock.yaml"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["commit", "-m", "init"], { cwd: tmpDir, stdio: "ignore" });
       const headSha = childProcess.execSync("git rev-parse HEAD", { cwd: tmpDir, encoding: "utf8" }).trim();
 
       const taskFolder = path.join(tmpDir, ".ensemble", "2026-10-24_task_1");
@@ -449,10 +453,11 @@ void describe("Publish Check Fingerprinting & Reuse (Steps 29-31 / Part 5)", () 
       fs.promises.readFile(uri.fsPath).then((buf) => new Uint8Array(buf));
     try {
       childProcess.execSync("git init", { cwd: tmpDir, stdio: "ignore" });
-      childProcess.execSync("git config user.name 'Test User'", { cwd: tmpDir, stdio: "ignore" });
-      childProcess.execSync("git config user.email 'test@example.com'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["config", "user.name", "Test User"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tmpDir, stdio: "ignore" });
       fs.writeFileSync(path.join(tmpDir, "file.ts"), "export const a = 1;\n", "utf8");
-      childProcess.execSync("git add file.ts && git commit -m 'init'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["add", "file.ts"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["commit", "-m", "init"], { cwd: tmpDir, stdio: "ignore" });
       const headSha = childProcess.execSync("git rev-parse HEAD", { cwd: tmpDir, encoding: "utf8" }).trim();
 
       const taskFolder = path.join(tmpDir, ".ensemble", "2026-10-24_task_1");
@@ -502,10 +507,11 @@ void describe("Publish Check Fingerprinting & Reuse (Steps 29-31 / Part 5)", () 
       fs.promises.readFile(uri.fsPath).then((buf) => new Uint8Array(buf));
     try {
       childProcess.execSync("git init", { cwd: tmpDir, stdio: "ignore" });
-      childProcess.execSync("git config user.name 'Test User'", { cwd: tmpDir, stdio: "ignore" });
-      childProcess.execSync("git config user.email 'test@example.com'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["config", "user.name", "Test User"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tmpDir, stdio: "ignore" });
       fs.writeFileSync(path.join(tmpDir, "file.ts"), "export const a = 1;\n", "utf8");
-      childProcess.execSync("git add file.ts && git commit -m 'init'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["add", "file.ts"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["commit", "-m", "init"], { cwd: tmpDir, stdio: "ignore" });
       const headSha = childProcess.execSync("git rev-parse HEAD", { cwd: tmpDir, encoding: "utf8" }).trim();
 
       const taskFolder = path.join(tmpDir, ".ensemble", "2026-10-24_task_1");
@@ -571,12 +577,13 @@ void describe("Publish Check Fingerprinting & Reuse (Steps 29-31 / Part 5)", () 
       fs.promises.readFile(uri.fsPath).then((buf) => new Uint8Array(buf));
     try {
       childProcess.execSync("git init", { cwd: tmpDir, stdio: "ignore" });
-      childProcess.execSync("git config user.name 'Test User'", { cwd: tmpDir, stdio: "ignore" });
-      childProcess.execSync("git config user.email 'test@example.com'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["config", "user.name", "Test User"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tmpDir, stdio: "ignore" });
       fs.writeFileSync(path.join(tmpDir, "file.ts"), "export const a = 1;\n", "utf8");
       fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ scripts: { verify: "echo ok" } }), "utf8");
       fs.writeFileSync(path.join(tmpDir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n", "utf8");
-      childProcess.execSync("git add file.ts package.json pnpm-lock.yaml && git commit -m 'init'", { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["add", "file.ts", "package.json", "pnpm-lock.yaml"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["commit", "-m", "init"], { cwd: tmpDir, stdio: "ignore" });
       const headSha = childProcess.execSync("git rev-parse HEAD", { cwd: tmpDir, encoding: "utf8" }).trim();
 
       const taskFolder = path.join(tmpDir, ".ensemble", "2026-10-24_task_1");
@@ -724,7 +731,8 @@ void describe("Publish Check Fingerprinting & Reuse (Steps 29-31 / Part 5)", () 
       );
 
       // Intervening commit -> checkPublishChecksFreshnessV1 returns staleCommit refusal
-      childProcess.execSync("git add file.ts && git commit -m 'intervening edit commit'", {
+      childProcess.execFileSync("git", ["add", "file.ts"], { cwd: tmpDir, stdio: "ignore" });
+      childProcess.execFileSync("git", ["commit", "-m", "intervening edit commit"], {
         cwd: tmpDir,
         stdio: "ignore",
       });
