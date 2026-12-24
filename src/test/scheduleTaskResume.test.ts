@@ -20,6 +20,7 @@ import {
   TaskActionScheduler,
 } from "../commands/scheduleTaskResume";
 import { TaskProgress } from "../types/taskProgress";
+import { ChatViewProvider } from "../views/chatView";
 import { createWorkflowDecisionV1 } from "../types/workflowDecisionV1";
 import { setPendingUserInputReaderForTestV1 } from "../utils/pendingUserInputV1";
 import { classifyPendingUserInputV1 } from "../utils/taskWatchdogV1";
@@ -3194,6 +3195,49 @@ void test("Step 8 / Finding 9: buildOwedContinuationDecisionV1 surfaces failed p
       ["changeModel", "waitForRetry", "runNow"],
       "realistic alternatives remain available without duplicate options"
     );
+  }
+});
+
+void test("v1 fixes 3, item 7: 'Change the model' keeps the continuation card, 'Run now' and the scheduled retry", async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-continuation-card-"));
+  const progressPath = path.join(folder, "task-progress.json");
+  fs.writeFileSync(progressPath, JSON.stringify({ scheduledRun: { runAt: "2026-12-25T00:00:00.000Z", stage: "impl" } }));
+  const before = fs.readFileSync(progressPath, "utf8");
+  const store = new Map<string, unknown>();
+  const chat = new ChatViewProvider({
+    get: (key: string, fallback?: unknown) => (store.has(key) ? store.get(key) : fallback),
+    update: (key: string, value: unknown) => Promise.resolve(void store.set(key, value)),
+    keys: () => [...store.keys()],
+  } as unknown as vscode.Memento);
+  const commands = vscode.commands as unknown as Record<string, unknown>;
+  const original = commands.executeCommand;
+  const ran: string[] = [];
+  commands.executeCommand = (id: string): Promise<unknown> => {
+    ran.push(id);
+    return Promise.resolve(undefined);
+  };
+  try {
+    const posted = await chat.workflowDecisionStore.post({
+      ...buildOwedContinuationDecisionV1(
+        { canonicalId: folder, taskFolderPath: folder, stage: "impl", taskName: "Owed" },
+        undefined,
+        "an earlier attempt claimed it and has not started a round",
+        undefined,
+        { failedProvider: "OpenCode", failedModel: "opencode/gpt-4o" }
+      ),
+      decisionId: "owed-change-model",
+      createdAt: new Date().toISOString(),
+    });
+    assert.equal(posted.ok, true);
+    await chat.resolveWorkflowDecision("owed-change-model", "changeModel");
+    assert.equal(chat.workflowDecisionStore.get("owed-change-model")?.state, "pending");
+    assert.equal(fs.readFileSync(progressPath, "utf8"), before, "the scheduled retry is unchanged");
+    await chat.resolveWorkflowDecision("owed-change-model", "runNow");
+    assert.ok(ran.includes("vs-code-ai-helper.runOwedContinuationNow"), JSON.stringify(ran));
+  } finally {
+    commands.executeCommand = original;
+    chat.dispose();
+    safeRemoveDir(folder);
   }
 });
 

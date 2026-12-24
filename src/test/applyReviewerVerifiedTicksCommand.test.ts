@@ -37,7 +37,12 @@ import {
 import { TaskInventory } from "../state/taskInventory";
 import { CurrentTaskStore } from "../utils/currentTaskStore";
 import { TaskProgress } from "../types/taskProgress";
-import { getPlanRevisionV1, normalizeChecklistItemTextV1 } from "../utils/implementationChecklist";
+import {
+  diagnoseApplicablePassingTestReportForItemV1,
+  getApplicablePassingTestReportForItemV1,
+  getPlanRevisionV1,
+  normalizeChecklistItemTextV1,
+} from "../utils/implementationChecklist";
 import {
   StatusSurface,
   deactivateNotificationRouter,
@@ -965,7 +970,7 @@ void describe("applyReviewerVerifiedTicks — editing-round test evidence", () =
     const chat = result.captured.find((entry) => entry.method === "chat")?.message ?? "";
     assert.match(chat, /waits? for a passing test report/);
     assert.match(chat, /\n {2}- Add regression cases in dispatch\.test\.ts/, "the item is listed as a bullet, not joined into one paragraph");
-    assert.match(chat, /pnpm run test:unit -- /, "the card names the command that would satisfy the rule");
+    assert.match(chat, /<exact command naming the test files>/, "the card shows the line that would satisfy the rule");
     assert.match(chat, /Add regression cases in dispatch\.test\.ts — no test report is recorded for this item/, "bugs4 Step 20: each withheld item carries its own reason");
     assert.equal(
       result.captured.some((entry) => entry.method === "warning" && /without an applicable passing/.test(entry.message)),
@@ -999,6 +1004,86 @@ void describe("applyReviewerVerifiedTicks — editing-round test evidence", () =
       );
       assert.equal(result.decision, undefined);
       assert.match(readPlan(result.folder), /- \[ \] Add regression cases/);
+    }
+  });
+
+  /** Records parsed reports for `items` as a round would, then has the review verify the ticked items. */
+  async function verifyFromRoundLine(name: string, items: readonly string[], verificationLine: string): Promise<number> {
+    const sourceRel = "src/commands/dispatch.ts";
+    const sourceAbs = nodePath.join(ROOT, sourceRel);
+    nodeFs.mkdirSync(nodePath.dirname(sourceAbs), { recursive: true });
+    nodeFs.writeFileSync(sourceAbs, "export function dispatch(): void {}\n", "utf8");
+    const sha256 = createHash("sha256").update(nodeFs.readFileSync(sourceAbs)).digest("hex");
+    const ticked = ["<!-- ensemble:implementation-checklist -->", "", ...items.map((text) => `- [x] ${text}`), ""].join("\n");
+    const summary = [
+      "## Files Changed",
+      "- src/commands/dispatch.ts",
+      "## Plan Item Checklist",
+      ...items.map((text) => `- ${text} — done — test: dispatch.test.ts`),
+      "## Verification",
+      verificationLine,
+    ].join("\n");
+    const planItemEvidence: TaskProgress["planItemEvidence"] = items.map((text) => {
+      const parsed = getApplicablePassingTestReportForItemV1(ticked, text, summary);
+      assert.ok(parsed, JSON.stringify(diagnoseApplicablePassingTestReportForItemV1(ticked, text, summary)).slice(0, 180));
+      return {
+        planRevision: getPlanRevisionV1(ticked),
+        itemKey: normalizeChecklistItemTextV1(text),
+        itemText: text,
+        claims: [{ source: "retroactive" as const, at: "2026-10-26T00:00:00.000Z", roundId: "edit-1" }],
+        testReports: [{
+          ...parsed,
+          at: "2026-10-26T00:01:00.000Z",
+          roundId: "edit-1",
+          sourceFiles: [sourceRel],
+          sourceFileStates: [{ path: sourceRel, sha256 }],
+        }],
+      };
+    });
+    const verified = [
+      "Readiness: 9/10",
+      "",
+      "<!-- verified-complete:start -->",
+      ...items.map((text) => `- ${text}`),
+      "<!-- verified-complete:end -->",
+      "",
+    ].join("\n");
+    const { folder } = makeTask(name, { plan: ticked, review: verified, planItemEvidence });
+    const realFs = installRealFs();
+    const workspace = installWorkspaceFolders();
+    try {
+      return await recordReviewerVerificationOfTickedItemsV1(vscode.Uri.file(folder), "impl-high-review");
+    } finally {
+      workspace.restore();
+      realFs.restore();
+    }
+  }
+
+  const twelve = Array.from({ length: 12 }, (_, i) => `Add regression case ${i + 1} in dispatch.test.ts`);
+
+  void it("accepts the line from runs/017, 'on the source after this edit'", async () => {
+    const line =
+      "- `pnpm run test:unit -- src/test/dispatch.test.ts` — 32 passed, 0 failed, on the source after this edit.";
+    assert.equal(await verifyFromRoundLine("after-edit-017", [item], line), 1);
+  });
+
+  void it("records all 12 items from the long runs/014 line, whose statement comes after 1,000 characters", async () => {
+    const files = ["dispatch", ...Array.from({ length: 36 }, (_, i) => `groupedFilesChangedReport${i}`)];
+    const line = `- \`pnpm run test:unit -- ${files.map((f) => `src/test/${f}.test.ts`).join(" ")}\` — 1248 passed, 0 failed, post-edit source state`;
+    assert.ok(line.indexOf("post-edit") > 1000);
+    assert.equal(await verifyFromRoundLine("after-edit-014", twelve, line), 12);
+  });
+
+  void it("accepts a long line with the statement at the start, middle or end", async () => {
+    const filler = "the suite covers the dispatch paths ".repeat(40);
+    const result = "`pnpm run test:unit -- src/test/dispatch.test.ts` — 3 passed, 0 failed";
+    const lines = [
+      `- After the last change: ${result}; ${filler}`,
+      `- ${result}; ${filler}; run after the last change; ${filler}`,
+      `- ${result}; ${filler}; run after the last change.`,
+    ];
+    for (const [index, line] of lines.entries()) {
+      assert.equal(await verifyFromRoundLine(`after-edit-long-${index}`, [item], line), 1, line.slice(0, 80));
     }
   });
 

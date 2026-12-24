@@ -38,8 +38,10 @@ void describe("reviewActions.ts Fast Forward stalled-stop notification wording",
       /consecutive build round\(s\) ran without landing a new plan-checklist tick/,
       "the stalled branch must report how many build rounds ran without a new tick"
     );
+    assert.match(branchSlice, /describeFastForwardStalledStopV1\(/, "the sentence is built by the shared pure function");
+    const textSource = fs.readFileSync(path.join(process.cwd(), "src", "utils", "fastForwardHoldV1.ts"), "utf8");
     assert.match(
-      branchSlice,
+      textSource,
       /Running Fast Forward again continues from here/,
       "the stalled message must tell the user that running Fast Forward again continues"
     );

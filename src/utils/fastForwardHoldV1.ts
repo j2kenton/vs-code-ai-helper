@@ -69,6 +69,89 @@ export function isOwnerOnlyTestRunItemV1(itemText: string): boolean {
   return /\bdocker\b|--require-postgres\b|\bowner[- ]run\b|\bruns? (?:it )?by hand\b/i.test(itemText);
 }
 
+/** No plan item is unticked, some ticked item is unverified, and every unverified one needs a test report. */
+export function isOnlyTestEvidenceOpenV1(
+  uncheckedCount: number,
+  provisional: readonly { readonly testDependent: boolean }[]
+): boolean {
+  return uncheckedCount === 0 && provisional.length > 0 && provisional.every((item) => item.testDependent);
+}
+
+/** The unverified items of that state: without a counted test run, or counted but not yet confirmed by a review. */
+export interface TestEvidenceOnlyStateV1 {
+  readonly noCountedRun: readonly string[];
+  readonly notConfirmed: readonly string[];
+}
+
+export function splitTestEvidenceOnlyStateV1(input: {
+  readonly uncheckedCount: number;
+  readonly provisional: readonly { readonly testDependent: boolean; readonly text: string }[];
+  readonly hasCountedRun: (itemText: string) => boolean;
+}): TestEvidenceOnlyStateV1 | undefined {
+  if (!isOnlyTestEvidenceOpenV1(input.uncheckedCount, input.provisional)) {
+    return undefined;
+  }
+  const texts = input.provisional.map((item) => item.text);
+  return {
+    noCountedRun: texts.filter((text) => !input.hasCountedRun(text)),
+    notConfirmed: texts.filter((text) => input.hasCountedRun(text)),
+  };
+}
+
+export function describeTestEvidenceOnlyStateV1(state: TestEvidenceOnlyStateV1): string {
+  const need = (count: number): string => (count === 1 ? "1 item still needs" : `${count} items still need`);
+  const run = state.noCountedRun.length;
+  const confirm = state.notConfirmed.length;
+  if (run === 0) {
+    return `Everything is built and tested; ${need(confirm)} a review to confirm ${confirm === 1 ? "it" : "them"}.`;
+  }
+  if (confirm === 0) {
+    return `Everything is built; ${need(run)} a counted test run.`;
+  }
+  return `Everything is built; ${need(run)} a counted test run, and ${confirm} more ${confirm === 1 ? "needs" : "need"} a review to confirm ${confirm === 1 ? "it" : "them"}.`;
+}
+
+/** The warning for a Fast Forward that stopped without progress. */
+export function describeFastForwardStalledStopV1(input: {
+  readonly attempts: number;
+  readonly stalledDetail: string;
+  /** Set only when nothing failed and only test evidence is missing. */
+  readonly evidenceOnly?: TestEvidenceOnlyStateV1;
+  readonly publishSuffix: string;
+}): string {
+  if (input.evidenceOnly) {
+    return (
+      `Fast Forward Review stopped after ${input.attempts} attempt(s). ${describeTestEvidenceOnlyStateV1(input.evidenceOnly)} ` +
+      "The ways on are on the card in this task's chat." +
+      input.publishSuffix
+    );
+  }
+  return (
+    `Fast Forward Review stopped after ${input.attempts} attempt(s): ${input.stalledDetail}. ` +
+    "Running Fast Forward again continues from here — if the review is clean and plan steps remain, run Implementation to build them; otherwise check the run log for a failed or blocked round." +
+    input.publishSuffix
+  );
+}
+
+/**
+ * Every open item has a counted run that the last accepted review already saw, so another editing
+ * round would add nothing. A run newer than that review gets the review first instead.
+ */
+export function unconfirmedTestEvidenceHoldV1(input: {
+  readonly state: TestEvidenceOnlyStateV1 | undefined;
+  readonly reviewStartedAtMs: number | undefined;
+  readonly newestCountedAtMs: number | undefined;
+}): string | undefined {
+  const { state, reviewStartedAtMs, newestCountedAtMs } = input;
+  if (!state || state.noCountedRun.length > 0 || state.notConfirmed.length === 0) {
+    return undefined;
+  }
+  if (reviewStartedAtMs === undefined || (newestCountedAtMs !== undefined && newestCountedAtMs >= reviewStartedAtMs)) {
+    return undefined;
+  }
+  return describeTestEvidenceOnlyStateV1(state).replace(/\.$/, "");
+}
+
 /**
  * bugs4 item 11 (Step 23): whether the only thing holding a plan open is test evidence that an
  * editing round cannot produce. Then dispatching one more Apply Review is wasted provider time:
@@ -88,10 +171,7 @@ export function unproducibleTestEvidenceHoldV1(input: {
   /** True when files changed since the round that reported the refusal. */
   readonly changedSinceRefusal?: boolean;
 }): string | undefined {
-  if (input.uncheckedCount > 0 || input.provisional.length === 0) {
-    return undefined;
-  }
-  if (!input.provisional.every((item) => item.testDependent)) {
+  if (!isOnlyTestEvidenceOpenV1(input.uncheckedCount, input.provisional)) {
     return undefined;
   }
   const count = input.provisional.length;
@@ -136,6 +216,12 @@ export function describeFastForwardHoldV1(hold: FastForwardHoldV1, stageName: st
         `Fast Forward (${stageName}) stopped: ${hold.detail}. ` +
         `Another Apply Review would change nothing, so none was dispatched (${rounds}). ` +
         "The open items and the ways on are in the decision card that follows."
+      );
+    case "test-evidence-unconfirmed":
+      return (
+        `Fast Forward (${stageName}) stopped: ${hold.detail}. ` +
+        `The last review already saw those test runs, so no Apply Review was dispatched (${rounds}). ` +
+        "The ways on are on the card in this chat."
       );
     case "clean-review":
       return (

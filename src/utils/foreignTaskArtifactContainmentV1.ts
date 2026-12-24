@@ -131,7 +131,10 @@ export function discoverTaskFoldersV1(workspaceRoot: string): string[] {
  * callers must not infer a task root from the task folder's ancestry.
  */
 export function discoverTaskFoldersFromConfiguredRootsV1(): string[] {
-  return discoverTaskFoldersFromRootPathsV1(resolveTaskRootCandidates().map((candidate) => candidate.absolutePath));
+  // The original spelling, so a note naming a folder reads as it does on disk.
+  return discoverTaskFoldersFromRootPathsV1(
+    resolveTaskRootCandidates().map((candidate) => candidate.displayPath ?? candidate.absolutePath)
+  );
 }
 
 /** v1 fixes item 21: Windows folders are compared without regard to case. */

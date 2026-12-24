@@ -125,6 +125,11 @@ export function resumeReReviewNoticeV1(stage: TaskStage, treeProvablyUnchanged: 
   return `Reviewing ${stageName} again before applying fixes: ${reason}. Apply Review follows this review.`;
 }
 
+/** Why a resume "from Apply Review" reviews first when a test run was counted after the last review. */
+export function countedRunReReviewNoticeV1(stage: TaskStage): string {
+  return `Reviewing ${STAGE_DISPLAY_NAMES[stage]} again before applying fixes: a test run was counted after that review. Apply Review follows if anything is left to fix.`;
+}
+
 /**
  * The sentence the plateau card's "Keep iterating" option adds so its stated
  * first step is the one it will take: the card is raised right after a review

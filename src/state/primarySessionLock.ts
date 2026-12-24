@@ -15,15 +15,26 @@ export class PrimarySessionLockHeldError extends Error {
   }
 }
 
+/** Keeps the old opening sentence and names the lock file and the real reason. */
+function lockUnavailableErrorV1(lockPath: string, cause: unknown): Error {
+  const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+  const reason = code === undefined
+    ? "The lock file exists but can't be read as a lock."
+    : `Error code ${code}.`;
+  const unwritable = code === "EACCES" || code === "EPERM" || code === "EROFS" ? " The folder can't be written to." : "";
+  return new Error(`Unable to acquire Ensemble state lock. Lock file: ${lockPath}. ${reason}${unwritable}`, { cause });
+}
+
 /** A workspace-scoped lease preventing two extension hosts from mutating state concurrently. */
 export class PrimarySessionLock {
   private readonly sessionId = `${process.pid}-${Math.random().toString(36).slice(2)}`;
   constructor(private readonly lockPath: string, private readonly ttlMs = 30_000) {}
   async acquire(): Promise<() => Promise<void>> {
-    await fs.promises.mkdir(path.dirname(this.lockPath), { recursive: true });
+    try { await fs.promises.mkdir(path.dirname(this.lockPath), { recursive: true }); }
+    catch (error) { throw lockUnavailableErrorV1(this.lockPath, error); }
     const lease: SessionLease = { sessionId: this.sessionId, pid: process.pid, host: hostname(), root: path.resolve(path.dirname(this.lockPath)), acquiredAt: new Date().toISOString(), expiresAt: Date.now() + this.ttlMs };
     try { await fs.promises.writeFile(this.lockPath, JSON.stringify(lease), { flag: "wx" }); }
-    catch {
+    catch (createError) {
       try { const current = JSON.parse(await fs.promises.readFile(this.lockPath, "utf8")) as SessionLease;
         if (current.expiresAt > Date.now() || current.host !== lease.host || current.root !== lease.root) throw new PrimarySessionLockHeldError();
         // Atomically move the expired lease out of the way. Two contenders
@@ -32,7 +43,12 @@ export class PrimarySessionLock {
         await fs.promises.rename(this.lockPath, stalePath);
         try { await fs.promises.writeFile(this.lockPath, JSON.stringify(lease), { flag: "wx" }); }
         finally { try { await fs.promises.unlink(stalePath); } catch { /* best-effort stale lock cleanup */ } }
-      } catch (error) { if (error instanceof PrimarySessionLockHeldError) throw error; throw new Error("Unable to acquire Ensemble state lock."); }
+      } catch (error) {
+        if (error instanceof PrimarySessionLockHeldError) throw error;
+        // A create that failed for any reason but an existing file is the real reason.
+        const existed = (createError as NodeJS.ErrnoException).code === "EEXIST";
+        throw lockUnavailableErrorV1(this.lockPath, existed ? error : createError);
+      }
     }
     let stopped = false;
     const heartbeat = setInterval(() => {

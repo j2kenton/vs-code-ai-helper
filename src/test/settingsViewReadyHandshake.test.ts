@@ -3,6 +3,7 @@ import * as vm from "node:vm";
 import { describe, it } from "node:test";
 import * as vscode from "vscode";
 import { SettingsViewProvider } from "../views/settingsView";
+import { registerConfigureStepModelsCommand, revealSettingsView } from "../commands/configureStepModels";
 import { __testOnly } from "../utils/modelSelection";
 import { initNotificationRouter, deactivateNotificationRouter } from "../utils/notificationRouter";
 
@@ -35,6 +36,7 @@ function createFakeWebviewView() {
   const receiveListeners: Array<(message: FakeMessage) => unknown> = [];
   const postedMessages: FakeMessage[] = [];
   let listenerAttached = false;
+  const disposeListeners: Array<() => void> = [];
 
   const webview = {
     options: {},
@@ -60,7 +62,8 @@ function createFakeWebviewView() {
     onDidChangeVisibility(_listener: () => void) {
       return { dispose() {} };
     },
-    onDidDispose(_listener: () => void) {
+    onDidDispose(listener: () => void) {
+      disposeListeners.push(listener);
       return { dispose() {} };
     },
     show(_preserveFocus?: boolean) {
@@ -87,6 +90,10 @@ function createFakeWebviewView() {
     /** Simulates the webview posting an arbitrary message to the extension
      * host, e.g. "saveProviders" — the real onDidReceiveMessage dispatch. */
     send,
+    /** VS Code closed the view. */
+    simulateDisposed() {
+      for (const listener of disposeListeners) listener();
+    },
   };
 }
 
@@ -301,6 +308,68 @@ void describe("SettingsViewProvider — webview ready handshake", () => {
     } finally {
       __testOnly.clearModelSelectionTestOverrides();
     }
+  });
+
+  void it("opens with the built-in focus command the first time and again after the view is closed, on the stage", async () => {
+    __testOnly.setModelSelectionTestOverrides({
+      getAvailableCopilotModels: () => Promise.resolve([]),
+      cliCommandExists: () => Promise.resolve(false),
+    });
+    const commands = vscode.commands as unknown as {
+      _executeCommandOverride?: (id: string, ...args: unknown[]) => Promise<unknown>;
+    };
+    const original = commands._executeCommandOverride;
+    const provider = new SettingsViewProvider(vscode.Uri.file("/fake/ext"));
+    const views: ReturnType<typeof createFakeWebviewView>[] = [];
+    const ran: string[] = [];
+    commands._executeCommandOverride = (id: string): Promise<unknown> => {
+      ran.push(id);
+      if (id === "vs-code-ai-helper.settingsView.focus") {
+        const view = createFakeWebviewView();
+        views.push(view);
+        provider.resolveWebviewView(
+          view.webviewView,
+          {} as vscode.WebviewViewResolveContext,
+          {} as vscode.CancellationToken
+        );
+      }
+      return Promise.resolve(undefined);
+    };
+    try {
+      for (const stage of ["impl", "publish"] as const) {
+        assert.deepEqual(await revealSettingsView(provider, 100), { outcome: "done" });
+        provider.focusStage(stage);
+        const view = views.at(-1)!;
+        view.simulateScriptLoaded();
+        await flushAsync();
+        view.simulateRendered();
+        await flushAsync();
+        assert.strictEqual(view.postedMessages.find((m) => m.type === "focusStage")?.stage, stage);
+        view.simulateDisposed();
+      }
+      assert.strictEqual(views.length, 2);
+      assert.deepEqual(ran, ["vs-code-ai-helper.settingsView.focus", "vs-code-ai-helper.settingsView.focus"]);
+    } finally {
+      commands._executeCommandOverride = original;
+      __testOnly.clearModelSelectionTestOverrides();
+    }
+  });
+
+  void it("registers no command of its own over VS Code's settingsView.focus", () => {
+    const commands = vscode.commands as unknown as Record<string, unknown>;
+    const original = commands.registerCommand;
+    const registered: string[] = [];
+    commands.registerCommand = (id: string): { dispose(): void } => {
+      registered.push(id);
+      return { dispose() {} };
+    };
+    try {
+      registerConfigureStepModelsCommand({ subscriptions: [] } as unknown as vscode.ExtensionContext);
+    } finally {
+      commands.registerCommand = original;
+    }
+    assert.ok(registered.includes("vs-code-ai-helper.configureStepModels"));
+    assert.ok(!registered.includes("vs-code-ai-helper.settingsView.focus"));
   });
 });
 

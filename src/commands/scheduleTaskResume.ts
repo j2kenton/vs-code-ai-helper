@@ -550,7 +550,7 @@ export function buildOwedContinuationDecisionV1(
               label: "Change the model",
               consequence:
                 "Opens AI Models so you can choose a different model for this stage. " +
-                'After changing the model, use "Run now" to retry.',
+                'This card stays open: after changing the model, use "Run now" to retry.',
               effect: {
                 kind: "command" as const,
                 command: "vs-code-ai-helper.openAiModels",

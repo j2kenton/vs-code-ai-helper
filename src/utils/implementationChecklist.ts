@@ -2554,9 +2554,12 @@ export function countChecklistEvidenceProgressV1(
  * passing command that runs the item's test files, with passed/failed counts and the
  * post-edit source state. The command is a suggestion; the rule itself is unchanged.
  */
+export const TEST_REPORT_LINE_V1 =
+  "- `<exact command naming the test files>` — <N> passed, 0 failed; post-edit source state";
+
 export const TEST_EVIDENCE_SATISFYING_COMMAND_HINT_V1 =
-  "Run an Implementation or Apply Review round that lists, under ## Verification, the passing command for each item's test files " +
-  "(for example `pnpm run test:unit -- <the item's test files>`) with its passed and failed counts and the post-edit source state.";
+  "Run an Implementation or Apply Review round that lists, under ## Verification, the passing command for each item's test files, " +
+  `each command on its own line with its own counts, in this form: ${TEST_REPORT_LINE_V1}`;
 
 /** A ticked top-level item that only a model has claimed (no reviewer or owner settlement yet). */
 export interface ProvisionalTickedItemV1 {
@@ -3274,8 +3277,360 @@ const TEST_FILE_TOKEN_V1 = /[\w@.\-/\\]+?\.(?:test|spec)\.(?:[cm]?[jt]sx?)(?![\w
 /** "post-edit source state", "post-edit run", "final source", "tree fingerprint": the run used the edited tree. */
 export const POST_EDIT_STATEMENT_V1 =
   /post[- ]edit(?:\s+(?:source(?:\s+state)?|tree|state|run|working\s+tree))?|final\s+(?:post-edit\s+)?(?:source|tree)|tree[- ]fingerprint/i;
+/** "on the source after this edit", "after the last change", "after these fixes". */
+const AFTER_EDIT_PHRASE_V1 =
+  /\bafter\s+(?:(?:the|this|these|that|my|all)\s+){0,2}(?:(?:last|latest|final|round['’]s)\s+)?(?:edit|change|fix)(?:es|s)?\b/i;
+const BEFORE_EDIT_V1 =
+  /\bbefore\s+(?:(?:the|this|these|that|my|any|all)\s+){0,2}(?:(?:last|latest|final)\s+)?(?:edit|change|fix)(?:es|s|ing)?\b|\bpre-(?:edit|change|fix)\b/i;
+const NEGATED_STATEMENT_V1 =
+  /\bnot\b|n['’]t\b|\bnever\b|\bcannot\b|\b(?:no|without)\s+(?:(?!(?:fail|error|regression|warning)\w*)[\w-]+\s+){0,2}?(?:post[- ]edit|final|tree|run)/i;
+const CLAUSE_BREAK_V1 = /[.;!?](?=\s|$)|:(?=\s)|[,()]|\s[—–-]\s/g;
+const MAX_SOURCE_STATE_CHARS_V1 = 1000;
+
+/** Bounds of the clause holding the first after-edit statement in `line` that is not negated. */
+function findAfterEditStatementV1(line: string): { readonly start: number; readonly end: number } | undefined {
+  if (BEFORE_EDIT_V1.test(line)) return undefined;
+  const breaks = [...line.matchAll(CLAUSE_BREAK_V1)].map((m) => ({ from: m.index, to: m.index + m[0].length }));
+  for (const phrase of [POST_EDIT_STATEMENT_V1, AFTER_EDIT_PHRASE_V1]) {
+    for (const match of line.matchAll(new RegExp(phrase.source, "gi"))) {
+      let start = 0;
+      let end = line.length;
+      for (const mark of breaks) {
+        if (mark.to <= match.index) start = mark.to;
+        else if (mark.from >= match.index + match[0].length) {
+          end = mark.from;
+          break;
+        }
+      }
+      if (!NEGATED_STATEMENT_V1.test(line.slice(start, end))) return { start, end };
+    }
+  }
+  return undefined;
+}
+
+/** Whether a line states that the test run came after the edit. */
+export function statesRunAfterEditV1(line: string): boolean {
+  return findAfterEditStatementV1(line) !== undefined;
+}
+
+/** The text stored as a report's `sourceState`: the line, or an excerpt that keeps the statement's whole clause. */
+function sourceStateTextV1(line: string): string {
+  if (line.length <= MAX_SOURCE_STATE_CHARS_V1) return line;
+  const found = findAfterEditStatementV1(line);
+  if (!found) return line.slice(0, MAX_SOURCE_STATE_CHARS_V1);
+  const spare = Math.max(0, MAX_SOURCE_STATE_CHARS_V1 - (found.end - found.start));
+  const from = Math.max(0, Math.min(found.start - Math.floor(spare / 2), line.length - MAX_SOURCE_STATE_CHARS_V1));
+  return line.slice(from, from + MAX_SOURCE_STATE_CHARS_V1);
+}
+
 /** A listed file the round says it did not run is not covered by the command above it. */
 const NOT_RUN_LINE_V1 = /\bnot\s+run\b|\bskipp|\bcould\s+not\b|\brefused\b/i;
+
+export interface VerificationCountsV1 {
+  readonly passed?: number;
+  /** The highest failure number in the set; absent when the set states none. */
+  readonly failed?: number;
+}
+
+export interface VerificationCommandV1 {
+  readonly command: string;
+  readonly commandTokens: readonly string[];
+  readonly text: string;
+  readonly counts?: VerificationCountsV1;
+}
+
+export interface VerificationCommandsV1 {
+  readonly commands: readonly VerificationCommandV1[];
+  /** At least one set of counts was written that could not be given to a command. */
+  readonly unmatchedCounts: boolean;
+}
+
+const TEST_RUNNER_TOKEN_V1 = /^(?:--test|test(?::[\w:.-]+)?|[\w-]+:test|vitest|jest|mocha|pytest|rspec|phpunit|ctest|ava)$/i;
+
+function namesTestFileV1(span: string): boolean {
+  return new RegExp(TEST_FILE_TOKEN_V1.source, "i").test(span);
+}
+
+const RESULT_SPAN_WORDS_V1 =
+  /\d+(?:\.\d+)?\s*(?:ms|s|seconds?)\b|\b(?:pass(?:ed|ing)?|fail(?:ed|ures?|ing)?|skip(?:ped)?|todo|cancelled|pending|tests?|suites?|files?|total|in)\b|\d+/gi;
+
+/** `2 failed`, `# fail 2`, `: fail 2`: no command states a count, whereas `--max-fail 2` is a flag. */
+const STATED_COUNT_V1 =
+  /(?<![\w-])\d+\s+(?:tests?\s+)?(?:pass|fail)(?:ed|ures?|ing)?(?![\w-])|(?:[#ℹ]\s*|:\s+)(?:pass|fail)(?:ed)?\s*[:=]?\s*\d/i;
+const COMMAND_FLAG_V1 = /\s--?[a-z]/i;
+
+/** A quoted result (`# fail 0`, `test result: ok. 32 passed; 0 ignored`) is a run's output, never a command. */
+function isResultSpanV1(span: string): boolean {
+  if (/\d/.test(span) && !/[a-z]/i.test(span.replace(RESULT_SPAN_WORDS_V1, " "))) return true;
+  // A count inside a file name (`fail2.test.ts`) is not a result.
+  const rest = span.replace(TEST_FILE_TOKEN_V1, " ");
+  if (!parseCountsV1(rest)) return false;
+  return STATED_COUNT_V1.test(rest) || (!COMMAND_WORD_V1.test(span) && !COMMAND_FLAG_V1.test(span));
+}
+
+function isTestCommandSpanV1(span: string): boolean {
+  if (!/\s/.test(span) || isResultSpanV1(span)) return false;
+  return namesTestFileV1(span) || span.split(/[\s'"`;=,]+/).some((token) => TEST_RUNNER_TOKEN_V1.test(token));
+}
+
+/** Keeps a command such as `pnpm run test:post-edit` from reading as a quoted after-edit phrase. */
+const COMMAND_WORD_V1 =
+  /^(?:\w+=\S*\s+)*(?:\S*[\\/]\S*|(?:make|npm|pnpm|yarn|bun|npx|node|deno|cargo|go|python3?|pytest|dotnet|mvn|gradle|just|tox|rake|bundle|composer|bash|sh|cd|git|tsc|eslint|vitest|jest|mocha|rspec|phpunit|ctest|ava)(?=\s|$))/;
+
+/** A sentence that opens by reporting a superseded run: its failures are history, not this run's result. */
+const EARLIER_RUN_V1 =
+  /^\W*(?:(?:an?|the|my)\s+(?:earlier|first|initial|previous)(?:[\s,]+[\w-]+){0,2}?\s+(?:run|attempt)|initially|at\s+first)\b/i;
+
+/** A list item that reports running the command above it again, or is nothing but a result. */
+const SAME_COMMAND_RERUN_V1 =
+  /^\W*(?:(?:a|the|my)\s+)?(?:re-?(?:run(?:s|ning)?|ran)\b|second run\b|\d+\s+(?:tests?\s+)?(?:pass|fail))|\bsame command\b|\bagain\s*:/i;
+
+const COMPARES_WITH_V1 = /\b(?:unlike|like|as|than|with|to)\s+$/i;
+
+/** Failures a sentence does not date to before the edit: "2 failed, unlike before the change" keeps them. */
+function undatedFailuresV1(sentence: string): number {
+  if (/^\W*before\b/i.test(sentence)) return 0;
+  const dating = [...sentence.matchAll(new RegExp(BEFORE_EDIT_V1.source, "gi"))].find(
+    (m) => !COMPARES_WITH_V1.test(sentence.slice(0, m.index))
+  );
+  return parseCountsV1(sentence.slice(0, dating?.index))?.failed ?? 0;
+}
+
+/** The part of a line whose counts are this run's: sentences about an earlier run are set aside. */
+function currentRunTextV1(line: string): string {
+  const sentences = line.split(/(?<=[.!?])\s+/);
+  const earlierFailure = (s: string): boolean => EARLIER_RUN_V1.test(s) && (parseCountsV1(s)?.failed ?? 0) > 0;
+  // "…12 passed. That was before the fix." disowns the line's passes; "Before the fix, …" only its own sentence.
+  if (sentences.some((s) => BEFORE_EDIT_V1.test(s) && !/^\W*before\b/i.test(s))) {
+    const failed = Math.max(0, ...sentences.filter((s) => !earlierFailure(s)).map(undatedFailuresV1));
+    return failed > 0 ? `${failed} failed` : "";
+  }
+  return sentences.filter((s) => !BEFORE_EDIT_V1.test(s) && !earlierFailure(s)).join(" ");
+}
+
+function parseCountsV1(text: string): VerificationCountsV1 | undefined {
+  const numbers = (pattern: RegExp): number[] => [...text.matchAll(pattern)].map((m) => Number(m[1] ?? m[2]));
+  const passes = numbers(/(\d+)\s+(?:tests?\s+)?pass(?:ed|ing)?\b|\bpass(?:ed)?\s*[:=]?\s*(\d+)/gi);
+  const fails = numbers(/(\d+)\s+fail(?:ed|ures?|ing)?\b|\bfail(?:ed|ures?)?\s*[:=]?\s*(\d+)/gi);
+  if (passes.length === 0 && fails.length === 0) return undefined;
+  return {
+    ...(passes.length > 0 ? { passed: passes[0] } : {}),
+    ...(fails.length > 0 ? { failed: Math.max(...fails) } : {}),
+  };
+}
+
+/**
+ * Reads a Verification section and returns each backticked command with the counts that are
+ * its own, or none. Counts on a command's line or in its more deeply indented lines stay with
+ * it. Counts written elsewhere are given to a test command only when which one is unambiguous.
+ */
+export function readVerificationCommandsV1(sectionLines: readonly string[]): VerificationCommandsV1 {
+  const indentOf = (text: string): number => /^\s*/.exec(text)?.[0].length ?? 0;
+  const isListItem = (text: string): boolean => /^\s*(?:[-*+]|\d+[.)])\s+/.test(text);
+  const spansOf = (text: string): { span: string; index: number }[] =>
+    [...text.matchAll(/`([^`]+)`/g)].map((m) => ({ span: (m[1] ?? "").trim(), index: m.index }));
+  // Span by span: matching only spans with a space would pair one span's closing backtick with the next one's opening.
+  const unquoted = (text: string): string =>
+    text.replace(/`[^`]*`/g, (span) => {
+      if (!/\s/.test(span)) return span;
+      const quoted = span.slice(1, -1);
+      // The separator stops one quoted number from reading as the next one's count.
+      return isResultSpanV1(quoted) ? ` ${quoted}; ` : " ";
+    });
+  const countable = (text: string): string => currentRunTextV1(unquoted(text));
+  const setsFailureAside = (text: string): boolean =>
+    (parseCountsV1(unquoted(text))?.failed ?? 0) > (parseCountsV1(countable(text))?.failed ?? 0);
+
+  interface OwnerV1 {
+    readonly line: number;
+    readonly spans: readonly string[];
+    readonly segments: string[];
+    readonly isCommand: boolean;
+    /** Its own lines report a failure that was set aside, so it gets no counts from elsewhere. */
+    failureSetAside: boolean;
+  }
+  const owners: OwnerV1[] = [];
+  const looseSets: { line: number; counts: VerificationCountsV1 }[] = [];
+  const commandLines: number[] = [];
+  // A quoted phrase ("on the `post-edit source state`: …") must not take the counts from a test command.
+  const readsAsCommand = (span: string): boolean => COMMAND_WORD_V1.test(span) || !statesRunAfterEditV1(span);
+  const isTestSpan = (f: { span: string }): boolean =>
+    isTestCommandSpanV1(f.span) && (namesTestFileV1(f.span) || readsAsCommand(f.span));
+  const hasTestCommand = sectionLines.some((text) => spansOf(text).some(isTestSpan));
+  let previousLooseLine = -1;
+  let previousTextLine = -1;
+  let item: { line: number; indent: number } | undefined;
+  let open: { owner: OwnerV1; indent: number } | undefined;
+  for (let i = 0; i < sectionLines.length; i++) {
+    const text = sectionLines[i] ?? "";
+    if (text.trim() === "") continue;
+    const textLineBefore = previousTextLine;
+    previousTextLine = i;
+    if (isListItem(text)) item = { line: i, indent: indentOf(text) };
+    else if (item && indentOf(text) <= item.indent) item = undefined;
+    const found = spansOf(text);
+    // A quoted result that names its file (`a.test.ts: 10 passed`) stands for the file.
+    const files = found.flatMap((f) => {
+      const file = f.span.match(TEST_FILE_TOKEN_V1)?.[0];
+      if (!file) return [];
+      return [isResultSpanV1(f.span) ? { ...f, span: file } : f];
+    });
+    const testSpans = found.filter(isTestSpan);
+    // Test files named first keep their line: a command mentioned after them is an aside.
+    const spaced = found.filter(
+      (f) =>
+        /\s/.test(f.span) &&
+        !isResultSpanV1(f.span) &&
+        !files.some((file) => file.index < f.index) &&
+        (!hasTestCommand || readsAsCommand(f.span))
+    );
+    const deeper = open !== undefined && indentOf(text) > open.indent;
+    const startsCommand = testSpans.length > 0 || (spaced.length > 0 && (!deeper || isListItem(text)));
+    if (open && deeper && !startsCommand) {
+      open.owner.segments[open.owner.segments.length - 1] += ` ${countable(text)}`;
+      open.owner.failureSetAside ||= setsFailureAside(text);
+      continue;
+    }
+    open = undefined;
+    const own = startsCommand ? (testSpans.length > 0 ? testSpans : spaced.slice(0, 1)) : files.slice(0, 1);
+    if (own.length === 0) {
+      const counts = parseCountsV1(countable(text));
+      if (!counts) continue;
+      // "32 passing" and "0 failing" on neighbouring lines are one set.
+      const last = previousLooseLine === textLineBefore ? looseSets[looseSets.length - 1] : undefined;
+      const split =
+        last &&
+        (last.counts.passed === undefined) !== (counts.passed === undefined) &&
+        (last.counts.failed === undefined) !== (counts.failed === undefined);
+      if (last && split) last.counts = { ...last.counts, ...counts };
+      else looseSets.push({ line: i, counts });
+      previousLooseLine = i;
+      continue;
+    }
+    // Several test commands on one line each take only the text that follows them.
+    const segments =
+      own.length > 1
+        ? own.map((f, n) => countable(text.slice(f.index, own[n + 1]?.index ?? text.length)))
+        : [countable(text)];
+    const owner: OwnerV1 = {
+      line: i,
+      spans: own.map((f) => f.span),
+      segments,
+      isCommand: startsCommand,
+      failureSetAside: setsFailureAside(text),
+    };
+    owners.push(owner);
+    if (startsCommand) commandLines.push(i);
+    // A command on a list item's continuation line also owns the item's later lines, unless
+    // counts already came before it there.
+    const enclosing = item;
+    const indent =
+      enclosing && enclosing.line !== i && !looseSets.some((set) => set.line >= enclosing.line)
+        ? enclosing.indent
+        : indentOf(text);
+    open = { owner, indent };
+  }
+
+  const entries = owners.flatMap((owner) => {
+    const parsed = owner.segments.map(parseCountsV1);
+    const unclear = owner.spans.length > 1 && parsed.some((counts) => counts === undefined);
+    return owner.spans.map((command, n) => ({
+      owner,
+      command,
+      counts: unclear ? undefined : parsed[n],
+      unclear: unclear && parsed.some((counts) => counts !== undefined),
+    }));
+  });
+
+  // With no recognised test command, the listed commands are the candidates, as before.
+  const testEntries = entries.filter((e) => isTestCommandSpanV1(e.command));
+  const candidates = testEntries.length > 0 ? testEntries : entries.filter((e) => e.owner.isCommand);
+  const used = new Set<number>();
+  if (candidates.length === 1) {
+    const only = candidates[0]!;
+    // Counts on a line about a file the command names are not another command's.
+    const spare = [
+      ...looseSets,
+      ...entries.flatMap((e) =>
+        !e.owner.isCommand && e.counts && recordCoversTestV1(only.command.split(/[\s'"`;=,]+/), e.command)
+          ? [{ line: e.owner.line, counts: e.counts }]
+          : []
+      ),
+    ];
+    if (!only.counts && !only.unclear && !only.owner.failureSetAside && spare.length === 1) {
+      only.counts = spare[0]!.counts;
+      used.add(spare[0]!.line);
+    }
+  } else if (candidates.length > 1) {
+    const first = candidates[0]!.owner.line;
+    const pending = candidates.map((entry) => {
+      const next = commandLines.find((line) => line > entry.owner.line) ?? Number.POSITIVE_INFINITY;
+      return { entry, sets: looseSets.filter((set) => set.line > entry.owner.line && set.line < next) };
+    });
+    const ordered =
+      looseSets.every((set) => set.line > first) &&
+      pending.every(({ entry, sets }) => !entry.unclear && (entry.counts !== undefined || sets.length === 1));
+    if (ordered) {
+      for (const { entry, sets } of pending) {
+        if (entry.counts === undefined && !entry.owner.failureSetAside) {
+          entry.counts = sets[0]!.counts;
+          used.add(sets[0]!.line);
+        }
+      }
+    }
+  }
+
+  // A failure no command owns fails the command it follows, unless a new list item reports some other run.
+  const startsSiblingItem = (from: number, to: number): boolean =>
+    sectionLines
+      .slice(from + 1, to + 1)
+      .some((text) => isListItem(text) && indentOf(text) <= indentOf(sectionLines[from] ?? ""));
+  const failures = [
+    ...looseSets.filter((set) => !used.has(set.line)),
+    ...entries.flatMap((e) => (!e.owner.isCommand && e.counts ? [{ line: e.owner.line, counts: e.counts }] : [])),
+  ].filter((set) => (set.counts.failed ?? 0) > 0);
+  for (const failure of failures) {
+    const rerun = SAME_COMMAND_RERUN_V1.test(sectionLines[failure.line] ?? "");
+    for (const pool of [candidates, entries.filter((e) => e.owner.isCommand)]) {
+      const before = pool.filter((e) => e.owner.line < failure.line);
+      const followed = before[before.length - 1]?.owner.line;
+      if (followed === undefined || (!rerun && startsSiblingItem(followed, failure.line))) continue;
+      for (const entry of before) {
+        if (entry.counts && entry.owner.line === followed) entry.counts = { ...entry.counts, failed: failure.counts.failed };
+      }
+    }
+  }
+
+  // A command run again is judged by its last result.
+  const commandKey = (command: string): string => command.replace(/\s+/g, " ").toLowerCase();
+  const lastCounts = new Map<string, VerificationCountsV1>();
+  for (const entry of entries) if (entry.counts) lastCounts.set(commandKey(entry.command), entry.counts);
+  for (const entry of entries) entry.counts = lastCounts.get(commandKey(entry.command));
+
+  const commands = entries.map((entry): VerificationCommandV1 => {
+    const i = entry.owner.line;
+    const baseIndent = indentOf(sectionLines[i] ?? "");
+    const recordLines = [sectionLines[i] ?? ""];
+    const listed: string[] = [];
+    for (let j = i + 1; j < sectionLines.length; j++) {
+      const next = sectionLines[j] ?? "";
+      if (/^\s*[-*+]\s+/.test(next) && indentOf(next) <= baseIndent) break;
+      if (commandLines.includes(j)) break;
+      recordLines.push(next);
+      if (!NOT_RUN_LINE_V1.test(next)) listed.push(next);
+    }
+    return {
+      command: entry.command,
+      commandTokens: [entry.command, ...listed].join(" ").split(/[\s'"`;=,]+/),
+      text: recordLines.join(" "),
+      ...(entry.counts ? { counts: entry.counts } : {}),
+    };
+  });
+  return {
+    commands,
+    unmatchedCounts: looseSets.some((set) => !used.has(set.line)) || entries.some((e) => e.unclear),
+  };
+}
 
 function normalizeTestPathTokenV1(token: string): string {
   return token
@@ -3320,10 +3675,6 @@ export function reportCommandCoversTestIdentityV1(command: string, testIdentity:
   const bareTestFile = !/\s/.test(identity) && /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(identity);
   if (!bareTestFile) return true;
   return recordCoversTestV1(command.split(/[\s'"`;=,]+/), identity);
-}
-
-function countsInRecordV1(text: string, pattern: RegExp): number[] {
-  return [...text.matchAll(pattern)].map((match) => Number(match[1] ?? match[2]));
 }
 
 /**
@@ -3402,58 +3753,31 @@ export function diagnoseApplicablePassingTestReportForItemV1(
   const verificationLines = lines
     .slice(verificationHeading.line + 1, verificationEnd)
     .filter((line) => line && !line.fenced);
-  const statementLine = verificationLines.find((line) => POST_EDIT_STATEMENT_V1.test(line.text));
+  const statementLine = verificationLines.find((line) => statesRunAfterEditV1(line.text));
   if (!statementLine) {
     return no(
-      "the Verification section does not say the run used the post-edit tree (for example “post-edit source state”, “final source” or a tree fingerprint)"
+      "the Verification section does not say the run used the post-edit tree (for example “post-edit source state”, “after the last change” or a tree fingerprint)"
     );
   }
+  const sourceState = sourceStateTextV1(statementLine.text);
+  if (!statesRunAfterEditV1(sourceState)) {
+    return no("the sentence saying the run used the post-edit tree is too long to store");
+  }
 
-  // A Markdown list item and its more-deeply indented continuation lines are one
-  // record: the command, any files listed under it, and its counts. A sibling
-  // record's prose can never lend its filename or pass counts to another command.
-  const indentOf = (text: string): number => /^\s*/.exec(text)?.[0].length ?? 0;
-  interface VerificationRecordV1 {
-    readonly command: string;
-    readonly commandTokens: string[];
-    readonly text: string;
-  }
-  const records: VerificationRecordV1[] = [];
-  for (let i = 0; i < verificationLines.length; i++) {
-    const line = verificationLines[i];
-    if (!line) continue;
-    const command = /`([^`]+)`/.exec(line.text)?.[1];
-    if (!command) continue;
-    const baseIndent = indentOf(line.text);
-    const recordLines = [line.text];
-    const listed: string[] = [];
-    for (let j = i + 1; j < verificationLines.length; j++) {
-      const next = verificationLines[j];
-      if (!next) continue;
-      if (/^\s*[-*+]\s+/.test(next.text) && indentOf(next.text) <= baseIndent) break;
-      recordLines.push(next.text);
-      if (!NOT_RUN_LINE_V1.test(next.text)) listed.push(next.text);
-    }
-    records.push({
-      command,
-      commandTokens: [command, ...listed].join(" ").split(/[\s'"`;=,]+/),
-      text: recordLines.join(" "),
-    });
-  }
+  const { commands: records, unmatchedCounts } = readVerificationCommandsV1(verificationLines.map((line) => line.text));
   if (records.length === 0) return no("the Verification section lists no backticked command");
 
-  const build = (record: VerificationRecordV1, identity: string): ApplicablePlanItemTestReportV1 | undefined => {
-    const passes = countsInRecordV1(record.text, /(\d+)\s+(?:tests?\s+)?pass(?:ed|ing)?\b|\bpass(?:ed)?\s*[:=]?\s*(\d+)/gi);
-    const fails = countsInRecordV1(record.text, /(\d+)\s+fail(?:ed|ures?|ing)?\b|\bfail(?:ed|ures?)?\s*[:=]?\s*(\d+)/gi);
-    if (passes.length === 0 || fails.length === 0 || fails.some((n) => n !== 0)) return undefined;
+  const build = (record: VerificationCommandV1, identity: string): ApplicablePlanItemTestReportV1 | undefined => {
+    const counts = record.counts;
+    if (counts?.passed === undefined || counts.failed !== 0) return undefined;
     const workingDirectory = /(?:working directory|cwd)\s*[:=]\s*`?([^`\n]+)`?/i.exec(record.text)?.[1]?.trim();
     return {
       testIdentity: identity,
       command: record.command,
       ...(workingDirectory ? { workingDirectory } : {}),
-      passed: passes[0] ?? 0,
+      passed: counts.passed,
       failed: 0,
-      sourceState: statementLine.text.slice(0, 1000),
+      sourceState,
     };
   };
 
@@ -3480,7 +3804,13 @@ export function diagnoseApplicablePassingTestReportForItemV1(
       return no(`no Verification command names ${named.length > 0 ? `\`${target}\`` : `“${evidenceKey.slice(0, 80)}”`}`);
     }
     const report = covering.map((r) => build(r, evidenceKey)).find((r): r is ApplicablePlanItemTestReportV1 => r !== undefined);
-    if (!report) return no(`the command covering \`${target}\` did not report “N passed” with 0 failed`);
+    if (!report) {
+      return no(
+        unmatchedCounts && covering.every((r) => r.counts === undefined)
+          ? "the counts can't be matched to one command"
+          : `the command covering \`${target}\` did not report “N passed” with 0 failed`
+      );
+    }
     firstReport ??= report;
   }
   return firstReport ? { kind: "applicable", report: firstReport } : no("no Verification command matched the item's evidence");
@@ -3558,6 +3888,7 @@ export function formatOpenPlanItemsForRoundV1(planOfRecord: string, editingRound
     ...(hasProvisionalItems
       ? [
           "A checked item marked PROVISIONAL is not verified: no applicable test report is associated with that item. Keep it open until an Implementation or Apply Review report names the test file or test name in that item's checklist evidence and reports a matching command, passed and failed counts, and the post-edit source state tested.",
+          `Under ## Verification give each command its own line with its own counts, the command first: ${TEST_REPORT_LINE_V1}`,
         ]
       : []),
     ...items.map((item, index) => `${index + 1}. ${item.provisional ? "[PROVISIONAL — evidence missing] " : ""}${item.text}`),

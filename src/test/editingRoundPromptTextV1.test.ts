@@ -7,6 +7,11 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, it } from "node:test";
+import {
+  diagnoseApplicablePassingTestReportForItemV1,
+  getApplicablePassingTestReportForItemV1,
+  statesRunAfterEditV1,
+} from "../utils/implementationChecklist";
 
 const EDITING_ROUND_PROMPTS = ["run-implementation.md", "apply-impl-review-code.md"] as const;
 
@@ -39,6 +44,33 @@ for (const name of EDITING_ROUND_PROMPTS) {
     });
   });
 }
+
+void describe("the test report line the prompts show", () => {
+  const LINE = "- `<exact command naming the test files>` — <N> passed, 0 failed; post-edit source state";
+
+  for (const name of EDITING_ROUND_PROMPTS) {
+    void it(`${name} shows the line and one line per command`, () => {
+      assert.ok(promptText(name).includes(LINE), "the exact line is shown");
+      assert.match(promptText(name), /Give each command its own line with its own counts/);
+    });
+
+    void it(`${name}'s line is accepted with sample values, also past 1,000 characters`, () => {
+      const item = "Add tests for the sample config.";
+      const plan = `<!-- ensemble:implementation-checklist -->\n- [x] ${item}`;
+      const files = ["sample", ...Array.from({ length: 40 }, (_, i) => `otherSuiteNumber${i}`)];
+      const command = `pnpm run test:unit -- ${files.map((f) => `src/test/${f}.test.ts`).join(" ")}`;
+      const shown = promptText(name).split("\n").find((l) => l.includes(LINE));
+      assert.ok(shown);
+      const line = shown.replaceAll("``", "").trim().replace("<exact command naming the test files>", command).replace("<N>", "7");
+      assert.ok(line.length > 1000);
+      const summary = ["## Files Changed", "- src/sample.ts", "## Plan Item Checklist",`- ${item} — done — test: sample.test.ts`, "## Verification", line].join("\n");
+      const report = getApplicablePassingTestReportForItemV1(plan, item, summary);
+      assert.ok(report, JSON.stringify(diagnoseApplicablePassingTestReportForItemV1(plan, item, summary)));
+      assert.equal(report.passed, 7);
+      assert.ok(statesRunAfterEditV1(report.sourceState), report.sourceState);
+    });
+  }
+});
 
 /**
  * bugs6 items 41 and 46 (1.18 backport): Apply Review rounds stopped after 6 and 12 of their 60 minutes, one on a

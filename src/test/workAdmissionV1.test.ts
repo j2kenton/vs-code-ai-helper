@@ -3,7 +3,7 @@ import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import {
   acquireEarlyWorkAdmissionForCandidatePathV1,
   acquireOrAdoptWorkAdmissionV1,
@@ -2705,6 +2705,30 @@ void test("removePauseRevocationBarrierV1 tolerates an already-removed barrier (
   await removePauseRevocationBarrierV1(revoked.barrierPath);
   await assert.doesNotReject(() => removePauseRevocationBarrierV1(revoked.barrierPath));
 });
+
+for (const [name, codes, rejects] of [
+  ["EPERM then gone", ["EPERM", "ENOENT"], false],
+  ["EPERM then success", ["EPERM"], false],
+  ["a lasting EPERM", Array<string>(20).fill("EPERM"), true],
+] as const) {
+  void test(`removePauseRevocationBarrierV1 with ${name}`, async () => {
+    let calls = 0;
+    const stub = mock.method(fs.promises, "unlink", () => {
+      const code = codes[calls++];
+      return code === undefined
+        ? Promise.resolve()
+        : Promise.reject(Object.assign(new Error(`${code} #${calls}`), { code }));
+    });
+    try {
+      const removal = removePauseRevocationBarrierV1("/nowhere/barrier");
+      if (rejects) await assert.rejects(removal, /EPERM #1/, "the original error is thrown");
+      else await removal;
+      assert.ok(calls > 1, "the removal was retried");
+    } finally {
+      stub.mock.restore();
+    }
+  });
+}
 
 void test("a new acquisition automatically finishes a pending revocation barrier — advances the fence AND removes it (Part 1b step 12 wiring)", async () => {
   const task = freshTaskFolder("acquire-advances-pending-barrier");

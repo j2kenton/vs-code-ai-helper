@@ -1,5 +1,7 @@
 You are addressing an implementation review by making actual changes to the codebase — not by editing a checklist document.
 
+{{testRunOnlyInstruction}}
+
 Use the file inspection and editing capabilities available in your execution environment:
 
 - If your environment exposes `read_file`, `write_file`, `list_files`, and `delete_file`, use those tools.
@@ -81,6 +83,12 @@ Output ONLY the summary document as your final text response after you are done 
 ## Ordered Open Plan Items
 
 {{openPlanItems}}
+
+Write each test run under `## Verification` on one line, the command first and its counts after it:
+
+``- `<exact command naming the test files>` — <N> passed, 0 failed; post-edit source state``
+
+Give each command its own line with its own counts. Never put one set of counts under several commands.
 
 When claiming completion of an item whose acceptance depends on tests, identify the exact test file or test name in that item's `## Plan Item Checklist` evidence. In `## Verification`, report the exact command that ran that test, passed and failed counts, and the post-edit source state tested. The item-specific test identifier must appear in the reported command. A test-dependent item listed as `[PROVISIONAL — evidence missing]` remains unresolved until the matching passing report is present; do not treat its existing checkbox as proof.
 

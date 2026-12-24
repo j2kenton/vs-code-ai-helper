@@ -88,7 +88,11 @@ void describe("formatProvisionalTickedItemsForReviewerV1", () => {
     assert.match(text, /- Wire the completeness gate$/m);
     assert.doesNotMatch(text, /Already verified by a reviewer/);
     assert.doesNotMatch(text, /Settled by the owner/);
-    assert.match(text, /pnpm run test:unit -- /, "it names the command that would satisfy the test-evidence rule");
+    assert.match(
+      text,
+      /`<exact command naming the test files>` — <N> passed, 0 failed/,
+      "it shows the line that would satisfy the test-evidence rule"
+    );
   });
 
   void it("covers the oldest first and says how many more come up later when over the limit", () => {

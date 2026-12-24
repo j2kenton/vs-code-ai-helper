@@ -3912,13 +3912,21 @@ export async function advancePauseFenceForRevocationV1(taskFolderPath: string): 
  * (ENOENT) — a concurrent helper may have removed it first.
  */
 export async function removePauseRevocationBarrierV1(barrierPath: string): Promise<void> {
-  try {
-    await fs.promises.unlink(barrierPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw error;
+  let firstError: unknown;
+  // Windows can refuse with EPERM while another finisher is removing the same file.
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      await fs.promises.unlink(barrierPath);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return;
+      firstError ??= error;
+      if (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES") break;
+      await new Promise((resolve) => setTimeout(resolve, 10 * 2 ** attempt));
     }
   }
+  throw firstError;
 }
 
 /**

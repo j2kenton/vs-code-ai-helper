@@ -3,7 +3,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
+import * as vscode from "vscode";
 import {
+  discoverTaskFoldersFromConfiguredRootsV1,
   captureForeignTaskArtifactSnapshotV1,
   containForeignTaskArtifactChangesV1,
   detectForeignTaskArtifactChangesV1,
@@ -211,6 +213,27 @@ void describe("foreign task artifact containment (Step 11 / Finding 3)", () => {
     fs.rmSync(externalRoot, { recursive: true, force: true });
     fs.rmSync(legacyRoot, { recursive: true, force: true });
   });
+
+  for (const platform of ["linux", "win32"] as const) {
+    void it(`lists folders under a mixed-case root in their original spelling (${platform})`, () => {
+      const root = fs.mkdtempSync(path.join(tmpRoot, "MixedCaseRoot-"));
+      const task = path.join(root, ".ensemble", "Task_One");
+      fs.mkdirSync(task, { recursive: true });
+      fs.writeFileSync(path.join(task, "task.md"), "# Task One");
+      const workspace = vscode.workspace as unknown as Record<string, unknown>;
+      const originalFolders = workspace.workspaceFolders;
+      const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      workspace.workspaceFolders = [{ uri: vscode.Uri.file(root), name: "root", index: 0 }];
+      Object.defineProperty(process, "platform", { ...originalPlatform, value: platform });
+      try {
+        const found = discoverTaskFoldersFromConfiguredRootsV1();
+        assert.deepEqual(found, [path.resolve(task).replace(/\\/g, "/")]);
+      } finally {
+        Object.defineProperty(process, "platform", originalPlatform);
+        workspace.workspaceFolders = originalFolders;
+      }
+    });
+  }
 });
 
 void describe("run1 Step 25: Ensemble's own new tasks, an owner edit said once, move advice only with evidence", () => {

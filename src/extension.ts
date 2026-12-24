@@ -163,7 +163,7 @@ import { registerScheduleTaskResumeCommand } from "./commands/scheduleTaskResume
 import { registerMarkTaskDoneCommand } from "./commands/markTaskDone";
 import { registerViewStageChangesCommands } from "./commands/viewStageChanges";
 import { registerRenameTaskCommands } from "./commands/renameTask";
-import { registerConfigureStepModelsCommand } from "./commands/configureStepModels";
+import { registerConfigureStepModelsCommand, revealSettingsView } from "./commands/configureStepModels";
 import { registerChooseAutomationLevelCommandV1 } from "./commands/chooseAutomationLevelV1";
 import { TaskTreeProvider, TASKS_VIEW_ID, TaskNode, StageNode, EmptyTasksNode } from "./views/taskTreeProvider";
 import { TaskStatusBar } from "./views/taskStatusBar";
@@ -1442,11 +1442,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   ));
   context.subscriptions.push(vscode.commands.registerCommand(
     "vs-code-ai-helper.openAiModels",
-    (stage?: TaskStage) => {
-      void vscode.commands.executeCommand("vs-code-ai-helper.settingsView.focus");
+    async (stage?: TaskStage) => {
+      const result = await revealSettingsView(settingsViewProvider);
       if (stage) {
         settingsViewProvider.focusStage(stage);
       }
+      return result;
     }
   ));
   registerViewArtifactCommands(context);

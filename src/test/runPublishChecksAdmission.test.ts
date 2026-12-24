@@ -363,6 +363,80 @@ void describe("runPublishChecks work admission against applyCurrentStageAction's
     }
   });
 
+  /** Runs the checks with one failure and returns the recovery card it posted. */
+  async function failedChecksCard(name: string, command: string, output: string, plan?: string) {
+    const taskFolderPath = makeTaskFolder(name);
+    const progress = fixtureProgress(taskFolderPath, { currentStage: "publish" });
+    writeProgress(taskFolderPath, progress);
+    if (plan !== undefined) fs.writeFileSync(path.join(taskFolderPath, "plan-final.md"), plan, "utf8");
+    const surface = new RecordingSurface();
+    const memento = fakeStatefulMemento();
+    __extensionContextV1TestOnly.set({
+      subscriptions: [],
+      extensionUri: vscode.Uri.file(REAL_ROOT),
+      workspaceState: memento,
+      globalState: memento,
+    } as unknown as vscode.ExtensionContext);
+    initNotificationRouter(surface);
+    const ws = installWorkspaceFoldersStub();
+    const rf = installReadFileBridge();
+    const run = stubPublishChecksRun({
+      passed: false,
+      passedModuloKnownFlakes: false,
+      summary: "1 completion check(s) failed",
+      issueCount: 1,
+      failedChecks: [{ command, exitCode: 1, output }],
+    });
+    try {
+      await runPublishChecks(makeInventory(taskFolderPath, progress), { taskFolderPath, canonicalId: taskFolderPath });
+      const card = new WorkflowDecisionStoreV1(memento).listPending(taskFolderPath)
+        .find((decision) => decision.options.some((option) => option.label === "Back to Implementation"));
+      assert.ok(card, JSON.stringify(surface.entries));
+      return card;
+    } finally {
+      __extensionContextV1TestOnly.reset();
+      run.restore();
+      rf.restore();
+      ws.restore();
+      deactivateNotificationRouter();
+    }
+  }
+
+  void it("five failing tests with a settled plan: no option is recommended and none is called the next step", async () => {
+    const titles = [1, 2, 3, 4, 5].map((n) => `stops the run ${n}`);
+    const output = [
+      "ℹ tests 5",
+      "ℹ pass 0",
+      "ℹ fail 5",
+      "✖ failing tests:",
+      ...titles.flatMap((title) => ["test at out/test/handoffOnlyStopV1.test.js:3:5", `✖ ${title} (1.2ms)`, "  AssertionError: nope"]),
+    ].join("\n");
+    const card = await failedChecksCard(
+      "publish-five-tests",
+      "pnpm run verify",
+      output,
+      "<!-- ensemble:implementation-checklist -->\n\n- [x] Rename the helper.\n"
+    );
+    assert.equal(card.recommendation.kind, "none");
+    assert.doesNotMatch(card.whyUserNeeded, /is the next step/);
+    assert.match(card.whatHappened, /Choose the next action based on what failed\./);
+    const consequence = (label: RegExp) => card.options.find((option) => label.test(option.label))?.consequence ?? "";
+    assert.match(consequence(/^Fix /), /nothing is left to build/);
+    assert.match(consequence(/^Back to Implementation/), /work is missing/);
+    assert.match(consequence(/^Run Publish Checks/), /one-off/);
+  });
+
+  void it("lint errors: the fix stays recommended and the card no longer asks to choose by what failed", async () => {
+    const card = await failedChecksCard(
+      "publish-lint-errors",
+      "pnpm run lint",
+      "/w/src/a.ts\n  1:1  error  'x' is defined but never used  no-unused-vars\n\n✖ 1 problem (1 error, 0 warnings)"
+    );
+    assert.equal(card.recommendation.kind === "option" ? card.recommendation.optionId : undefined, "runAction");
+    assert.match(card.options[0]!.label, /^Fix /);
+    assert.doesNotMatch(card.whatHappened, /Choose the next action based on what failed/);
+  });
+
   void it("1.19.8 item 9: a failure that only shows missing Docker is an environment failure and recommends no AI round", async () => {
     const taskFolderPath = makeTaskFolder("publish-environment-failure");
     const progress = fixtureProgress(taskFolderPath, { currentStage: "publish" });

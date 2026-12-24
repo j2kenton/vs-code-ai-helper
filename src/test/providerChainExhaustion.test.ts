@@ -23,8 +23,14 @@ import * as vscode from "vscode";
 
 import {
   pauseTaskForExhaustedChainV1,
+  runReviewWithAI,
   writeReviewRunLogV1,
 } from "../commands/reviewActions";
+import { resumeAndRerunReviewV1 } from "../commands/resumeTask";
+import { TaskInventory } from "../state/taskInventory";
+import { CurrentTaskStore } from "../utils/currentTaskStore";
+import { DISCLAIMER_VERSION } from "../legal/disclaimerVersion";
+import { copyPromptResources } from "./helpers/copyPromptResources";
 import {
   clearQuotaParkV1,
   pauseTaskWithReason,
@@ -36,6 +42,7 @@ import {
   deactivateNotificationRouter,
 } from "../utils/notificationRouter";
 import { StatusTreeProvider } from "../views/statusView";
+import { ChatViewProvider } from "../views/chatView";
 import { decodeTaskProgressTextV1 } from "../services/taskProgressDecoderV1";
 import { TaskProgress } from "../types/taskProgress";
 import { ProviderChainExhaustionV1 } from "../types/taskActionOutcomeV1";
@@ -44,6 +51,13 @@ import { WorkflowDecisionStoreV1 } from "../state/workflowDecisionStoreV1";
 import { ActionCorrelationV1, allocateHex128IdV1 } from "../types/actionCorrelationV1";
 import { describeModelWithProviderV1 } from "../runners/providers";
 import { __testOnly as modelSelectionTestOnly } from "../utils/modelSelection";
+
+/* eslint-disable @typescript-eslint/no-var-requires */
+const runnerRegistryModule = require("../runners/runnerRegistry") as Record<string, unknown>;
+const promptTemplatesModule = require("../utils/promptTemplates") as Record<string, unknown>;
+const runLogModule = require("../utils/runLog") as Record<string, unknown>;
+const contextPackModule = require("../utils/contextPack") as Record<string, unknown>;
+/* eslint-enable @typescript-eslint/no-var-requires */
 
 function fakeCompletedCorrelation(): ActionCorrelationV1 {
   return {
@@ -559,6 +573,157 @@ void describe("provider chain exhaustion (stage owner)", () => {
         args: ["impl-high-review"],
       });
     } finally {
+      __extensionContextV1TestOnly.reset();
+    }
+  });
+
+  for (const [optionId, expected] of [["retry", "vs-code-ai-helper.resumeAndRerunReview"], ["wait", undefined]] as const) {
+    void it(`'Change the model' keeps the usage-limit card, the pause and the retry, and '${optionId}' still works`, async () => {
+      const { folderUri } = makeTaskFolder(`exhausted_change_model_${optionId}`);
+      const context = makeExtensionContext();
+      __extensionContextV1TestOnly.set(context);
+      const commands = vscode.commands as unknown as Record<string, unknown>;
+      const original = commands.executeCommand;
+      const ran: string[] = [];
+      let chat: ChatViewProvider | undefined;
+      try {
+        await withHarness(async () => {
+          await pauseTaskForExhaustedChainV1(folderUri, "impl-high-review", QUOTA_EXHAUSTION);
+        });
+        chat = new ChatViewProvider(context.workspaceState);
+        const card = chat.workflowDecisionStore
+          .listPending(folderUri.fsPath)
+          .find((d) => d.decisionKey === "providerChainExhausted");
+        assert.ok(card);
+        commands.executeCommand = (id: string): Promise<unknown> => {
+          ran.push(id);
+          return Promise.resolve(undefined);
+        };
+        const progressPath = path.join(folderUri.fsPath, "task-progress.json");
+        const before = fs.readFileSync(progressPath, "utf8");
+        await chat.resolveWorkflowDecision(card.decisionId, "adjustSettings");
+        assert.equal(chat.workflowDecisionStore.get(card.decisionId)?.state, "pending");
+        assert.equal(fs.readFileSync(progressPath, "utf8"), before, "pause and scheduled retry are unchanged");
+        await chat.resolveWorkflowDecision(card.decisionId, optionId);
+        assert.notEqual(chat.workflowDecisionStore.get(card.decisionId)?.state, "pending");
+        if (expected) assert.ok(ran.includes(expected), JSON.stringify(ran));
+      } finally {
+        commands.executeCommand = original;
+        chat?.dispose();
+        __extensionContextV1TestOnly.reset();
+      }
+    });
+  }
+
+  void it("'Retry now' starts the review with the model saved after the card was raised", async () => {
+    const stage = "impl-high-review";
+    const { folderPath, folderUri } = makeTaskFolder("exhausted_retry_new_model");
+    fs.writeFileSync(path.join(folderPath, "task.md"), "# Task\n\nDo the thing.\n");
+    fs.writeFileSync(path.join(folderPath, "plan.md"), "# Plan\n\n1. Do the thing.\n");
+    fs.writeFileSync(path.join(folderPath, "plan-final.md"), "# Implementation\n\nDone.\n");
+    fs.writeFileSync(
+      path.join(folderPath, "impl-summary.md"),
+      "## Files Changed\n\n- `a.ts`\n\n## Verification\n\n- ok\n"
+    );
+    fs.writeFileSync(path.join(REAL_ROOT, "a.ts"), "export {};\n");
+    const progressPath = path.join(folderPath, "task-progress.json");
+    const progress = JSON.parse(fs.readFileSync(progressPath, "utf8")) as TaskProgress;
+    fs.writeFileSync(progressPath, JSON.stringify({ ...progress, implReviewFiles: ["a.ts"] }, null, 2));
+    copyPromptResources(REAL_ROOT);
+
+    const context = makeExtensionContext();
+    await context.workspaceState.update(`aiHelper.consent.v${DISCLAIMER_VERSION}`, {
+      acceptedAt: "2026-01-01T00:00:00.000Z",
+      version: DISCLAIMER_VERSION,
+    });
+    __extensionContextV1TestOnly.set(context);
+
+    const config = (vscode.workspace as unknown as { _configOverrides: Map<string, unknown> })._configOverrides;
+    const saveModel = (primary: string): void => {
+      config.set("modelSettings", { [stage]: { primary } });
+    };
+    const task = {
+      canonicalId: folderPath,
+      taskFolderPath: folderPath,
+      folderName: path.basename(folderPath),
+      sourceScopeKey: folderPath,
+      get progress(): TaskProgress {
+        return readProgress(folderPath);
+      },
+    };
+    const inventory = Object.create(TaskInventory.prototype) as TaskInventory;
+    Object.assign(inventory, {
+      refresh: (): Promise<void> => Promise.resolve(),
+      getTasks: () => [task],
+      getTaskById: () => task,
+      getTaskByPath: () => task,
+      getVisibleTaskForSuppressedId: () => undefined,
+      getVisibleTaskForSuppressedPath: () => undefined,
+    });
+    const currentStore = Object.create(CurrentTaskStore.prototype) as CurrentTaskStore;
+    Object.assign(currentStore, {
+      get: () => undefined,
+      set: () => Promise.resolve(),
+      clear: () => Promise.resolve(),
+    });
+
+    const startedWith: (string | undefined)[] = [];
+    const commands = vscode.commands as unknown as Record<string, unknown>;
+    const workspace = vscode.workspace as unknown as Record<string, unknown>;
+    const originalCommand = commands.executeCommand;
+    const originalFolders = workspace.workspaceFolders;
+    const originals: [Record<string, unknown>, string, unknown][] = [];
+    const patch = (module: Record<string, unknown>, name: string, replacement: unknown): void => {
+      originals.push([module, name, module[name]]);
+      module[name] = replacement;
+    };
+    patch(runnerRegistryModule, "preflightStageChainAvailabilityV1", () => Promise.resolve({ kind: "dispatchable" }));
+    patch(
+      runnerRegistryModule,
+      "createV1RunnerSelectionOpener",
+      (options: { resolveStagePrimaryModel: (s: string) => { modelId: string | undefined } }) => () => ({
+        reserveNext: () => {
+          startedWith.push(options.resolveStagePrimaryModel(stage).modelId);
+          return { kind: "noneRemaining", code: "providerModeUnavailable" };
+        },
+      })
+    );
+    patch(promptTemplatesModule, "renderPromptTemplate", () => Promise.resolve("stub prompt"));
+    patch(runLogModule, "writeRunLog", () => Promise.resolve(undefined));
+    patch(contextPackModule, "writeContextPack", () =>
+      Promise.resolve(vscode.Uri.file(path.join(folderPath, "task.md"))));
+    workspace.workspaceFolders = [{ uri: vscode.Uri.file(REAL_ROOT), name: "root", index: 0 }];
+
+    let chat: ChatViewProvider | undefined;
+    try {
+      saveModel("claude-cli:sonnet");
+      await withHarness(async () => {
+        await pauseTaskForExhaustedChainV1(folderUri, stage, QUOTA_EXHAUSTION);
+        chat = new ChatViewProvider(context.workspaceState);
+        const card = chat.workflowDecisionStore
+          .listPending(folderUri.fsPath)
+          .find((d) => d.decisionKey === "providerChainExhausted");
+        assert.ok(card);
+        commands.executeCommand = (id: string, arg?: unknown): Promise<unknown> => {
+          if (id === "vs-code-ai-helper.openAiModels") {
+            saveModel("codex-cli:gpt-5.6-sol");
+          } else if (id === "vs-code-ai-helper.resumeAndRerunReview") {
+            return resumeAndRerunReviewV1(inventory, currentStore, arg as { taskFolderPath: string });
+          } else if (id === "vs-code-ai-helper.runReviewWithAI") {
+            return runReviewWithAI(vscode.Uri.file(REAL_ROOT), context, arg as { taskFolderPath: string });
+          }
+          return Promise.resolve(undefined);
+        };
+        await chat.resolveWorkflowDecision(card.decisionId, "adjustSettings");
+        await chat.resolveWorkflowDecision(card.decisionId, "retry");
+      });
+      assert.deepEqual(startedWith, ["codex-cli:gpt-5.6-sol"]);
+    } finally {
+      commands.executeCommand = originalCommand;
+      workspace.workspaceFolders = originalFolders;
+      for (const [module, name, original] of originals.reverse()) { module[name] = original; }
+      config.delete("modelSettings");
+      chat?.dispose();
       __extensionContextV1TestOnly.reset();
     }
   });

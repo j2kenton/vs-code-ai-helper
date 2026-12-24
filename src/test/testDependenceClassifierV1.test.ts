@@ -28,7 +28,7 @@ void describe("items held only for missing test evidence name the command that w
     const text = describeWithheldTestItemsV1(["Add a parser table test.", "Add tests for the Cancel branch."]);
     assert.match(text, /^2 test-dependent items wait for a passing test report and stay provisional:/);
     assert.equal(text.split("\n").filter((line) => line.startsWith("  - ")).length, 2);
-    assert.match(text, /pnpm run test:unit -- /);
+    assert.match(text, /`<exact command naming the test files>` — <N> passed, 0 failed/);
     assert.match(text, /post-edit source state/);
     assert.doesNotMatch(text, /; Add tests/, "no more one-paragraph '; '-joined list");
   });

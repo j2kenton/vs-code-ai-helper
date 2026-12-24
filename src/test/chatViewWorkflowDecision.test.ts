@@ -92,6 +92,8 @@ import * as effectiveReviewProgressModule from "../utils/effectiveReviewProgress
 import { StructuredAnswerV1, StructuredQuestionV1 } from "../types/structuredQuestionV1";
 import { formatDisplayTimestampPairV1 } from "../utils/timeFormat";
 import { GLOBAL_ASSISTANT_CANONICAL_ID } from "../utils/chatHistoryConstants";
+import { AI_MODELS_NOT_OPENED_MESSAGE_V1, revealSettingsView } from "../commands/configureStepModels";
+import type { SettingsViewProvider } from "../views/settingsView";
 
 const QUESTIONS: readonly StructuredQuestionV1[] = [
   {
@@ -5161,4 +5163,126 @@ void describe("Chat With AI — stage arrows", () => {
       safeRemoveDir(folder);
     }
   });
+});
+
+void describe("Chat With AI — an option that only opens AI Models keeps its card (v1 fixes 3, item 7)", () => {
+  const OPEN = "vs-code-ai-helper.openAiModels";
+
+  async function withCard(
+    run: (input: {
+      provider: ChatViewProvider;
+      cmds: ReturnType<typeof installExecuteCommandCapture>;
+      folder: string;
+      state: () => string | undefined;
+      lines: () => Promise<string[]>;
+    }) => Promise<void>
+  ): Promise<void> {
+    const folder = makeFolder();
+    const provider = new ChatViewProvider(makeMemento());
+    const fake = makeFakeWebviewView();
+    const notify = installNotificationRouterCapture();
+    const cmds = installExecuteCommandCapture({ outcome: "done" });
+    try {
+      const posted = await provider.workflowDecisionStore.post(
+        decisionInput(folder, {
+          options: [{
+            optionId: "doIt",
+            label: "Change the model in AI Models",
+            consequence: "Opens AI Models.",
+            resumeKind: "unpause",
+            effect: { kind: "command", command: OPEN, args: ["impl"] },
+          }],
+        })
+      );
+      assert.ok(posted.ok);
+      provider.resolveWebviewView(fake.view);
+      await provider.open({ canonicalId: folder, taskFolderPath: folder, stage: "impl" });
+      await waitForStateMessage(fake);
+      cmds.calls.length = 0;
+      await run({
+        provider,
+        cmds,
+        folder,
+        state: () => provider.workflowDecisionStore.get("decision-1")?.state,
+        lines: async () => (await storedStatusLines(folder)).map((entry) => entry.text),
+      });
+    } finally {
+      notify.restore();
+      cmds.restore();
+      provider.dispose();
+      safeRemoveDir(folder);
+    }
+  }
+
+  void it("stays pending in a normal window, with one chat line and no 'applying now'", async () => {
+    await withCard(async ({ provider, cmds, state, lines }) => {
+      await provider.resolveWorkflowDecision("decision-1", "doIt");
+      assert.deepEqual(cmds.calls.filter((call) => call.id === OPEN), [{ id: OPEN, args: ["impl"] }]);
+      assert.equal(state(), "pending");
+      const text = (await lines()).join("\n");
+      assert.match(text, /card is still open/);
+      assert.doesNotMatch(text, /applying now/);
+    });
+  });
+
+  void it("stays pending in a viewer, which opens the view itself and sends nothing to the runner", async () => {
+    await withCard(async ({ provider, cmds, state }) => {
+      let relayed = 0;
+      provider.setInteractionServices({
+        resolveWorkflowDecision: () => {
+          relayed += 1;
+          return Promise.resolve({ ok: true });
+        },
+      } as unknown as ChatInteractionServicesV1);
+      await provider.resolveWorkflowDecision("decision-1", "doIt");
+      assert.equal(relayed, 0);
+      assert.equal(cmds.calls.filter((call) => call.id === OPEN).length, 1);
+      assert.equal(state(), "pending");
+    });
+  });
+
+  void it("an answer relayed by an older viewer is handed back and leaves the card pending", async () => {
+    await withCard(async ({ provider, cmds, state }) => {
+      const outcome = await provider.resolveWorkflowDecisionForRelayV1("decision-1", "doIt");
+      assert.deepEqual(outcome.viewerEffect, { command: OPEN, args: ["impl"] });
+      assert.equal(outcome.transitioned, false);
+      assert.equal(cmds.calls.length, 0, "the runner opens nothing");
+      assert.equal(state(), "pending");
+    });
+  });
+
+  void it("a late click on an answered card never says the card is still open", async () => {
+    await withCard(async ({ provider, lines }) => {
+      await provider.workflowDecisionStore.resolve("decision-1", "doIt");
+      await provider.resolveWorkflowDecision("decision-1", "doIt");
+      assert.doesNotMatch((await lines()).join("\n"), /card is still open/);
+    });
+  });
+
+  for (const failure of ["the sidebar opens but the view doesn't", "the focus command fails"]) {
+    void it(`when ${failure}, the result is refused, the chat says so and the card stays`, async () => {
+      await withCard(async ({ provider, state, lines }) => {
+        const commands = vscode.commands as unknown as {
+          _executeCommandOverride?: (id: string, ...args: unknown[]) => Promise<unknown>;
+        };
+        const neverVisible = { reveal: () => false, isVisible: () => false } as unknown as SettingsViewProvider;
+        const results: unknown[] = [];
+        const ran: string[] = [];
+        commands._executeCommandOverride = async (id: string): Promise<unknown> => {
+          ran.push(id);
+          if (id === OPEN) {
+            results.push(await revealSettingsView(neverVisible, 20));
+            return results[0];
+          }
+          if (id.endsWith("settingsView.focus") && failure.startsWith("the focus")) throw new Error("no such command");
+          return undefined;
+        };
+        await provider.resolveWorkflowDecision("decision-1", "doIt");
+        assert.deepEqual(results, [{ outcome: "refused", message: AI_MODELS_NOT_OPENED_MESSAGE_V1 }]);
+        assert.ok(ran.includes("workbench.view.extension.ai-helper"), "the sidebar is the last resort");
+        assert.ok((await lines()).join("\n").includes(AI_MODELS_NOT_OPENED_MESSAGE_V1));
+        assert.equal(state(), "pending");
+      });
+    });
+  }
 });

@@ -93,7 +93,12 @@ import {
   WorkflowDecisionOptionV1,
   WorkflowDecisionV1,
   isWorkflowDecisionCommandResultV1,
+  type WorkflowDecisionCommandResultV1,
 } from "../types/workflowDecisionV1";
+import { AI_MODELS_NOT_OPENED_MESSAGE_V1 } from "../commands/configureStepModels";
+
+/** An option running this only opens a view: it answers nothing, so its card stays. */
+const OPEN_AI_MODELS_COMMAND_V1 = "vs-code-ai-helper.openAiModels";
 import {
   armDeferredOptionRunV1,
   decideHeldDispatchV1,
@@ -3344,6 +3349,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       return { ok: false, message: "the runner no longer has that decision" };
     }
     const option = decision.options.find((candidate) => candidate.optionId === optionId);
+    // Opening AI Models answers nothing: an older viewer gets the command back and the card stays pending.
+    if (option?.effect.kind === "command" && option.effect.command === OPEN_AI_MODELS_COMMAND_V1) {
+      return {
+        ok: true,
+        transitioned: false,
+        viewerEffect: { command: option.effect.command, ...(option.effect.args ? { args: option.effect.args } : {}) },
+      };
+    }
     const viewerEffect =
       option?.effect.kind === "command" && VIEWER_DECISION_EFFECT_COMMANDS_V1.has(option.effect.command)
         ? { command: option.effect.command, ...(option.effect.args ? { args: option.effect.args } : {}) }
@@ -3359,6 +3372,30 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     // time — that is the single-flight contract `resolve` documents
     // (verification review, 2026-09-17).
     return { ...outcome, ...(viewerEffect && outcome.transitioned === true ? { viewerEffect } : {}) };
+  }
+
+  /** The card, the pause and any scheduled retry are left exactly as they were. */
+  private async openAiModelsKeepingCardV1(
+    decision: WorkflowDecisionV1,
+    args: readonly unknown[] | undefined,
+    ctx?: RelayedResolutionContextV1
+  ): Promise<void> {
+    let result: WorkflowDecisionCommandResultV1 | undefined;
+    try {
+      result = await vscode.commands.executeCommand<WorkflowDecisionCommandResultV1 | undefined>(
+        OPEN_AI_MODELS_COMMAND_V1,
+        ...(args ?? [])
+      );
+    } catch {
+      result = { outcome: "refused", message: AI_MODELS_NOT_OPENED_MESSAGE_V1 };
+    }
+    const identity = this.identityForDecision(decision, ctx) ??
+      { canonicalId: decision.taskCanonicalId, taskFolderPath: decision.taskCanonicalId };
+    const line = result?.outcome === "refused"
+      ? `${AI_MODELS_NOT_OPENED_MESSAGE_V1} The card is still open.`
+      : "Opened AI Models. The card is still open: choose from it when you're ready.";
+    await this.appendStatusLineV1(line, decision.stage, identity).catch(() => undefined);
+    await this.render();
   }
 
   async resolveWorkflowDecision(
@@ -3395,6 +3432,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       }
       await this.render();
       return { ok: outcomeOk, transitioned: outcomeOk };
+    }
+    // Handled before anything is saved or sent to the runner: it opens a view where the owner clicked.
+    const clicked = this.workflowDecisionStore.get(decisionId);
+    const clickedEffect = clicked?.options.find((candidate) => candidate.optionId === optionId)?.effect;
+    if (clicked?.state === "pending" && clickedEffect?.kind === "command" && clickedEffect.command === OPEN_AI_MODELS_COMMAND_V1) {
+      await this.openAiModelsKeepingCardV1(clicked, clickedEffect.args, ctx);
+      return { ok: true, transitioned: false };
     }
     if (this.interactionServices?.resolveWorkflowDecision && this.isRemoteDecisionV1?.(decisionId) !== false) {
       // The runner raised it, so the runner resolves it and runs its effect

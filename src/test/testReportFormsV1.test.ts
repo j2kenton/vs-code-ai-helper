@@ -8,6 +8,7 @@ import {
   listProvisionalTestDependentChecklistItemsV1,
   POST_EDIT_STATEMENT_V1,
   reportCommandCoversTestIdentityV1,
+  statesRunAfterEditV1,
 } from "../utils/implementationChecklist";
 
 // bugs4 item 21: test reports parse in the forms rounds actually write, and a
@@ -276,5 +277,430 @@ void describe("a report that does not count says why (bugs4 item 21, never silen
     const plan = `<!-- ensemble:implementation-checklist -->\n- [x] ${item}`;
     const diagnosis = diagnoseApplicablePassingTestReportForItemV1(plan, item, "## Plan Item Checklist\n");
     assert.deepEqual(diagnosis, { kind: "not-applicable", reason: "the item is not test-dependent" });
+  });
+});
+
+// The Verification section of `.ensemble/2026-12-23_task_8/runs/009-claude-cli-impl.md`: counts on the line above the command.
+const RUN_009_COMMAND =
+  "pnpm run test:unit -- src/test/groupedFilesChangedReportV1.test.ts src/test/reportedFilesChangedLinksV1.test.ts src/test/implementationSummaryArtifact.test.ts src/test/noChangeRoundSummaryV1.test.ts src/test/codeBearingLedgerRowV1.test.ts src/test/implReviewFileSelection.test.ts src/test/publishScopeRebuildProvenanceV1.test.ts src/test/roundLedgerV1.test.ts src/test/roundLedgerReconciliationV1.test.ts src/test/implementationRecoveryRoundLedgerV1.test.ts src/test/reviewPartialScopeV1.test.ts src/test/reviewPartialScopeRoutingV1.test.ts src/test/recommendationCasesV1.test.ts src/test/reviewActionsUnchangedTreeGuard.test.ts src/test/claudeUsageLimitV1.test.ts src/test/quota.test.ts src/test/kimiQuotaClassificationV1.test.ts src/test/cliFailureClassification.test.ts src/test/devpassContractV1.test.ts src/test/cliAgentRunnerOutput.test.ts src/test/cliRetryEvidence.test.ts src/test/cliExitDiagnosticsV1.test.ts src/test/clineReceiptAttemptV1.test.ts src/test/planWritersCarryEvidenceV1.test.ts src/test/acceptPlanItemNarrowingCommandV1.test.ts src/test/settleChecklistItemV1.test.ts src/test/reconcilePlanChecklistCommand.test.ts src/test/decideOpenPlanItemsV1.test.ts src/test/handoffGuidanceV1.test.ts src/test/ownerPlanDecisionCommandV1.test.ts src/test/reviewReadinessBlockers.test.ts src/test/ownerEvidenceVerdictV1.test.ts src/test/ownerEvidenceV1.test.ts src/test/notificationTaskNamingScannerV1.test.ts src/test/workAdmissionRouteInventoryV1.test.ts src/test/workflowDecisionGatingInventoryV1.test.ts";
+
+const RUN_009_VERIFICATION = [
+  "",
+  "This command ran against the post-edit source state: **1248 passed, 0 failed.**",
+  "",
+  `\`${RUN_009_COMMAND}\``,
+  "",
+  "- `pnpm run check-types` passed.",
+  "- `pnpm run lint` gave 0 errors (warnings only).",
+  "- `pnpm run verify:notification-task-naming` and `pnpm run verify:toast-allowlist` passed.",
+  "- The full suite was not run; it runs before Publish.",
+  "",
+  "Checks still for you (details are in the plan's manual hand-off):",
+  "",
+  "- **The full `pnpm run verify` result (HIGH):** look for it under \"Commands that ran\" in `publish-review.md`.",
+  "- **The verified count after \"Accept this narrowing\" (HIGH):** it should not drop.",
+  "- **A real Claude Code limit message (LOW):** it should name the limit and reset time.",
+  "- **The new refusal card in a real window (LOW):** \"Add the N changed files and run the review\" should start a review that includes them.",
+];
+
+const RUN_009_CLAIMS: ReadonlyArray<readonly [string, string]> = [
+  ["Add a fixture folder under `src/test/fixtures/` with the 'Files Changed' section from `.ensemble/2026-12-23_task_1/runs/009-claude-cli-impl.md` and the 66 paths from the `caf7f583…` row of that task's `task-progress.json`.", "`src/test/fixtures/grouped-files-changed-2026-12-23/`, read by `src/test/groupedFilesChangedReportV1.test.ts`"],
+  ["Create `src/test/groupedFilesChangedReportV1.test.ts` asserting that the fixture yields no path starting with `**`, and covering a label-only bullet, a bold path, `__init__.py` and a description mentioning `foo()`.", "`src/test/groupedFilesChangedReportV1.test.ts`"],
+  ["Add tests that a labelled bullet naming only `src/test/` has no usable path, that a rejected-only report still reports a problem when a description mentions `editor.tabSize`, and that a labelled report matching nothing isn't newly rejected.", "`src/test/groupedFilesChangedReportV1.test.ts`"],
+  ["Add tests that the fixture attributes 37 files and leaves 29 unattributed, that `package.json` matches the root file, and that an ambiguous name matches nothing.", "`src/test/groupedFilesChangedReportV1.test.ts`"],
+  ["Add tests for each of the three reasons, the rebuilt general sentence, no sentence when at least one file matched, and no sentence when only a lockfile is unmatched.", "`src/test/groupedFilesChangedReportV1.test.ts`, `src/test/roundLedgerV1.test.ts`"],
+  ["Add tests that more than 40 files keeps 'Add' recommended and states the limit, and that the existing partial-scope decision test reports 40 of 66 when adding 66 and keeps today's wording when adding 10.", "`src/test/reviewActionsUnchangedTreeGuard.test.ts`, `src/test/reviewPartialScopeV1.test.ts`"],
+  ["Add tests that an unproven ledger with unattributed files offers 'Add' with the warning, and one with none keeps today's card.", "`src/test/reviewActionsUnchangedTreeGuard.test.ts`"],
+  ["Add tests for the text-mode error event, a weekly limit, and the phrase appearing earlier in output with a different last line (not a usage limit).", "`src/test/claudeUsageLimitV1.test.ts`"],
+  ["Add tests: warning plus another error gives the other error; warning alone is shown; warning with exit code 0 and normal output still completes.", "`src/test/claudeUsageLimitV1.test.ts`"],
+  ["Add tests (`ownerPlanDecisionCommandV1`, `settleChecklistItemV1`): accepting this card's option excludes the ticked item; one found and one missing item give both statements; a missing item is never described as excluded.", "`src/test/ownerPlanDecisionCommandV1.test.ts`, `src/test/settleChecklistItemV1.test.ts`"],
+  ["Add a test looping over the shared word list, checking each verb form with a negation gives no verdict.", "`src/test/ownerEvidenceVerdictV1.test.ts`, \"every verb form with a negation gives no verdict\""],
+  ["Add tests: an excluded step with nothing left gives no line; an excluded owner-evidence item with open work left still gives the line; a line naming no step; a call with no plan text.", "`src/test/ownerEvidenceVerdictV1.test.ts`, \"a step the plan left out\""],
+];
+
+void describe("which counts belong to which command", () => {
+  void it("the recorded run with the counts on the line above the command counts for all 12 items", () => {
+    const plan = ["<!-- ensemble:implementation-checklist -->", ...RUN_009_CLAIMS.map(([item]) => `- [x] ${item}`)].join("\n");
+    const summary = report(
+      RUN_009_CLAIMS.map(([item, evidence]) => `- ${item} — done <!-- ensemble:retroactive --> — ${evidence}`),
+      RUN_009_VERIFICATION
+    );
+    assert.equal(RUN_009_CLAIMS.length, 12);
+    for (const [item] of RUN_009_CLAIMS) {
+      const diagnosis = diagnoseApplicablePassingTestReportForItemV1(plan, item, summary);
+      assert.equal(diagnosis.kind, "applicable", `${item}: ${JSON.stringify(diagnosis)}`);
+      assert.equal(diagnosis.kind === "applicable" ? diagnosis.report.passed : 0, 1248);
+    }
+  });
+
+  const A = "pnpm run test:unit -- src/test/gitIndexLockV1.test.ts";
+  const B = "pnpm run test:unit -- src/test/scheduler.test.ts";
+  const claims = [
+    `- ${GIT_LOCK_ITEM} — done — test: gitIndexLockV1.test.ts`,
+    `- ${CRON_ITEM} — done — test: scheduler.test.ts`,
+  ];
+  const counted = (verification: string[]): boolean[] => {
+    const summary = report(claims, [...verification, "Post-edit source state."]);
+    return [GIT_LOCK_ITEM, CRON_ITEM].map((item) => getApplicablePassingTestReportForItemV1(PLAN, item, summary) !== undefined);
+  };
+  const PASS = "12 passed, 0 failed";
+  const FAIL = "11 passed, 1 failed";
+
+  void it("one command and one set of counts pair up whichever comes first", () => {
+    for (const lines of [(c: string) => [`- ${c}`, `- \`${A}\``], (c: string) => [`- \`${A}\``, `- ${c}`]]) {
+      assert.deepEqual(counted(lines(PASS)), [true, false]);
+      assert.deepEqual(counted(lines(FAIL)), [false, false]);
+    }
+  });
+
+  void it("two commands with one set between them: neither gets it", () => {
+    for (const counts of [PASS, FAIL]) {
+      const summary = report(claims, [`\`${A}\``, counts, `\`${B}\``, "Post-edit source state."]);
+      for (const item of [GIT_LOCK_ITEM, CRON_ITEM]) {
+        const diagnosis = diagnoseApplicablePassingTestReportForItemV1(PLAN, item, summary);
+        assert.deepEqual(diagnosis, { kind: "not-applicable", reason: "the counts can't be matched to one command" });
+      }
+    }
+  });
+
+  void it("counts written before each of two commands: neither gets the other's", () => {
+    for (const counts of [PASS, FAIL]) {
+      assert.deepEqual(counted([counts, `\`${A}\``, PASS, `\`${B}\``]), [false, false]);
+    }
+  });
+
+  void it("counts written after each of two commands go to their own command", () => {
+    assert.deepEqual(counted([`\`${A}\``, PASS, `\`${B}\``, FAIL]), [true, false]);
+    assert.deepEqual(counted([`- \`${A}\` — ${PASS}`, `- \`${B}\` — ${FAIL}`]), [true, false]);
+  });
+
+  void it("two commands on one line with one set of counts: neither gets it", () => {
+    assert.deepEqual(counted([`- \`${A}\` and \`${B}\` — ${PASS}`]), [false, false]);
+    assert.deepEqual(counted([`- \`${A}\` — ${PASS}; \`${B}\` — ${PASS}`]), [true, true]);
+  });
+
+  void it("a test command never takes the counts of another listed command, which keeps them", () => {
+    for (const counts of [PASS, FAIL]) {
+      const lines = [`- \`${A}\``, `- \`make check\` — ${counts}`];
+      assert.deepEqual(counted(lines), [false, false]);
+      const summary = report([`- ${GIT_LOCK_ITEM} — done — passed under \`make check\``], [...lines, "Post-edit source state."]);
+      assert.equal(getApplicablePassingTestReportForItemV1(PLAN, GIT_LOCK_ITEM, summary) !== undefined, counts === PASS);
+    }
+  });
+
+  void it("a run said to be before the edit is not a set of counts", () => {
+    assert.deepEqual(counted([`\`${A}\``, `Before the edit: ${PASS}`]), [false, false]);
+    assert.deepEqual(counted([`\`${A}\``, `Before the edit: ${FAIL}`, PASS]), [true, false]);
+  });
+});
+
+void describe("counts beside a re-run note or a quoted phrase", () => {
+  const A = "pnpm run test:unit -- src/test/gitIndexLockV1.test.ts";
+  const BOTH = `${A} src/test/scheduler.test.ts`;
+  const STATED = "Run on the post-edit source state";
+  const counted = (verification: string[]): boolean =>
+    getApplicablePassingTestReportForItemV1(
+      PLAN,
+      GIT_LOCK_ITEM,
+      report([`- ${GIT_LOCK_ITEM} — done — test: gitIndexLockV1.test.ts`], verification)
+    ) !== undefined;
+
+  void it("a failing result on a later line fails the command it follows", () => {
+    for (const later of [
+      "Re-run of the same command: 30 passed, 2 failed",
+      "2 failed afterwards",
+      "- Re-run: 30 passed, 2 failed",
+      "`gitIndexLockV1.test.ts` again: 30 passed, 2 failed",
+    ]) {
+      assert.equal(counted([STATED, `\`${A}\`: 31 passed, 0 failed`, later]), false, later);
+      assert.equal(counted([STATED, `- \`${A}\` — 31 passed, 0 failed`, "- `pnpm run lint` passed.", later]), false, later);
+    }
+    assert.equal(counted([STATED, `\`${A}\``, "31 passed, 0 failed", "2 failed afterwards"]), false);
+  });
+
+  void it("a later failure said to be before the edit, or a later clean line, changes nothing", () => {
+    for (const later of ["Before the edit: 30 passed, 2 failed", "Re-run: 31 passed, 0 failed"]) {
+      assert.equal(counted([STATED, `\`${A}\`: 31 passed, 0 failed`, later]), true, later);
+    }
+  });
+
+  void it("a lint or type-check command keeps its own counts, whatever word it starts with", () => {
+    for (const command of ["ruff check src", "poetry run mypy src", "turbo run lint", "uv run ruff check", "make check"]) {
+      assert.equal(counted([STATED, `- \`${A}\``, `- Then I ran \`${command}\`: 10 passed, 0 failed`]), false, command);
+    }
+  });
+
+  void it("a failing run is not dropped because its line mentions the time before the change", () => {
+    const later = "- The new tests alone: 5 passed, 0 failed";
+    for (const result of [
+      "30 passed, 2 failed (those 2 failed before this change too)",
+      "30 passed, 2 failed, unlike before the change",
+      "30 passed, 2 failed before this change",
+      "unlike before the change, 30 passed, 2 failed",
+    ]) {
+      assert.equal(counted([STATED, `- \`${A}\`: ${result}`, later]), false, result);
+      assert.equal(counted([STATED, `- \`${A}\``, `  ${result}`, later]), false, result);
+      assert.equal(counted([STATED, `- \`${A}\``, `- ${result}`, later]), false, result);
+      assert.equal(counted([STATED, `\`${A}\`: 31 passed, 0 failed`, result]), false, result);
+    }
+  });
+
+  void it("a command whose own line sets a failure aside is lent no other counts", () => {
+    for (const result of ["Before the fix, 2 failed.", "an earlier run had 2 failed before the fix"]) {
+      assert.equal(counted([STATED, `- \`${A}\`: ${result}`, "- The new tests alone: 5 passed, 0 failed"]), false, result);
+    }
+  });
+
+  void it("the last result of a command that was run again decides", () => {
+    const pass = `\`${A}\`: 31 passed, 0 failed`;
+    const rerun = (counts: string): string => `Ran \`${A}\` once more: ${counts}`;
+    assert.equal(counted([STATED, pass, rerun("30 passed, 2 failed")]), false);
+    assert.equal(counted([STATED, `\`${A}\`: 30 passed, 2 failed`, rerun("32 passed, 0 failed")]), true);
+    for (const later of ["- Re-running it gave 30 passed, 2 failed", "- Re-ran it: 30 passed, 2 failed", "- Reran: 2 failed"]) {
+      assert.equal(counted([STATED, `- ${pass}`, later]), false, later);
+    }
+  });
+
+  void it("a failing result written inside backticks still fails the run", () => {
+    const later = "- The new tests alone: 5 passed, 0 failed";
+    for (const lines of [
+      [`- \`${A}\`: \`30 passed, 2 failed\``, later],
+      [`- \`${A}\``, "- `30 passed, 2 failed`", later],
+      [`- \`${A}\`: \`# pass 30\`, \`# fail 2\``, later],
+      [`- \`${A}\`: 31 passed, 0 failed`, "- Re-running it gave `30 passed, 2 failed`"],
+    ]) {
+      assert.equal(counted([STATED, ...lines]), false, lines.join(" / "));
+    }
+  });
+
+  void it("passing results written inside backticks count and are never a command", () => {
+    for (const lines of [
+      [`- \`${A}\` — \`32 passed, 0 failed\``],
+      [`- \`${A}\`: \`# pass 32\`, \`# fail 0\``],
+      [`- \`${A}\`: \`ℹ pass 32\` \`ℹ fail 0\``],
+      [`\`${A}\``, "`1 test passed, 0 failed`"],
+      [`- \`${A}\``, "- `Tests: 32 passed, 0 failed, 32 total`"],
+      [`- \`${A}\``, "- `32 passed (32)`, `0 failed in 1.25s`"],
+    ]) {
+      assert.equal(counted([STATED, ...lines]), true, lines.join(" / "));
+    }
+    for (const lines of [["`32 passed, 0 failed`"], [`\`${A}\``, "`pnpm run lint`: `32 passed, 0 failed`"]]) {
+      assert.equal(counted([STATED, ...lines]), false, lines.join(" / "));
+    }
+  });
+
+  void it("a quoted result with any other word is still read as a result", () => {
+    const later = "- The new tests alone: 5 passed, 0 failed";
+    for (const result of [
+      "30 passed, 2 failed, 1 error",
+      "2 failed, 30 passed, 1 warning in 1.2s",
+      "30 passed; 2 failed; 0 ignored",
+      "30 passed, 2 failed, 1 flaky",
+      "test result: FAILED. 30 passed; 2 failed",
+      "# pass 30, # fail 2, # duration_ms 812",
+      "30/32 passed, 2 failed, 1 warning",
+      "2 failed, 30 passed (gitIndexLockV1.test.ts)",
+    ]) {
+      assert.equal(counted([STATED, `- \`${A}\`: \`${result}\``, later]), false, result);
+      assert.equal(counted([STATED, `- \`${A}\``, `- \`${result}\``, later]), false, result);
+    }
+    for (const result of [
+      "32 passed, 0 failed, 1 warning",
+      "32 passed, 0 failed, 0 errors",
+      "32 passed, 0 failed, 1 deselected",
+      "test result: ok. 32 passed; 0 failed; 0 ignored",
+      "# pass 32, # fail 0, # duration_ms 812",
+      "32/32 passed, 0 failed, 1 warning",
+      "32 passed, 0 failed (gitIndexLockV1.test.ts)",
+      "gitIndexLockV1.test.ts: 32 passed, 0 failed",
+    ]) {
+      assert.equal(counted([STATED, `- \`${A}\`: \`${result}\``]), true, result);
+      assert.equal(counted([STATED, `- \`${A}\``, `  \`${result}\``]), true, result);
+      assert.equal(counted([STATED, `\`${A}\``, "", `\`${result}\``]), true, result);
+    }
+  });
+
+  void it("a quoted result that starts with a path or tool name is still read as a result", () => {
+    const later = "- The new tests alone: 5 passed, 0 failed";
+    for (const result of [
+      "src/test/gitIndexLockV1.test.ts: 30 passed, 2 failed",
+      "src/test/gitIndexLockV1.test.ts (32 tests | 2 failed)",
+      "out/test/gitIndexLockV1.test.js: 2 failed",
+      "tests/unit: 30 passed, 2 failed",
+      "tests/unit: passed: 30, failed: 2",
+      "cargo test: 30 passed; 2 failed",
+      "node --test: 30 passed, 2 failed",
+      "node --test: # pass 30, # fail 2",
+    ]) {
+      assert.equal(counted([STATED, `- \`${A}\`: \`${result}\``, later]), false, result);
+      assert.equal(counted([STATED, `- \`${A}\``, `- \`${result}\``, later]), false, result);
+    }
+    for (const result of [
+      "src/test/gitIndexLockV1.test.ts: 32 passed, 0 failed",
+      "out/test/gitIndexLockV1.test.js (32 tests): 32 passed, 0 failed",
+      "node --test: 32 passed, 0 failed",
+    ]) {
+      assert.equal(counted([STATED, `- \`${A}\`: \`${result}\``]), true, result);
+    }
+  });
+
+  void it("a command whose flag or file name holds a number after 'fail' is still a command", () => {
+    for (const command of [
+      "uv run pytest --max-fail 2 src/test/gitIndexLockV1.test.ts",
+      "tsx src/test/fail2.test.ts src/test/gitIndexLockV1.test.ts",
+    ]) {
+      assert.equal(counted([STATED, `- \`${command}\``, "- 32 passed, 0 failed"]), true, command);
+    }
+  });
+
+  void it("a list item about another, wider run does not fail the command above it", () => {
+    for (const later of [
+      "- A wider run of 2,351 tests ran earlier in the round: 2,350 passed, 1 failed. Fixed since.",
+      "- **Wider run:** 878 passed, 1 failed.",
+      "- A 17-file regression run: 402 ran. 400 passed; the 2 failures now pass.",
+    ]) {
+      assert.equal(counted([STATED, `- \`${A}\` — 31 passed, 0 failed.`, later]), true, later);
+    }
+  });
+
+  void it("a quoted phrase on the counts line leaves the counts to the only test command", () => {
+    for (const line of [
+      "Result on the `post-edit source state`: 32 passed, 0 failed.",
+      "`post-edit source state`: 32 passed, 0 failed.",
+      "Result of the `post-edit test run`: 32 passed, 0 failed, post-edit source state.",
+    ]) {
+      assert.equal(counted([`\`${A}\``, "", line]), true, line);
+      assert.equal(counted([line, "", `\`${A}\``]), true, line);
+      assert.equal(counted([`\`${A}\``, "", line.replace("0 failed", "1 failed")]), false, line);
+    }
+  });
+
+  void it("a line about a file the command names leaves the counts to that command", () => {
+    const line = "`scheduler.test.ts` included: 32 passed, 0 failed, post-edit source state.";
+    assert.equal(counted([`\`${BOTH}\``, line]), true);
+    assert.equal(counted([line, `\`${BOTH}\``]), true);
+  });
+
+  void it("per-file counts under one command still count for their own files", () => {
+    const lines = [
+      STATED,
+      `- \`${BOTH}\``,
+      "- `gitIndexLockV1.test.ts`: 10 passed, 0 failed",
+      "- `scheduler.test.ts`: 22 passed, 0 failed",
+    ];
+    assert.equal(counted(lines), true);
+  });
+
+  void it("another command's counts are still not lent, wherever it is named on the line", () => {
+    for (const line of ["Ran `make check`: 12 passed, 0 failed", "12 passed, 0 failed under `make check`"]) {
+      assert.equal(counted([STATED, `- \`${A}\``, `- ${line}`]), false, line);
+    }
+  });
+
+  void it("a note that an earlier run failed does not fail the run reported above it", () => {
+    for (const later of [
+      "- An earlier run of the same files failed 1 test; the run above passes.",
+      "- A first run of `gitIndexLockV1.test.ts` failed 2 of 4. I fixed the fixture.",
+    ]) {
+      assert.equal(counted([STATED, `- \`${A}\` — 31 passed, 0 failed`, later]), true, later);
+    }
+  });
+
+  void it("a sentence about an earlier run does not take away the counts on the same line", () => {
+    for (const aside of [
+      "Before that change, 11 tests failed.",
+      "An earlier broader run had 2 failed.",
+    ]) {
+      assert.equal(counted([STATED, `- \`${A}\` — 31 passed, 0 failed. ${aside}`]), true, aside);
+    }
+    assert.equal(counted([STATED, `- \`${A}\` — 31 passed, 0 failed. That run was before the fix.`]), false);
+  });
+
+  void it("a result on a list item's continuation line belongs to the command in that item", () => {
+    const result = (counts: string): string[] => [
+      STATED,
+      "- Test command:",
+      `  \`${A}\``,
+      `  Result: ${counts}.`,
+      "- Neighbouring suites: 95/95 passed.",
+    ];
+    assert.equal(counted(result("31 passed, 0 failed")), true);
+    assert.equal(counted(result("30 passed, 1 failed")), false);
+    const B = "pnpm run test:unit -- src/test/scheduler.test.ts";
+    assert.equal(counted([STATED, "- Tests:", "  12 passed, 0 failed", `  \`${A}\``, "  13 passed, 0 failed", `  \`${B}\``]), false);
+  });
+
+  void it("a command mentioned after the named test files does not take their counts", () => {
+    const line = "- Ran `gitIndexLockV1.test.js` via a script, reverted after (`git diff --stat package.json` is clean) — 217/217 tests pass, 0 failures.";
+    assert.equal(counted([STATED, line]), true);
+  });
+
+  void it("counts between two quoted file names are read", () => {
+    const line = "Targeted run (`gitIndexLockV1.test.js`, `scheduler.test.js`): 77/77 pass, 0 fail — includes the new `case` row.";
+    assert.equal(counted([STATED, `- ${line}`]), true);
+  });
+
+  void it("pass and fail numbers on neighbouring lines are one set", () => {
+    assert.equal(counted([STATED, `\`${A}\``, "32 passing", "0 failing"]), true);
+    assert.equal(counted([STATED, `\`${A}\``, "32 passing", "1 failing"]), false);
+  });
+
+  void it("'no failures on final source' is a statement, not a negated one", () => {
+    assert.ok(statesRunAfterEditV1("32 passed, no failures on final source"));
+    assert.equal(statesRunAfterEditV1("no final run was made"), false);
+  });
+});
+
+void describe("a plain 'after the edit' statement", () => {
+  const COMMAND = "pnpm run test:unit -- src/test/gitIndexLockV1.test.ts";
+  const claim = [`- ${GIT_LOCK_ITEM} — done — test: gitIndexLockV1.test.ts`];
+  const diagnose = (line: string) =>
+    diagnoseApplicablePassingTestReportForItemV1(PLAN, GIT_LOCK_ITEM, report(claim, [line]));
+  const filler = "the suite covers lock capture and release ".repeat(40);
+
+  void it("the line from runs/017 counts", () => {
+    const line = `- \`${COMMAND}\` — 32 passed, 0 failed, on the source after this edit.`;
+    assert.ok(statesRunAfterEditV1(line));
+    assert.equal(diagnose(line).kind, "applicable");
+  });
+
+  void it("accepts the other plain phrases", () => {
+    for (const phrase of ["after the last change", "after these fixes", "post-edit source state", "final source"]) {
+      assert.ok(statesRunAfterEditV1(`12 passed, 0 failed, ${phrase}`), phrase);
+    }
+  });
+
+  void it("a long line is accepted with the statement at the start, middle or end, and so is its stored text", () => {
+    const result = `\`${COMMAND}\` — 12 passed, 0 failed`;
+    for (const line of [
+      `- After the last change: ${result}; ${filler}`,
+      `- ${result}; ${filler}; run after the last change; ${filler}`,
+      `- ${result}; ${filler}; run after the last change.`,
+    ]) {
+      assert.ok(line.length > 1000);
+      const diagnosis = diagnose(line);
+      assert.equal(diagnosis.kind, "applicable", JSON.stringify(diagnosis));
+      if (diagnosis.kind === "applicable") {
+        assert.ok(diagnosis.report.sourceState.length <= 1000);
+        assert.ok(statesRunAfterEditV1(diagnosis.report.sourceState), diagnosis.report.sourceState);
+      }
+    }
+  });
+
+  void it("refuses a negated phrase and anything said to be before the edit, also on a long line", () => {
+    for (const phrase of [
+      "not run after the last change",
+      "this is not the post-edit source state",
+      "run before the edit, post-edit source state pending",
+    ]) {
+      assert.equal(statesRunAfterEditV1(`12 passed, 0 failed; ${phrase}`), false, phrase);
+      assert.equal(diagnose(`- \`${COMMAND}\` — 12 passed, 0 failed; ${filler}; ${phrase}`).kind, "not-applicable", phrase);
+    }
+  });
+
+  void it("shows the reason when the statement's clause is too long to store", () => {
+    const diagnosis = diagnose(`- \`${COMMAND}\` — 12 passed, 0 failed; ${filler} run after the last change`);
+    assert.equal(diagnosis.kind, "not-applicable");
+    assert.match(diagnosis.kind === "not-applicable" ? diagnosis.reason : "", /too long to store/);
   });
 });

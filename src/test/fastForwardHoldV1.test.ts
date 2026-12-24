@@ -444,7 +444,10 @@ void describe("improveReviewScore — unproducible test evidence (bugs4 item 11)
       review: () => Promise.resolve(CLEAN),
       preLoopEvidence: { zeroFixableEvidence: true, planIncomplete: true },
       cleanReviewNeverApplies: true,
-      buildMandateCannotProgress: () => "5 built items are waiting only for a passing test report",
+      buildMandateCannotProgress: () => ({
+        kind: "test-evidence-unproducible",
+        detail: "5 built items are waiting only for a passing test report",
+      }),
       maxAttempts: 5,
     });
     assert.equal(applies, 0);

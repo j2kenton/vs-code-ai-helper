@@ -171,7 +171,12 @@ export interface ImproveReviewScoreResult {
 
 /** Why Fast Forward stopped dispatching rounds without being paused or stalled. */
 export interface FastForwardHoldV1 {
-  kind: "pending-decision" | "clean-review" | "no-change-decision" | "test-evidence-unproducible";
+  kind:
+    | "pending-decision"
+    | "clean-review"
+    | "no-change-decision"
+    | "test-evidence-unproducible"
+    | "test-evidence-unconfirmed";
   detail: string;
 }
 
@@ -257,10 +262,10 @@ export async function improveReviewScore(options: {
   cleanReviewNeverApplies?: boolean;
   /**
    * bugs4 item 11: asked when a review had no task-fixable blockers but the plan still shows open
-   * items (a build mandate). A string means the only hold is test evidence no editing round can
-   * produce, so the run stops instead of dispatching an Apply Review that changes nothing.
+   * items (a build mandate). A hold means the only thing left is test evidence another editing
+   * round would not change, so the run stops instead of dispatching one.
    */
-  buildMandateCannotProgress?: () => Promise<string | undefined> | string | undefined;
+  buildMandateCannotProgress?: () => Promise<FastForwardHoldV1 | undefined> | FastForwardHoldV1 | undefined;
   token?: vscode.CancellationToken;
   /** Maximum apply/review cycles for this run. */
   maxAttempts?: number;
@@ -408,7 +413,7 @@ export async function improveReviewScore(options: {
           paused: false,
           escalationDeferred,
           zeroFixableSuccess: false,
-          held: { kind: "test-evidence-unproducible", detail: cannotProgress },
+          held: cannotProgress,
         };
       }
     }

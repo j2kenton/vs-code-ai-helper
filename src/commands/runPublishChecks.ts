@@ -1148,11 +1148,14 @@ export async function runPublishChecks(
                   }
                 }
                 const fixPlan = planPublishChecksFixV1(failedChecks);
+                // Lint or type errors have a recommended fix, so nothing is left to choose between.
+                const fixIsRecommended =
+                  !hasContradictedPlanWork && fixPlan.recommended === "fix" && fixPlan.fixLabel !== undefined;
                 const failureNotice =
                   `Publish checks found issues:\n${describePublishChecksFailureDetailV1(result) || result.summary}\n` +
                   (hasContradictedPlanWork
                     ? 'A checked plan item is contradicted by a failing check; return to Implementation to address the missing behavior.'
-                    : 'Choose the next action based on what failed.') +
+                    : fixIsRecommended ? '' : 'Choose the next action based on what failed.') +
                   (associationReport ? `\n\n${associationReport}` : "") +
                   (openPlanItemsSentence ? `\n\n${openPlanItemsSentence}` : "");
                 recordStageActionTerminalOutcomeV1(taskFolderUri.fsPath, {
@@ -1194,16 +1197,19 @@ export async function runPublishChecks(
                   label: "Back to Implementation",
                   command: "vs-code-ai-helper.setTaskStage",
                   args: [{ taskFolderPath: taskFolderUri.fsPath, stage: "impl" }],
+                  consequence: "Moves the task back to Implementation. Fits when work is missing.",
                 };
                 const fixOption = fixPlan.fixLabel === undefined ? undefined : {
                   label: fixPlan.fixLabel,
                   command: "vs-code-ai-helper.runLintingFixes",
                   args: [{ taskFolderPath: taskFolderUri.fsPath }],
+                  consequence: "Starts a round that fixes the failing checks. Fits when nothing is left to build.",
                 };
                 const recommendedAction =
-                  !hasContradictedPlanWork && fixPlan.recommended === "fix" && fixOption
-                    ? fixOption
-                    : backToImplementation;
+                  fixIsRecommended && fixOption ? fixOption : backToImplementation;
+                // For any other failure the card leaves the choice open, so it names no next step.
+                const choiceIsOpen = !hasContradictedPlanWork && !fixIsRecommended;
+                const openChoiceReason = "Which option fits depends on what failed.";
                 if (!environmentFailure) {
                   const recoveryCard = await offerActionInChatV1({
                     taskFolderPath: taskFolderUri.fsPath,
@@ -1211,14 +1217,21 @@ export async function runPublishChecks(
                     actionLabel: recommendedAction.label,
                     command: recommendedAction.command,
                     args: recommendedAction.args,
+                    actionConsequence: recommendedAction.consequence,
                     noticeText: failureNotice,
+                    ...(choiceIsOpen
+                      ? {
+                          whyUserNeeded: openChoiceReason,
+                          recommend: { target: "none" as const, reasoning: openChoiceReason },
+                        }
+                      : {}),
                     alternatives: [
                       ...(fixOption ? [recommendedAction === fixOption ? backToImplementation : fixOption] : []),
                       {
                         label: "Run Publish Checks",
                         command: "vs-code-ai-helper.runPublishChecks",
                         args: [{ taskFolderPath: taskFolderUri.fsPath }],
-                        consequence: "Runs the current Publish Checks again without changing the implementation.",
+                        consequence: "Runs the same checks again. Fits when a failure may be a one-off.",
                       },
                     ],
                   });

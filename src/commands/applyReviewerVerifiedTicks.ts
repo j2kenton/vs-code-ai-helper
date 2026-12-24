@@ -1,7 +1,6 @@
 import * as vscode from "vscode";
-import * as crypto from "crypto";
-import * as fs from "fs";
 import * as path from "path";
+import { isTestReportAcceptedNowV1, testReportContentCountsV1 } from "../utils/testReportAcceptanceV1";
 import { TaskInventory } from "../state/taskInventory";
 import { resolveTaskContext } from "../utils/resolveTaskContext";
 import { IncompleteTask } from "../types/incompleteTask";
@@ -21,8 +20,6 @@ import {
   normalizeChecklistItemTextV1,
   getPlanRevisionV1,
   isTestDependentChecklistItemV1,
-  POST_EDIT_STATEMENT_V1,
-  reportCommandCoversTestIdentityV1,
   TEST_EVIDENCE_SATISFYING_COMMAND_HINT_V1,
   countChecklistEvidenceProgressV1,
 } from "../utils/implementationChecklist";
@@ -200,48 +197,6 @@ function resolveWorkspaceRootForTaskV1(folderUri: vscode.Uri): string | undefine
   return containing ?? (folders[0] ? path.resolve(folders[0].uri.fsPath) : undefined);
 }
 
-/**
- * bugs2 Step 21: a test report's captured source snapshot must still match the
- * files it exercised before its result may support reviewer verification.
- * A report is usable only when every declared source file has a captured hash
- * and every hash still matches the working tree. Legacy or partial snapshots
- * cannot establish source applicability, so they remain provisional.
- */
-async function reportSourceStateStillCurrentV1(
-  report: PlanItemTestReportV1,
-  workspaceRoot: string | undefined
-): Promise<boolean> {
-  if (report.sourceFilesTruncated) {
-    return false;
-  }
-  const declared = [...new Set((report.sourceFiles ?? []).map((file) => file.replace(/\\/g, "/").replace(/^\.\//, "")))];
-  const states = report.sourceFileStates ?? [];
-  if (declared.length === 0 || states.length === 0 || !workspaceRoot) {
-    return false;
-  }
-  const stateByPath = new Map(states.map((state) => [state.path.replace(/\\/g, "/").replace(/^\.\//, ""), state]));
-  if (declared.some((file) => !stateByPath.has(file)) || stateByPath.size !== declared.length || states.length !== declared.length) {
-    return false;
-  }
-  for (const state of states) {
-    const absolute = path.resolve(workspaceRoot, state.path);
-    const relative = path.relative(workspaceRoot, absolute);
-    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || !/^[a-f0-9]{64}$/i.test(state.sha256)) {
-      return false;
-    }
-    try {
-      const contents = await fs.promises.readFile(absolute);
-      const current = crypto.createHash("sha256").update(contents).digest("hex");
-      if (current !== state.sha256) {
-        return false;
-      }
-    } catch {
-      return false;
-    }
-  }
-  return true;
-}
-
 export type DeriveVerifiedTicksResultV1 =
   | { readonly kind: "ok"; readonly derivation: VerifiedTicksDerivationV1 }
   | {
@@ -376,18 +331,10 @@ async function gateTestDependentItemsV1(
     const candidateReports = evidenceRecords
       .filter((record) => record.planRevision === planRevision && record.itemKey === itemKey)
       .flatMap((record) => record.testReports ?? [])
-      .filter((report) =>
-        report.passed > 0 &&
-        report.failed === 0 &&
-        // bugs4 item 21: the SAME statement the report parser accepted ("post-edit run", "final
-        // source", a tree fingerprint). A narrower copy here withheld every report the parser had
-        // just accepted when the round wrote "on the final source".
-        POST_EDIT_STATEMENT_V1.test(report.sourceState) &&
-        reportCommandCoversTestIdentityV1(report.command, report.testIdentity)
-      );
+      .filter(testReportContentCountsV1);
     const currentReports: PlanItemTestReportV1[] = [];
     for (const report of candidateReports) {
-      if (!(await reportSourceStateStillCurrentV1(report, workspaceRoot))) {
+      if (!(await isTestReportAcceptedNowV1(report, workspaceRoot))) {
         continue;
       }
       currentReports.push(report);

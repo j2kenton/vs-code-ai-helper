@@ -84,6 +84,11 @@ export function recordOperationTerminalOutcomeV1(operationId: string, outcome: O
   }
 }
 
+/** The outcome already recorded for an operation, if any. */
+export function readOperationTerminalOutcomeV1(operationId: string): OperationTerminalOutcomeV1 | undefined {
+  return terminalOutcomesV1.get(operationId);
+}
+
 /** Drop a recorded outcome (tests, and an operation that never ends). */
 export function forgetOperationTerminalOutcomeV1(operationId: string): void {
   terminalOutcomesV1.delete(operationId);

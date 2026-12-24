@@ -252,7 +252,9 @@ export interface StaleReviewInputV1 {
  */
 export async function staleReviewInputsV1(
   taskFolderPath: string,
-  reviewArtifactPath: string
+  reviewArtifactPath: string,
+  /** Newest record time that belongs to the review; without it the artifact's own file time is used. */
+  latestRecordAtMs?: number
 ): Promise<{
   readonly recorded: boolean;
   readonly stale: readonly StaleReviewInputV1[];
@@ -261,7 +263,7 @@ export async function staleReviewInputsV1(
 }> {
   let reviewedAtMs: number;
   try {
-    reviewedAtMs = (await fs.stat(reviewArtifactPath)).mtimeMs;
+    reviewedAtMs = latestRecordAtMs ?? (await fs.stat(reviewArtifactPath)).mtimeMs;
   } catch {
     return { recorded: false, stale: [], nestedItemsAdded: 0 };
   }

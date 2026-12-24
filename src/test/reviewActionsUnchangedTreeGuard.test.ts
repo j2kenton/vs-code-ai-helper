@@ -17,6 +17,7 @@
 import { getPlanRevisionV1, normalizeChecklistItemTextV1 } from "../utils/implementationChecklist";
 import * as assert from "node:assert/strict";
 import * as cp from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1918,5 +1919,250 @@ void describe("fastForwardReviewWithAI — a preflight-refused initial review st
       wsStub.restore();
       fsBridge.restore();
     }
+  });
+});
+
+// v1 fixes 3, item 6: a review the owner asked for runs after a rejected or failed one.
+void describe("runReviewForFolder — something besides the workspace changed since the last accepted review", () => {
+  // Task folders are ignored by git here, as `.ensemble` usually is, so only the workspace counts.
+  fs.appendFileSync(path.join(REAL_ROOT, ".git", "info", "exclude"), "plans-requested/\n");
+
+  const STAGE = "impl-high-review" as TaskStage;
+  const root: vscode.WorkspaceFolder = { uri: vscode.Uri.file(REAL_ROOT), name: "root", index: 0 };
+  const files = (count: number): string[] => Array.from({ length: count }, (_, i) => `src/file${i}.ts`);
+  const PLAN = "<!-- ensemble:implementation-checklist -->\n- [x] Wire the gate\n";
+  const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 30));
+
+  async function makeReviewedTask(name: string): Promise<string> {
+    const folderPath = path.join(REAL_ROOT, "plans-requested", `${name}-${Math.floor(Math.random() * 1e9)}`);
+    fs.mkdirSync(path.join(folderPath, "runs"), { recursive: true });
+    fs.writeFileSync(path.join(folderPath, "task.md"), "# Task\n\nDo the thing.\n");
+    fs.writeFileSync(path.join(folderPath, "plan.md"), "# Plan\n\n1. Do the thing.\n");
+    fs.writeFileSync(path.join(folderPath, "plan-final.md"), PLAN);
+    fs.writeFileSync(path.join(folderPath, "context-pack.md"), "# Context\n");
+    fs.writeFileSync(
+      path.join(folderPath, "runs", `001-impl-review-scope-rebuild-${STAGE}.md`),
+      "Source: existing tracked scope (17 path(s)); ledger could not prove a complete replacement. "
+    );
+    const reviewPath = path.join(folderPath, "impl-high-review.md");
+    const fingerprint = await computeWorkingTreeFingerprintV1(REAL_ROOT, {
+      excludeAbsolutePaths: [reviewPath, previousVersionUri(vscode.Uri.file(reviewPath)).fsPath],
+    });
+    fs.writeFileSync(
+      reviewPath,
+      `Readiness: 7/10\n\n- Looks fine.\n\n<!-- reviewed-commit: ${REAL_ROOT_HEAD_SHA} -->\n` +
+        `<!-- reviewed-tree-fingerprint: ${fingerprint} -->\n`
+    );
+    await tick();
+    const progress = {
+      taskFolder: path.basename(folderPath),
+      currentStage: "impl",
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      implReviewFiles: files(17),
+      reviewScoreHistory: [
+        { stage: STAGE, score: 7, attemptId: "r1", at: new Date().toISOString(), blockerCount: 0, taskFixableCount: 0 },
+      ],
+      ownership: {
+        metaRoot: path.dirname(folderPath),
+        projectRoot: path.dirname(folderPath),
+        workspaceRoot: REAL_ROOT,
+        boundAt: "2026-01-01T00:00:00.000Z",
+        state: "resolved",
+      },
+    };
+    fs.writeFileSync(path.join(folderPath, "task-progress.json"), JSON.stringify(progress, null, 2));
+    await tick();
+    return folderPath;
+  }
+
+  function editProgress(folderPath: string, extra: Record<string, unknown>): void {
+    const file = path.join(folderPath, "task-progress.json");
+    const progress = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+    fs.writeFileSync(file, JSON.stringify({ ...progress, ...extra }, null, 2));
+  }
+
+  interface Run { invocations: number; cards: number }
+
+  async function dispatch(
+    folderPath: string,
+    reply: "rejected" | "providerError",
+    options: { bypass?: boolean; automationDispatch?: boolean } = {}
+  ): Promise<Run> {
+    const run: Run = { invocations: 0, cards: 0 };
+    const transport: AgentTransportV1 = {
+      runnerId: "stub-review-runner",
+      invoke: (request, output) => {
+        run.invocations += 1;
+        if (reply === "providerError") return Promise.reject(new Error("provider unavailable"));
+        return markdownTransportV1("No verdict line in this reply.\n").invoke(request, output);
+      },
+    };
+    const patches: Patched[] = [
+      patch(modelSelectionModule, "resolveModelForStage", () =>
+        Promise.resolve({ source: "settings", modelId: "claude-cli:sonnet@high" })),
+      patch(modelSelectionModule, "resolveFreshModelForStage", () =>
+        Promise.resolve({ source: "settings", modelId: "claude-cli:sonnet@high" })),
+      stubV1RunnerSelection([transport]),
+      patch(promptTemplatesModule, "renderPromptTemplate", () => Promise.resolve("stub prompt")),
+      patch(runLogModule, "writeRunLog", () => Promise.resolve(undefined)),
+      patch(contextPackModule, "writeContextPack", () =>
+        Promise.resolve(vscode.Uri.file(path.join(folderPath, "context-pack.md")))),
+    ];
+    const chatViewProvider = {
+      askInteraction: (): Promise<void> => {
+        run.cards += 1;
+        return Promise.resolve();
+      },
+    } as unknown as import("../views/chatView").ChatViewProvider;
+    const fsBridge = installFsBridge();
+    const wsStub = installWorkspaceFoldersStub();
+    const recorder = installNotificationRecorder();
+    try {
+      await runReviewForFolder(vscode.Uri.file(REAL_ROOT), vscode.Uri.file(folderPath), root, "impl" as TaskStage, true, {
+        chatViewProvider,
+        skipUnchangedTreeGuard: options.bypass,
+        automationDispatch: options.automationDispatch,
+      });
+    } finally {
+      recorder.restore();
+      wsStub.restore();
+      fsBridge.restore();
+      for (const p of patches.reverse()) { p.restore(); }
+    }
+    return run;
+  }
+
+  const chatText = (folderPath: string): string =>
+    fs.readdirSync(folderPath)
+      .filter((name) => name.startsWith("chat"))
+      .map((name) => fs.readFileSync(path.join(folderPath, name), "utf8"))
+      .join("\n");
+
+  const accept = (folderPath: string): void =>
+    fs.writeFileSync(
+      path.join(folderPath, "review-scope-accepted-v1.json"),
+      JSON.stringify({ stage: STAGE, hash: "h", missingCount: 2, acceptedAt: new Date().toISOString() })
+    );
+
+  const CHANGES: ReadonlyArray<readonly [string, (folderPath: string) => void, RegExp]> = [
+    ["the file list grew from 17 to 81", (f) => editProgress(f, { implReviewFiles: files(81) }), /grew from 17 to 81/],
+    ["a partial scope was accepted", accept, /accepted a partial scope/],
+    [
+      "an item was ticked",
+      (f) => editProgress(f, {
+        planItemOwnerDecisions: [{
+          planRevision: getPlanRevisionV1(PLAN),
+          itemKey: normalizeChecklistItemTextV1("Wire the gate"),
+          itemText: "Wire the gate",
+          source: "owner",
+          at: new Date().toISOString(),
+          formId: "form-1",
+          decision: "tick",
+        }],
+      }),
+      /settled a plan item/,
+    ],
+    [
+      "a test run was recorded",
+      (f) => editProgress(f, {
+        planItemOwnerTestRuns: [{
+          planRevision: getPlanRevisionV1(PLAN),
+          source: "owner",
+          at: new Date().toISOString(),
+          formId: "form-2",
+          command: "pnpm test",
+          exitCode: 0,
+          summary: "ok",
+          itemKeys: [normalizeChecklistItemTextV1("Wire the gate")],
+        }],
+      }),
+      /recorded a test run/,
+    ],
+    ["task.md was edited", (f) => fs.writeFileSync(path.join(f, "task.md"), "# Task\n\nDo more.\n"), /task\.md changed/],
+  ];
+
+  for (const reply of ["rejected", "providerError"] as const) {
+    for (const [name, change, line] of CHANGES) {
+      void it(`after a ${reply} review, the next click still runs when ${name}`, async () => {
+        const folderPath = await makeReviewedTask(reply);
+        change(folderPath);
+        await dispatch(folderPath, reply, { bypass: true });
+        const click = await dispatch(folderPath, reply);
+        assert.ok(click.invocations > 0, "the click runs the review");
+        assert.equal(click.cards, 0);
+        assert.match(chatText(folderPath), line);
+      });
+    }
+
+    void it(`after a ${reply} review with nothing changed, the click gives the card, and so does a second one`, async () => {
+      const folderPath = await makeReviewedTask(`${reply}-nothing`);
+      await dispatch(folderPath, reply, { bypass: true });
+      for (let i = 0; i < 2; i++) {
+        const click = await dispatch(folderPath, reply);
+        assert.deepEqual(click, { invocations: 0, cards: 1 });
+      }
+    });
+  }
+
+  void it("an automatically started review uses its own log, not its earlier ledger row", async () => {
+    const folderPath = await makeReviewedTask("automatic-start");
+    fs.writeFileSync(
+      path.join(folderPath, "review-inputs-v1.json"),
+      JSON.stringify({ "impl-high-review.md": { recordedAtMs: Date.now() - 40, digests: {} } })
+    );
+    editProgress(folderPath, {
+      roundLedger: [{
+        roundId: "round-1",
+        attemptIds: ["r1"],
+        stage: STAGE,
+        mode: "review",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        state: "completed",
+        endedAt: "2026-01-01T00:01:00.000Z",
+      }],
+    });
+    const click = await dispatch(folderPath, "rejected");
+    assert.deepEqual(click, { invocations: 0, cards: 1 });
+  });
+
+  void it("an old review with no record, or no history entry, gives the card", async () => {
+    const old = await makeReviewedTask("no-record");
+    assert.deepEqual(await dispatch(old, "rejected"), { invocations: 0, cards: 1 });
+    const bare = await makeReviewedTask("no-history");
+    editProgress(bare, { reviewScoreHistory: [], implReviewFiles: files(81) });
+    assert.deepEqual(await dispatch(bare, "rejected"), { invocations: 0, cards: 1 });
+  });
+
+  void it("an automatic re-review runs after a new counted report and is skipped without one", async () => {
+    const folderPath = await makeReviewedTask("automatic-rerun");
+    accept(folderPath);
+    assert.deepEqual(await dispatch(folderPath, "rejected", { automationDispatch: true }), { invocations: 0, cards: 0 });
+    fs.writeFileSync(path.join(REAL_ROOT, "plans-requested", "tested.ts"), "export {};\n");
+    const sha256 = createHash("sha256")
+      .update(fs.readFileSync(path.join(REAL_ROOT, "plans-requested", "tested.ts")))
+      .digest("hex");
+    editProgress(folderPath, {
+      planItemEvidence: [{
+        planRevision: getPlanRevisionV1(PLAN),
+        itemKey: normalizeChecklistItemTextV1("Wire the gate"),
+        itemText: "Wire the gate",
+        claims: [],
+        testReports: [{
+          at: new Date().toISOString(),
+          roundId: "e1",
+          testIdentity: "gate.test.ts",
+          command: "node --test gate.test.ts",
+          passed: 2,
+          failed: 0,
+          sourceState: "post-edit source state",
+          sourceFiles: ["plans-requested/tested.ts"],
+          sourceFileStates: [{ path: "plans-requested/tested.ts", sha256 }],
+        }],
+      }],
+    });
+    const run = await dispatch(folderPath, "rejected", { automationDispatch: true });
+    assert.ok(run.invocations > 0);
   });
 });

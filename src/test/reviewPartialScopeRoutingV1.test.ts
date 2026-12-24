@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { after, describe, it } from "node:test";
 import * as vscode from "vscode";
 
+import { resolvePartialReviewScopeV1 } from "../commands/partialScopeDecisionV1";
 import { handleReviewOutcomeV1 } from "../commands/reviewActions";
 import type { TaskActionOutcomeV1 } from "../types/taskActionOutcomeV1";
 import { deactivateNotificationRouter, initNotificationRouter } from "../utils/notificationRouter";
@@ -25,6 +26,8 @@ import { safeRemoveDir } from "./testFsUtils";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const settingsModule = require("../config/settings") as Record<string, unknown>;
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const admissionModule = require("../state/workAdmissionV1") as Record<string, unknown>;
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-partial-scope-route-test-"));
 after(() => {
@@ -187,4 +190,52 @@ void describe("handleReviewOutcomeV1 — a review over a partial scope does not 
     assert.ok(entries.some((e) => e.message.includes("Auto-advancing stage")));
     assert.doesNotMatch(reviewContent, /review-scope/);
   });
+});
+
+// v1 fixes 3, item 6: both answers start the review they promise. The skip flag is what keeps the
+// unchanged-workspace check, and so its "Nothing has changed" card, out of that run.
+void describe("both partial-scope answers start their review on an unchanged workspace", () => {
+  async function answer(action: "accept" | "addAndRereview", delayed: boolean): Promise<unknown[][]> {
+    const folder = fs.mkdtempSync(path.join(ROOT, `answer-${action}-`));
+    const store: MemStore = new Map();
+    const memStore = installMemStore(store);
+    const commands = vscode.commands as unknown as Record<string, unknown>;
+    const originalExecute = commands.executeCommand;
+    const originalBusy = admissionModule.hasLiveWorkAdmissionBestEffortV1;
+    const started: unknown[][] = [];
+    commands.executeCommand = (...args: unknown[]): Promise<void> => {
+      if (args[0] === "vs-code-ai-helper.runReviewWithAI") started.push(args);
+      return Promise.resolve();
+    };
+    let checks = 0;
+    admissionModule.hasLiveWorkAdmissionBestEffortV1 = (): boolean => delayed && checks++ === 0;
+    try {
+      await resolvePartialReviewScopeV1({
+        taskFolderPath: folder,
+        stage: "impl-high-review",
+        action,
+        missingFiles: MISSING,
+        hash: hashMissingFilesV1(MISSING),
+      });
+      const deadline = Date.now() + 10_000;
+      while (started.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return started;
+    } finally {
+      admissionModule.hasLiveWorkAdmissionBestEffortV1 = originalBusy;
+      commands.executeCommand = originalExecute;
+      memStore.restore();
+    }
+  }
+
+  for (const action of ["accept", "addAndRereview"] as const) {
+    for (const delayed of [false, true]) {
+      void it(`${action}${delayed ? " (delayed)" : ""} starts one review that skips the unchanged check`, async () => {
+        const started = await answer(action, delayed);
+        assert.equal(started.length, 1);
+        assert.equal((started[0]![1] as { skipUnchangedTreeGuardV1?: boolean }).skipUnchangedTreeGuardV1, true);
+      });
+    }
+  }
 });

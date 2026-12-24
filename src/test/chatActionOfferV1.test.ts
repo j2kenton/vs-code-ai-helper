@@ -185,6 +185,35 @@ void describe("offerActionInChatV1 (RC7 item 4)", () => {
     });
   }
 
+  for (const label of ["Run Publish Checks", "Request a Publish review"]) {
+    void it(`the "${label}" offer reads as before when it passes no 'why you are needed' text`, async () => {
+      const dir = makeTask(`wording-${label.replace(/\W+/g, "-").toLowerCase()}`);
+      const memento = makeMemento();
+      __extensionContextV1TestOnly.set({
+        subscriptions: [],
+        extensionUri: vscode.Uri.file(ROOT),
+        workspaceState: memento,
+        globalState: memento,
+      } as unknown as vscode.ExtensionContext);
+      try {
+        await withFsBridge(() =>
+          offerActionInChatV1({
+            taskFolderPath: dir,
+            actionLabel: label,
+            command: "vs-code-ai-helper.runPublishChecks",
+            noticeText: "the notification text",
+            taskLabel: "My task",
+          })
+        );
+        const [decision] = new WorkflowDecisionStoreV1(memento).listPending();
+        assert.equal(decision?.whyUserNeeded, `${label} is the next step for My task; choose it here to run it now.`);
+        assert.equal(decision?.options[0]?.consequence, `Runs "${label}" for this task now.`);
+      } finally {
+        __extensionContextV1TestOnly.reset();
+      }
+    });
+  }
+
   void it("returns no action when the decision cannot be posted", async () => {
     const dir = makeTask("offer-no-context");
     __extensionContextV1TestOnly.reset();

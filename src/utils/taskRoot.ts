@@ -15,6 +15,8 @@ const LEGACY_TASK_ROOTS = [LEGACY_DEFAULT_TASK_ROOT, LEGACY_TASK_ROOT];
 export interface TaskRootCandidate {
   /** Absolute path to the root directory */
   absolutePath: string;
+  /** `absolutePath` in its original spelling (Windows lowercases that one). In memory only. */
+  displayPath?: string;
   /** Whether this root is explicitly configured vs defaulted */
   isExplicit: boolean;
   /** Source workspace folder URI, if applicable */
@@ -136,6 +138,7 @@ export function resolveTaskRootCandidates(): TaskRootCandidate[] {
     // Absolute configured root: use as-is, single candidate
     candidates.push({
       absolutePath: normalizePath(configuredRoot),
+      displayPath: path.normalize(configuredRoot),
       isExplicit,
       sourceScopeKey: normalizePath(configuredRoot),
     });
@@ -146,6 +149,7 @@ export function resolveTaskRootCandidates(): TaskRootCandidate[] {
       const resolved = path.join(wsPath, configuredRoot);
       candidates.push({
         absolutePath: normalizePath(resolved),
+        displayPath: path.normalize(resolved),
         isExplicit,
         workspaceFolder: ws.uri,
         sourceScopeKey: normalizePath(wsPath),
@@ -169,6 +173,7 @@ export function resolveTaskRootCandidates(): TaskRootCandidate[] {
       if (!alreadyIncluded) {
         candidates.push({
           absolutePath: legacyNormalized,
+          displayPath: path.normalize(legacyPath),
           isExplicit: false,
           workspaceFolder: ws.uri,
           sourceScopeKey: normalizePath(wsPath),

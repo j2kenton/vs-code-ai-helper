@@ -55,7 +55,20 @@ import {
   takeStageActionTerminalOutcomeV1,
   type TypedStageActionRefusalV1,
 } from "../utils/stageActionRefusalV1";
-import { recordOperationTerminalOutcomeV1, terminalOutcomeFromTaskActionOutcomeV1 } from "../utils/operationEndedLineV1";
+import {
+  readOperationTerminalOutcomeV1,
+  recordOperationTerminalOutcomeV1,
+  terminalOutcomeFromTaskActionOutcomeV1,
+} from "../utils/operationEndedLineV1";
+import {
+  countedRunAwaitsReviewV1,
+  formatTestRunOnlyInstructionV1,
+  listNewlyCountedReportItemsV1,
+  readTestEvidenceSnapshotV1,
+  type TestEvidenceSnapshotV1,
+} from "../utils/testEvidenceStateV1";
+import { captureTestedSourcesV1 } from "../utils/testReportAcceptanceV1";
+import { partitionItemsByNamedCommandV1, POST_OWNER_TEST_RUN_CARD_COMMAND_V1 } from "./ownerTestRunCardV1";
 import {
   describeBreakerFastForwardEndV1,
   describeBreakerStopV1,
@@ -424,6 +437,10 @@ import {
   findBlockingDecisionSinceRunStartV1,
   latestApplyReviewChangedNothingV1,
   unproducibleTestEvidenceHoldV1,
+  describeFastForwardStalledStopV1,
+  describeTestEvidenceOnlyStateV1,
+  unconfirmedTestEvidenceHoldV1,
+  type TestEvidenceOnlyStateV1,
 } from "../utils/fastForwardHoldV1";
 import {
   missingCompletionArtifactsV1,
@@ -614,6 +631,7 @@ import {
   fixRoundIdsSincePreviousReviewV1,
   historyAfterFixCyclesV1,
   resumeReReviewNoticeV1,
+  countedRunReReviewNoticeV1,
   reviewPredatesRoundNeedsFreshReviewV1,
 } from "../utils/plateauFixCycleV1";
 import { offerBusyRefusalChoicesOnceV1 } from "../utils/busyRefusalChoicesV1";
@@ -623,6 +641,7 @@ import {
   reviewWorkspaceChangedSinceV1,
   staleReviewInputsV1,
 } from "../utils/reviewInputsChangedV1";
+import { formatReviewScopeLogV1, lastAcceptedReviewTimesV1, reviewRequestChangedV1 } from "../utils/reviewRequestChangedV1";
 import { buildStaleReviewVerdictTextV1 } from "../utils/staleReviewVerdictV1";
 import { latchingClaimsForRecordV1 } from "../utils/latchingClaimsFromRunLogV1";
 import { measureKimiPromptV1 } from "../utils/kimiReadCapacityV1";
@@ -962,16 +981,84 @@ export async function warnHandOverNotStartedV1(
   );
 }
 
+async function readTestEvidenceForFolderV1(folderUri: vscode.Uri): Promise<TestEvidenceSnapshotV1> {
+  try {
+    const planText = await readTextIfExists(getCanonicalImplementationUri(folderUri));
+    const progress = await readTaskProgressAdvisoryV1(folderUri);
+    if (planText === undefined || !progress) return {};
+    return await readTestEvidenceSnapshotV1(planText, progress, resolveOwnerWorkspace(progress)?.uri.fsPath);
+  } catch {
+    // A failed look changes nothing: the usual wording and path stand.
+    return {};
+  }
+}
+
+/** The stop card for Fast Forward, reading the last review's score and blockers. Best effort. */
+async function postTestEvidenceStopCardV1(
+  folderUri: vscode.Uri,
+  stage: TaskStage,
+  state: TestEvidenceOnlyStateV1
+): Promise<void> {
+  const progress = await readTaskProgressAdvisoryV1(folderUri).catch(() => undefined);
+  const latest = progress?.reviewScoreHistory?.filter((entry) => entry.stage === stage).at(-1);
+  await offerTestEvidenceStopCardV1({
+    folderUri,
+    stage,
+    state,
+    reviewMeetsBar:
+      latest !== undefined &&
+      latest.blockerCount === 0 &&
+      meetsAutoAdvanceThreshold(latest.score, getAutoAdvanceScoreThreshold()),
+    displayName: progress?.displayName,
+  }).catch(() => undefined);
+}
+
+/**
+ * A Fast Forward that stalled, was paused or ran out of attempts without succeeding ends as
+ * "stopped", never "completed", whatever its best score. A result already recorded (such as a
+ * refusal) is kept.
+ */
+export function recordFastForwardStopV1(
+  operationId: string,
+  outcome: {
+    readonly held?: unknown;
+    readonly improved: boolean;
+    readonly zeroFixableSuccess?: boolean;
+    readonly stalled?: boolean;
+    readonly paused?: boolean;
+    readonly attempts: number;
+  },
+  maxAttempts: number,
+  /** The reason a stall's own warning gave, so the ended line agrees with it. */
+  stalledReason?: string
+): void {
+  if (outcome.held || outcome.improved || outcome.zeroFixableSuccess) return;
+  const reason = outcome.paused
+    ? "the task was paused for review"
+    : outcome.stalled
+      ? stalledReason ?? `stalled after ${outcome.attempts} attempt(s) without progress`
+      : `the target was not reached after ${maxAttempts} attempts`;
+  if (readOperationTerminalOutcomeV1(operationId) === undefined) {
+    recordOperationTerminalOutcomeV1(operationId, { state: "stopped", reason });
+  }
+}
+
 /** Posts the manual stage transition used when review automation hands back. */
 export async function offerCompleteStageAndMoveOnInChatV1(
   folderUri: vscode.Uri,
   noticeText: string,
   displayName?: string,
   /** What supports moving on, when `noticeText` reports a problem rather than a reason. */
-  why?: string
+  why?: string,
+  /** Other options on the same card, and which one it recommends. */
+  extra?: Pick<
+    Parameters<typeof offerActionInChatV1>[0],
+    "alternatives" | "actionConsequence" | "recommend" | "whyUserNeeded"
+  >
 ): Promise<Awaited<ReturnType<typeof offerActionInChatV1>>> {
   // v1 fixes item 2: the card leads with what moving on leaves open; the reason stays the offer's own.
-  const summary = await loadMoveOnSummaryV1(folderUri, { recommended: true, why: why ?? noticeText });
+  const recommended = extra?.recommend === undefined || extra.recommend.target === "action";
+  const summary = await loadMoveOnSummaryV1(folderUri, { recommended, why: why ?? noticeText });
   return offerActionInChatV1({
     taskFolderPath: folderUri.fsPath,
     actionLabel: "Complete Stage & Move On",
@@ -982,7 +1069,65 @@ export async function offerCompleteStageAndMoveOnInChatV1(
     recommend: { target: "action", reasoning: noticeText },
     optional: true,
     taskLabel: displayName,
+    ...extra,
   });
+}
+
+/**
+ * The one card for a Fast Forward that stopped with everything built and only test evidence
+ * missing. Moving on is recommended only when the last review meets the threshold with no blockers.
+ */
+export async function offerTestEvidenceStopCardV1(input: {
+  readonly folderUri: vscode.Uri;
+  readonly stage: TaskStage;
+  readonly state: TestEvidenceOnlyStateV1;
+  readonly reviewMeetsBar: boolean;
+  readonly displayName?: string;
+}): Promise<Awaited<ReturnType<typeof offerActionInChatV1>>> {
+  const taskFolderPath = input.folderUri.fsPath;
+  const args = [{ taskFolderPath }];
+  const open = input.state.noCountedRun.length + input.state.notConfirmed.length;
+  const again = input.state.noCountedRun.length > 0
+    ? {
+        label: "Run the tests again",
+        command: "vs-code-ai-helper.applyReviewEditWithAI",
+        args,
+        consequence: "Starts an editing round that runs the open items' tests and reports them, so they can count.",
+      }
+    : {
+        label: "Run the review again",
+        command: "vs-code-ai-helper.runReviewWithAI",
+        args: [{ taskFolderPath, skipUnchangedTreeGuardV1: true }],
+        consequence: "Runs the review again so it can confirm the items whose test runs are already counted.",
+      };
+  const recordable = partitionItemsByNamedCommandV1(input.state.noCountedRun).groups.length > 0;
+  const ownerRan = {
+    label: "I ran the tests myself",
+    command: POST_OWNER_TEST_RUN_CARD_COMMAND_V1,
+    args: [{
+      taskFolderPath,
+      displayName: input.displayName,
+      stage: input.stage,
+      itemTexts: input.state.noCountedRun,
+    }],
+    consequence: "Shows a card where you pick the command you ran and whether it passed. A passing run is recorded as yours.",
+    resumeKind: "unpause" as const,
+  };
+  return offerCompleteStageAndMoveOnInChatV1(
+    input.folderUri,
+    describeTestEvidenceOnlyStateV1(input.state),
+    input.displayName,
+    "Everything in the plan is built.",
+    {
+      actionConsequence:
+        `Moves the task on. ${open} item${open === 1 ? " stays" : "s stay"} unverified; Publish Checks run the project's checks later.`,
+      alternatives: [again, ...(recordable ? [ownerRan] : [])],
+      recommend: input.reviewMeetsBar
+        ? { target: "action", reasoning: "The review meets the threshold with no blockers, and only test evidence is missing." }
+        : { target: { alternativeIndex: 0 }, reasoning: "The review is not yet at the threshold with no blockers." },
+      whyUserNeeded: "Fast Forward stopped with nothing left to build. Choose how to go on.",
+    }
+  );
 }
 
 /** Posts the optional review action after Implementation finishes without scheduling review automation. */
@@ -2811,8 +2956,16 @@ export function buildStayingOnStageNoticeV1(
   progress: { complete: number; total: number },
   excludedSuffix: string,
   countUnverified: boolean,
-  hasOutstandingChecklistItems: boolean = true
+  hasOutstandingChecklistItems: boolean = true,
+  /** Set when everything is built and only test evidence is missing; "build the rest" would be wrong. */
+  testEvidenceOnly?: TestEvidenceOnlyStateV1
 ): string {
+  if (testEvidenceOnly) {
+    return (
+      `Review scored ${score}/10 with no blocking issues. ${describeTestEvidenceOnlyStateV1(testEvidenceOnly)} ` +
+      "Staying on this stage until then."
+    );
+  }
   // The trailing sentence must agree with the qualifier just appended: when
   // the checklist has nothing outstanding (only the latch is unresolved),
   // "build the rest" contradicts the qualifier's own "shows nothing
@@ -6226,7 +6379,8 @@ async function routeReviewOutcomeV1(
               withoutExcludedFromCountV1(progress ?? gateProgress, planChecklistProgress?.excluded ?? 0),
               excludedSuffix,
               checklistCountUnverified,
-              hasOutstandingChecklistItems
+              hasOutstandingChecklistItems,
+              isPlanReviewStage(targetStage) ? undefined : (await readTestEvidenceForFolderV1(folderUri)).state
             )
           );
         }
@@ -7010,7 +7164,8 @@ export async function pauseTaskForExhaustedChainV1(
       label: "Change the model in AI Models",
       consequence:
         `Opens AI Models focused on ${STAGE_DISPLAY_NAMES[stage]} so you can switch providers or models. ` +
-        "Once you've changed it, choose \"Retry now\" (or resume the task) to try again.",
+        "This card stays open: once you've changed it, choose \"Retry now\". " +
+        "It uses your new choice, even if its label still names the old provider.",
       effect: { kind: "command", command: "vs-code-ai-helper.openAiModels", args: [stage] },
     },
     ...(quotaParkRecord?.resetAt !== undefined
@@ -7496,10 +7651,31 @@ export async function runReviewForFolder(
       workspaceRoot.uri.fsPath,
       { excludeAbsolutePaths: [reviewUri.fsPath, previousVersionUri(reviewUri).fsPath] }
     );
-    if (
-      isReviewDispatchAgainstUnchangedTreeV1(existingReviewContent, headSha, currentTreeFingerprint)
-    ) {
-      if (options.automationDispatch || isAutomationDispatchContextV1()) {
+    const unchanged = isReviewDispatchAgainstUnchangedTreeV1(existingReviewContent, headSha, currentTreeFingerprint);
+    const automatic = options.automationDispatch || isAutomationDispatchContextV1();
+    // The workspace is not everything a review reads: an owner answer, a longer file list, an edited
+    // task or a new test report make the same files worth another review.
+    const change = unchanged
+      ? await reviewRequestChangedV1({
+          taskFolderPath: folderUri.fsPath,
+          reviewFilename: path.basename(reviewUri.fsPath),
+          stage: targetStage,
+          progress: runReviewForFolderProgress,
+          workspaceRoot: workspaceRoot.uri.fsPath,
+          isImplementationReview: IMPL_REVIEW_STAGES_V1.includes(targetStage),
+        }).catch(() => undefined)
+      : undefined;
+    const runsForChange = change !== undefined && (!automatic || change.newCountedReport);
+    if (runsForChange && !automatic) {
+      await appendChatMessageV1(folderUri.fsPath, {
+        role: "assistant",
+        text: `The files are the same, but ${change.reason}, so it runs again.`,
+        stage: targetStage,
+        at: new Date().toISOString(),
+      }).catch(() => undefined);
+    }
+    if (unchanged && !runsForChange) {
+      if (automatic) {
         // No human is synchronously attached to this dispatch — a modal
         // here would await a click that never comes and hang the chain.
         // Refuse silently instead, with a notification naming why, rather
@@ -8088,10 +8264,12 @@ export async function runReviewForFolder(
           folderUri,
           "impl-review-scope-rebuild",
           targetStage,
-          `Source: task-owned round ledger; ${ledgerScope.ledgerFiles.length} safe ledger path(s), ${rebuilt.length} tracked path(s).` +
-            (ledgerScope.omittedPaths
-              ? ` ${ledgerScope.omittedPaths} unsafe path(s) omitted.`
-              : "")
+          formatReviewScopeLogV1({
+            source: "ledger",
+            safePaths: ledgerScope.ledgerFiles.length,
+            tracked: rebuilt.length,
+            omittedPaths: ledgerScope.omittedPaths,
+          })
         ).catch(() => undefined);
         if (rebuilt.length === 0) {
           const unattributed = listUnattributedRoundFilesV1(taskProgress.roundLedger);
@@ -8137,7 +8315,7 @@ export async function runReviewForFolder(
           folderUri,
           "impl-review-scope-rebuild",
           targetStage,
-          `Source: existing tracked scope (${ledgerScope.files.length} path(s)); ledger could not prove a complete replacement. ${ledgerScope.reason ?? ""}`
+          formatReviewScopeLogV1({ source: "tracked", tracked: ledgerScope.files.length, reason: ledgerScope.reason })
         ).catch(() => undefined);
       }
       // bugs5 Step 27: compare the scope with everything the task changed, and say so when files are missing.
@@ -11246,6 +11424,23 @@ export async function fastForwardReviewWithAI(
       resumeReReviewNotice = resumeReReviewNoticeV1(targetStage, resumedTreeProvablyUnchanged);
     }
   }
+  // A counted test run the last review never saw: review first, so no Apply Review repeats the work.
+  if (initialContent !== undefined && IMPL_REVIEW_STAGES.includes(targetStage)) {
+    const planText = await readTextIfExists(getCanonicalImplementationUri(resolved.folderUri)).catch(() => undefined);
+    if (
+      planText !== undefined &&
+      (await countedRunAwaitsReviewV1(
+        resolved.folderUri.fsPath,
+        targetStage,
+        planText,
+        resolved.progress,
+        resolveOwnerWorkspace(resolved.progress)?.uri.fsPath
+      ).catch(() => false))
+    ) {
+      initialContent = undefined;
+      if (resumeFromAttempt !== undefined) resumeReReviewNotice = countedRunReReviewNoticeV1(targetStage);
+    }
+  }
   // RC3 item 6 (Step 8): a Publish review can never be dispatched while
   // Publish Checks are stale or missing — `requirePublishChecksFreshnessOrWarnV1`
   // inside `runReviewForFolder` refuses it outright, leaving `reviewUri`
@@ -12072,7 +12267,7 @@ export async function fastForwardReviewWithAI(
                   ((row.outcome?.filesChanged?.length ?? 0) > 0 || row.outcome?.filesChangedUnknown === true)
               );
               const workspaceFolder = vscode.workspace.getWorkspaceFolder(resolved.folderUri);
-              return unproducibleTestEvidenceHoldV1({
+              const unproducible = unproducibleTestEvidenceHoldV1({
                 uncheckedCount: listUncheckedChecklistItemTextsV1(planText, 1).total,
                 provisional: listProvisionalTickedItemsV1(
                   planText,
@@ -12085,6 +12280,24 @@ export async function fastForwardReviewWithAI(
                   resolveAllowedTargetedTestCommandV1(workspaceFolder.uri.fsPath) !== undefined,
                 changedSinceRefusal,
               });
+              if (unproducible !== undefined) {
+                return { kind: "test-evidence-unproducible" as const, detail: unproducible };
+              }
+              const snapshot = await readTestEvidenceForFolderV1(resolved.folderUri);
+              const times = await lastAcceptedReviewTimesV1(
+                resolved.folderUri.fsPath,
+                STAGE_ARTIFACT_FILENAMES[targetStage] ?? "",
+                targetStage,
+                fresh
+              );
+              const unconfirmed = unconfirmedTestEvidenceHoldV1({
+                state: snapshot.state,
+                reviewStartedAtMs: times?.startedAtMs,
+                newestCountedAtMs: snapshot.newestCountedAtMs,
+              });
+              return unconfirmed === undefined
+                ? undefined
+                : { kind: "test-evidence-unconfirmed" as const, detail: unconfirmed };
             } catch {
               // Never block a run on a failed look; the normal path stands.
               return undefined;
@@ -12248,6 +12461,7 @@ export async function fastForwardReviewWithAI(
         `once you've decided how to proceed.${overriddenList.length > 0 ? `\n\n${overriddenList}` : ""}`
     );
   }
+  let ffStalledReasonV1: string | undefined;
   if (outcome.held && outcome.held.kind !== "clean-review") {
     // bugs4 item 25: stopped on purpose before dispatching a round, waiting on
     // the owner. One chat terminal line gives the reason and the way on. A
@@ -12281,6 +12495,13 @@ export async function fastForwardReviewWithAI(
       } catch {
         // The stop line above already told the owner why the run stopped.
       }
+    }
+    if (
+      outcome.held.kind === "test-evidence-unconfirmed" &&
+      !consumeOpenItemsCardPostedSinceV1(resolved.folderUri.fsPath, ffRunStartedAtV1)
+    ) {
+      const { state } = await readTestEvidenceForFolderV1(resolved.folderUri);
+      if (state) await postTestEvidenceStopCardV1(resolved.folderUri, targetStage, state);
     }
   } else if (outcome.improved) {
     NotificationRouter.showInformation(
@@ -12500,10 +12721,27 @@ export async function fastForwardReviewWithAI(
           : ffCoordinatorOutcomeForAdmissionV1 && ffDispatchFailureKindsV1.has(ffCoordinatorOutcomeForAdmissionV1.kind)
           ? `${ffFailedStepV1} failed: ${describeTaskActionFailureV1(ffCoordinatorOutcomeForAdmissionV1)}`
           : "the review did not produce a new, comparable result";
+    // Only a run that failed nothing can be "everything is built": a failed round keeps today's text.
+    const failedRound =
+      ffRunnerFailureV1 !== undefined ||
+      (ffCoordinatorOutcomeForAdmissionV1 !== undefined &&
+        ffDispatchFailureKindsV1.has(ffCoordinatorOutcomeForAdmissionV1.kind));
+    const evidenceOnly =
+      failedRound || !IMPL_REVIEW_STAGES_V1.includes(targetStage)
+        ? undefined
+        : (await readTestEvidenceForFolderV1(resolved.folderUri)).state;
+    if (evidenceOnly) await postTestEvidenceStopCardV1(resolved.folderUri, targetStage, evidenceOnly);
+    ffStalledReasonV1 = evidenceOnly
+      ? describeTestEvidenceOnlyStateV1(evidenceOnly)
+      : `stalled after ${outcome.attempts} attempt(s): ${stalledDetail}`;
     NotificationRouter.showWarning(
-      `Fast Forward Review stopped after ${outcome.attempts} attempt(s): ${stalledDetail}. ` +
-        "Running Fast Forward again continues from here — if the review is clean and plan steps remain, run Implementation to build them; otherwise check the run log for a failed or blocked round." +
-        (targetStage === "publish" ? " Publish manually once you're satisfied, or use Publish Anyway from Commit and Push." : ""),
+      describeFastForwardStalledStopV1({
+        attempts: outcome.attempts,
+        stalledDetail,
+        evidenceOnly,
+        publishSuffix:
+          targetStage === "publish" ? " Publish manually once you're satisfied, or use Publish Anyway from Commit and Push." : "",
+      }),
       undefined,
       undefined,
       undefined,
@@ -12558,6 +12796,7 @@ export async function fastForwardReviewWithAI(
         : undefined
     );
   }
+  recordFastForwardStopV1(op.id, outcome, maxAttempts, ffStalledReasonV1);
     }
   );
   } finally {
@@ -12736,7 +12975,15 @@ async function buildApplyReviewPromptPartsV1(
   }
 
   const artifactPaths = resolveAuthoritativeTaskArtifactPathsV1(folderUri);
+  const currentStage = (await readTaskProgressAdvisoryV1(folderUri).catch(() => undefined))?.currentStage;
   const templateVariables = {
+    testRunOnlyInstruction: formatTestRunOnlyInstructionV1({
+      state: (await readTestEvidenceForFolderV1(folderUri)).state,
+      hasTaskFixableBlocker: parseReviewBlockers(reviewContent).some((blocker) => blocker.resolver === "task-fixable"),
+      hasFailingCheck: (currentStage && IMPL_REVIEW_STAGES_V1.includes(currentStage) ? [currentStage] : IMPL_REVIEW_STAGES_V1)
+        .some((stage) => getMechanicalBlockersForStage(folderUri, stage).length > 0),
+      ownerChoseSuggestions: peekApplyReviewFocusV1(folderUri.fsPath) !== undefined,
+    }),
     contextPack: contextPackContent,
     approvedPlan,
     implementation: implementationNotes,
@@ -16246,21 +16493,10 @@ async function executeImplementationRun(
           }
           if (applicableReports.length > 0) {
             const progressBeforeEvidence = await readTaskProgressAdvisoryV1(folderUri);
-            const sourceFiles = [...new Set([
-              ...(progressBeforeEvidence?.implReviewFiles ?? []),
-              ...bankedAttributedFilesChanged,
-            ].map((file) => file.replace(/\\/g, "/")))];
-            const sourceFileStates = await Promise.all(sourceFiles.slice(0, 100).map(async (file) => {
-              const absolute = path.resolve(workspaceRoot.uri.fsPath, file);
-              const relative = path.relative(workspaceRoot.uri.fsPath, absolute);
-              if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return undefined;
-              try {
-                const contents = await fs.promises.readFile(absolute);
-                return { path: file, sha256: crypto.createHash("sha256").update(contents).digest("hex") };
-              } catch {
-                return undefined;
-              }
-            }));
+            const testedSources = await captureTestedSourcesV1(
+              [...(progressBeforeEvidence?.implReviewFiles ?? []), ...bankedAttributedFilesChanged],
+              workspaceRoot.uri.fsPath
+            );
             await patchTaskProgressStrictV1(folderUri, (current) => {
               const reportsBase = invalidatePlanItemEvidenceForPlanRevisionV1(current, planRevision);
               return applicableReports.reduce((next, entry) => recordPlanItemTestReportV1(next, {
@@ -16275,16 +16511,7 @@ async function executeImplementationRun(
                   passed: entry.report.passed,
                   failed: entry.report.failed,
                   sourceState: entry.report.sourceState,
-                  sourceFiles: sourceFiles.slice(0, 100),
-                  sourceFileStates: sourceFileStates.filter((state): state is { path: string; sha256: string } => state !== undefined),
-                  // A report without hashes for every declared source file
-                  // cannot prove that the tested source is still current.
-                  // Mark both the 100-file cap and individual read failures
-                  // as incomplete so reviewer verification fails closed.
-                  ...(sourceFiles.length > 100 || sourceFiles.length === 0 ||
-                    sourceFileStates.filter((state): state is { path: string; sha256: string } => state !== undefined).length !== Math.min(sourceFiles.length, 100)
-                    ? { sourceFilesTruncated: true }
-                    : {}),
+                  ...testedSources,
                 },
               }), reportsBase);
             });
@@ -16386,6 +16613,16 @@ async function executeImplementationRun(
     // itself down for this one round instead of posting a second surface for
     // the exact same observation.
     let openItemsCardOwnedThisRoundV1 = false;
+    // A first counted test run is progress, as a new tick is: a round that only ran tests is not empty.
+    const progressBeforeCount =
+      !summaryIssue && planChecklist !== undefined
+        ? await readTaskProgressAdvisoryV1(folderUri).catch(() => undefined)
+        : undefined;
+    const recordsCountedReport =
+      progressBeforeCount !== undefined &&
+      planChecklist !== undefined &&
+      (await listNewlyCountedReportItemsV1(planChecklist, summary, progressBeforeCount, workspaceRoot.uri.fsPath)).length > 0;
+    const roundMadeProgress = checklistAdvanced || recordsCountedReport;
     if (
       !summaryIssue &&
       !acceptedSummaryOnlyReport &&
@@ -16451,7 +16688,7 @@ async function executeImplementationRun(
       // HERE — `checklistClaimedButUnmergedWithoutClearingReview` below
       // refuses it for real once that accounting has had a chance to run.
       const uncheckedItemsWithoutClearingReview =
-        !checklistAdvanced &&
+        !roundMadeProgress &&
         !checklistClaimedButUnmerged &&
         remainingChecklistProgress !== undefined &&
         remainingChecklistProgress.remaining > 0 &&
@@ -16470,9 +16707,10 @@ async function executeImplementationRun(
         remainingChecklistProgress.remaining > 0 &&
         !latestReviewClearsStage;
       if (
-        !resilience.nothingToFixRoutesToReview ||
-        !priorRoundsChangedTree ||
-        uncheckedItemsWithoutClearingReview
+        !recordsCountedReport &&
+        (!resilience.nothingToFixRoutesToReview ||
+          !priorRoundsChangedTree ||
+          uncheckedItemsWithoutClearingReview)
       ) {
         // wf10 item 4 / Part 4: this is exactly the "Status: completed" +
         // zero files + (unticked items or no established evidence of a
@@ -16697,7 +16935,7 @@ async function executeImplementationRun(
       // that changed files; one that changed no files and merged none — which
       // includes claimed-but-unmerged retroactive claims, "no-match" — is
       // exactly as sterile as one that reported nothing, and still counts.
-      const zeroChangeRounds = checklistAdvanced
+      const zeroChangeRounds = roundMadeProgress
         ? 0
         : (priorProgress?.zeroChangeImplRounds ?? 0) + 1;
       // Part 3 (workflow 3 continuation, second item): a sterile round can
@@ -16722,7 +16960,7 @@ async function executeImplementationRun(
       const newlyLatchingChecklistUnreliable =
         checklistUnderrecordingConfirmedByReview && !priorProgress?.checklistProgressUnreliable;
       const zeroChangeClassification = classifyZeroFileImplRoundV1({
-        checklistAdvanced,
+        checklistAdvanced: roundMadeProgress,
         warnedAsZeroFileFailure: checklistClaimedButUnmergedWithoutClearingReview,
       });
       const zeroChangeBookkeepingStage: TaskStage = "impl";
@@ -17325,7 +17563,7 @@ async function executeImplementationRun(
       // here too — already tracked by the richer `implRecovery`
       // representation (see the comment above).
       const noEditsClassification = classifyZeroFileImplRoundV1({
-        checklistAdvanced,
+        checklistAdvanced: roundMadeProgress,
         warnedAsZeroFileFailure: false,
         continuationReportProduced: acceptedSummaryOnlyReport,
       });

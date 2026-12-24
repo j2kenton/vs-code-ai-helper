@@ -269,6 +269,13 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
   ): void {
     this._view = webviewView;
     this._tableRendered = false;
+    // A closed view is forgotten, so the next open takes the not-opened-yet path.
+    webviewView.onDidDispose(() => {
+      if (this._view === webviewView) {
+        this._view = undefined;
+        this._tableRendered = false;
+      }
+    });
 
     webviewView.webview.options = {
       enableScripts: true,
@@ -722,6 +729,8 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
 
   public focusStage(stage: TaskStage, control: "primary" | "backup" = "primary"): void {
     if (!this._view) {
+      // Never opened (or closed): applied once the table is drawn.
+      this._pendingFocus = { stage, control };
       return;
     }
     this._view.show(false);
@@ -734,6 +743,11 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       // delivered once "rendered" confirms the rows actually exist.
       this._pendingFocus = { stage, control };
     }
+  }
+
+  /** Whether the AI Models view itself exists and is on screen. */
+  public isVisible(): boolean {
+    return this._view?.visible === true;
   }
 
   public reveal(preserveFocus = false): boolean {

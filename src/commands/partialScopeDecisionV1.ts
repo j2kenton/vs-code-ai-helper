@@ -88,7 +88,11 @@ export async function resolvePartialReviewScopeV1(
   arg: ResolvePartialReviewScopeArgV1
 ): Promise<WorkflowDecisionCommandResultV1> {
   const rereview = async (): Promise<void> => {
-    await vscode.commands.executeCommand("vs-code-ai-helper.runReviewWithAI", { taskFolderPath: arg.taskFolderPath });
+    // Both answers promise a review, and neither changes the workspace.
+    await vscode.commands.executeCommand("vs-code-ai-helper.runReviewWithAI", {
+      taskFolderPath: arg.taskFolderPath,
+      skipUnchangedTreeGuardV1: true,
+    });
   };
   if (hasLiveWorkAdmissionBestEffortV1(arg.taskFolderPath)) {
     // A round is open: a write to the task folder now would be a foreign write to it. Carry the answer out as

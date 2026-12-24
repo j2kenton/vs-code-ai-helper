@@ -67,7 +67,7 @@ const STICKY_PIN_CHAIN_FINGERPRINT = fingerprintStageChainV1(
 import { DISCLAIMER_VERSION } from "../legal/disclaimerVersion";
 import { effectiveReviewProgressV1 } from "../utils/effectiveReviewProgress";
 import { readyToAdvanceStage, isStaleReviewArtifactV1 } from "../utils/reviewReadiness";
-import { getAutoAdvanceScoreThreshold } from "../config/settings";
+import { getAutoAdvanceScoreThreshold, getResilienceSettings } from "../config/settings";
 import type { AutomationDispatch } from "../utils/automationChain";
 import type { AgentTransportExitV1, AgentTransportV1 } from "../types/agentExecutionV1";
 import {
@@ -1007,7 +1007,12 @@ void describe("Apply Review continuation reconstruction (item 17b, fail-closed)"
     // The only run-log entry allowed is the round-less "declined" note the
     // no-op continuation settle writes (best-effort, possibly still landing);
     // a provider-run log would mean the round actually ran.
-    const runLogs = readRunLogs(folderPath);
+    // That note may still be being written (an empty file): wait a short time, and no longer.
+    let runLogs = readRunLogs(folderPath);
+    for (const deadline = Date.now() + 5_000; runLogs.includes("") && Date.now() < deadline; ) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      runLogs = readRunLogs(folderPath);
+    }
     assert.ok(
       runLogs.every((log) => /Continuation Round Ended Without Changes/.test(log)),
       `the round never ran, so no provider run log may exist; got: ${JSON.stringify(runLogs)}`
@@ -5651,5 +5656,60 @@ void describe("a rejected degenerate review flows through PRODUCTION routing to 
         "completed through the same production routing, not merely that a transport function was called"
     );
     assert.equal(lastScore?.stage, currentStage);
+  });
+});
+
+// v1 fixes 3, item 3: an editing round that only ran the missing tests is not an empty round.
+void describe("a round that changed no files but recorded a counted test report", () => {
+  const ITEM = "Add regression cases in dispatch.test.ts";
+  const SUMMARY = [
+    "Ran the missing tests.",
+    "",
+    "## Files Changed",
+    "",
+    "None.",
+    "",
+    "## Plan Item Checklist",
+    "",
+    `- ${ITEM} — done — dispatch.test.ts`,
+    "",
+    "## Verification",
+    "",
+    "- `node --test dispatch.test.ts` — 3 passed, 0 failed; post-edit source state",
+  ].join("\n");
+
+  void it("stores the report and trips no no-progress stop with the no-change count one short of its limit", async () => {
+    const limit = getResilienceSettings().noProgressBreakerRounds;
+    const { folderPath, progress } = makeTaskFolder("tests_only_round", { zeroChangeImplRounds: limit - 1 });
+    fs.writeFileSync(
+      path.join(folderPath, "plan-final.md"),
+      `<!-- ensemble:implementation-checklist -->\n\n- [x] ${ITEM}\n`,
+      "utf8"
+    );
+    fs.mkdirSync(path.join(REAL_ROOT, "src"), { recursive: true });
+    fs.writeFileSync(path.join(REAL_ROOT, "src", "prior.ts"), "export {};\n", "utf8");
+
+    const run = await runHarnessed(folderPath, progress, {
+      status: "completed",
+      filesChanged: [],
+      filesChangedUnknown: false,
+      summary: SUMMARY,
+      runnerId: "test-cli",
+      providerLabel: "Test CLI",
+      storedModelId: "cli:test-model",
+    });
+
+    const persisted = readProgress(folderPath);
+    assert.equal(persisted.planItemEvidence?.[0]?.testReports?.length, 1, JSON.stringify(run.notifications));
+    assert.notEqual(persisted.status, "paused");
+    assert.equal(persisted.zeroChangeImplRounds, undefined);
+    assert.ok(
+      !run.notifications.some((n) => /changed no (workspace )?files|no workspace file changes/i.test(n.message)),
+      JSON.stringify(run.notifications)
+    );
+    assert.ok(
+      !(run.pendingDecisions ?? []).some((d) => /no workspace file changes|changed no files/i.test(d.whatHappened)),
+      JSON.stringify(run.pendingDecisions)
+    );
   });
 });
