@@ -7,7 +7,7 @@ name: Release
 # downloadable) before the run goes green.
 #
 #   Start:  Actions tab -> Release -> Run workflow, or
-#           gh workflow run release.yml -f release=patch
+#           gh workflow run release.yml -f release=pre-release
 #   After:  laptop  ship -Version <version>     (box + local VS Code)
 #           box     ~/update-ensemble.sh <version>
 #
@@ -33,7 +33,7 @@ on:
         description: Which kind of release (same as the release.ps1 menu)
         type: choice
         required: true
-        default: patch
+        default: pre-release
         options:
           - patch
           - minor
