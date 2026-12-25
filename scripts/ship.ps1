@@ -9,10 +9,17 @@
     ship -Version 1.20.0  skip the release; roll out 1.20.0 once it is live
     ship -SkipBox         do not touch the dev box
     ship -SkipLocal       do not touch this machine's VS Code
+    -MarketplaceUrl       the Marketplace's address; tests point it elsewhere
 
   Nothing is rolled out until the Marketplace both LISTS the version and
   SERVES its package (the same download the box's update-ensemble.sh makes),
   so a failed or still-processing publish never reaches the box or VS Code.
+
+  release.ps1 reports how far it got (-ResultPath), so a publish is never
+  guessed from one Marketplace check. A published version is waited for and
+  rolled out even when a later step failed. Exit code 1 when any step failed
+  or is left; the last lines then say what is still to do, and on GitHub they
+  are added to the run summary too.
 
   The box update is ~/update-ensemble.sh <version> (see deploy/devbox/): it
   installs into the runner and both viewers, and touches the runner only once
@@ -33,7 +40,8 @@ param(
     [switch]$SkipBox,
     [switch]$SkipLocal,
     [int]$TimeoutMinutes = 30,
-    [int]$PollSeconds = 30
+    [int]$PollSeconds = 30,
+    [string]$MarketplaceUrl = 'https://marketplace.visualstudio.com'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,36 +51,30 @@ $Publisher, $Name = $ExtensionId.Split('.', 2)
 $BoxHost = 'ensemble-devbox'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
-function Get-PackageVersion {
-    [string](Get-Content (Join-Path $RepoRoot 'package.json') -Raw | ConvertFrom-Json).version
-}
-
-function Test-Listed([string]$v) {
+function Get-ListingState([string]$v) {
+    # 'listed', 'notListed', or 'unknown' when the Marketplace could not be asked.
     $body = '{"filters":[{"criteria":[{"filterType":7,"value":"' + $ExtensionId + '"}],"pageSize":1}],"flags":17}'
     try {
         $r = Invoke-RestMethod -Method Post -TimeoutSec 30 `
-            -Uri 'https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery' `
+            -Uri "$MarketplaceUrl/_apis/public/gallery/extensionquery" `
             -ContentType 'application/json' `
             -Headers @{ Accept = 'application/json;api-version=7.2-preview.1' } `
             -Body $body
         $versions = @($r.results[0].extensions[0].versions)
-        return @($versions | Where-Object { $_.version -eq $v }).Count -gt 0
+        if (@($versions | Where-Object { $_.version -eq $v }).Count -gt 0) { return 'listed' }
+        return 'notListed'
     }
     catch {
-        return $false
+        return 'unknown'
     }
 }
 
 function Test-Downloadable([string]$v) {
     # HEAD is refused (405) and Range is ignored, so this is a full GET of the
     # package (a few MB), thrown away. Only made once the version is listed.
-    $url = "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/$Publisher/vsextensions/$Name/$v/vspackage"
+    $url = "$MarketplaceUrl/_apis/public/gallery/publishers/$Publisher/vsextensions/$Name/$v/vspackage"
     $code = & curl.exe -s -L -m 120 -o NUL -w '%{http_code}' $url
     return ($LASTEXITCODE -eq 0 -and $code -eq '200')
-}
-
-function Test-Live([string]$v) {
-    (Test-Listed $v) -and (Test-Downloadable $v)
 }
 
 function Wait-Live([string]$v) {
@@ -80,16 +82,28 @@ function Wait-Live([string]$v) {
     Write-Host ""
     Write-Host "Waiting for $v to go live on the Marketplace (checking every $PollSeconds s, up to $TimeoutMinutes min)..." -ForegroundColor Cyan
     while ($true) {
-        if (Test-Live $v) {
+        $state = Get-ListingState $v
+        if ($state -eq 'listed' -and (Test-Downloadable $v)) {
             Write-Host "$v is live." -ForegroundColor Green
             return
         }
         if ((Get-Date) -gt $deadline) {
             throw "$v is still not live after $TimeoutMinutes minutes. Nothing was rolled out. Once it shows on the Marketplace, run: ship -Version $v"
         }
-        Write-Host ("  {0}  not live yet" -f (Get-Date -Format 'HH:mm:ss')) -ForegroundColor DarkGray
+        $why = if ($state -eq 'unknown') { 'could not ask the Marketplace' } else { 'not live yet' }
+        Write-Host ("  {0}  {1}" -f (Get-Date -Format 'HH:mm:ss'), $why) -ForegroundColor DarkGray
         Start-Sleep -Seconds $PollSeconds
     }
+}
+
+function Stop-Ship([string[]]$Lines) {
+    # The run's last lines, repeated in the GitHub run summary.
+    Write-Host ""
+    foreach ($line in $Lines) { Write-Host $line -ForegroundColor Red }
+    if ($env:GITHUB_STEP_SUMMARY) {
+        Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $Lines -Encoding utf8
+    }
+    exit 1
 }
 
 if ($Version -and $Version -notmatch '^\d+\.\d+\.\d+$') {
@@ -105,41 +119,90 @@ if ($Version -and $Choice) {
 Push-Location $RepoRoot
 try {
 
+$releaseExit = 0
+$published = @()
+# Lines about releases that did not (or may not) get published.
+$unpublished = @()
+
 # --- 1. Release (unless a version was given) ---
 if ($Version) {
     $target = $Version
     Write-Host "Skipping the release; rolling out $target." -ForegroundColor Cyan
 }
 else {
-    $before = Get-PackageVersion
-    $releaseArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $RepoRoot 'scripts\release.ps1'))
+    $resultPath = Join-Path ([System.IO.Path]::GetTempPath()) ("ensemble-release-" + [guid]::NewGuid().ToString('N') + ".json")
+    $releaseArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $RepoRoot 'scripts\release.ps1'), '-ResultPath', $resultPath)
     if ($Choice) { $releaseArgs += @('-Choice', $Choice) }
     & powershell @releaseArgs
     $releaseExit = $LASTEXITCODE
-    $target = Get-PackageVersion
 
-    if ($target -eq $before) {
-        throw "Version is still $before, so nothing was published. Nothing was rolled out."
-    }
-    if ($releaseExit -ne 0) {
-        # release.ps1 can fail AFTER publishing (for example the git push), so
-        # ask the Marketplace instead of giving up or waiting blindly.
-        Write-Host ""
-        Write-Host "The release script failed (exit $releaseExit), but package.json is now $target. Checking the Marketplace..." -ForegroundColor Yellow
-        if (-not (Test-Listed $target)) {
-            throw "$target is not on the Marketplace, so it was not published. Nothing was rolled out. Fix the release, then run: ship -Version $target"
+    # No file at all means release.ps1 never got as far as publishing.
+    $releases = @()
+    if (Test-Path -LiteralPath $resultPath) {
+        try {
+            $releases = @((Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json).releases | Where-Object { $_ })
+            if ($releases.Count -eq 0) { throw "it names no release." }
         }
-        Write-Host "$target was published; continuing. Fix whatever the release script reported (above) separately." -ForegroundColor Yellow
+        catch {
+            Stop-Ship @("The release script's result could not be read ($_), so check the Marketplace before releasing again. Nothing was rolled out.")
+        }
+        finally {
+            Remove-Item -LiteralPath $resultPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $published = @($releases | Where-Object { $_.state -eq 'published' })
+    if ($releases.Count -gt 0) {
+        $newest = $releases[$releases.Count - 1]
+        $v = $newest.version
+        if ($newest.state -eq 'attempted') {
+            Write-Host ""
+            Write-Host "The publish of $v reported a failure. Asking the Marketplace whether it is listed..." -ForegroundColor Yellow
+            $state = Get-ListingState $v
+            if ($state -eq 'listed') {
+                $published += $newest
+            }
+            else {
+                $first = if ($state -eq 'unknown') { "Could not ask the Marketplace about $v, so it may or may not be published." }
+                else { "$v isn't listed yet; it may still be processing." }
+                $unpublished = @($first, "Check the Marketplace before releasing again. Once $v is live, run: ship -Version $v")
+            }
+        }
+        elseif ($newest.state -eq 'notStarted') {
+            $unpublished = @("$v was not published. Fix what the release script reported (above), then release it again.")
+        }
+    }
+
+    if ($published.Count -eq 0) {
+        if ($unpublished.Count -eq 0) {
+            $unpublished = @("Nothing was published. Fix what the release script reported (above), then release again.")
+        }
+        Stop-Ship ($unpublished + "Nothing was rolled out.")
+    }
+    $target = $published[$published.Count - 1].version
+    if ($releaseExit -ne 0) {
+        Write-Host ""
+        Write-Host "The release script reported a problem (exit $releaseExit), but $target is published; continuing." -ForegroundColor Yellow
     }
 }
 
 # --- 2. Wait until it is live ---
-Wait-Live $target
-
-$failed = @()
+# Steps of the rollout that are left for $target.
+$rollout = @()
+$live = $true
+try {
+    Wait-Live $target
+}
+catch {
+    # With -Version nothing says it was published, so do not claim it.
+    if ($Version) { throw }
+    Write-Host "$_" -ForegroundColor Red
+    $live = $false
+    $rollout += "wait for it to go live, then run: ship -Version $target"
+}
 
 # --- 3. Dev box ---
-if ($SkipBox) {
+if ($SkipBox -or -not $live) {
     Write-Host "Skipping the dev box." -ForegroundColor DarkGray
 }
 else {
@@ -148,12 +211,12 @@ else {
     & ssh $BoxHost "~/update-ensemble.sh $target"
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Dev box update failed (exit $LASTEXITCODE). Retry with: box update $target" -ForegroundColor Red
-        $failed += 'dev box'
+        $rollout += "box update $target"
     }
 }
 
 # --- 4. Local VS Code ---
-if ($SkipLocal) {
+if ($SkipLocal -or -not $live) {
     Write-Host "Skipping local VS Code." -ForegroundColor DarkGray
 }
 else {
@@ -161,23 +224,44 @@ else {
     Write-Host "Updating local VS Code to $target..." -ForegroundColor Cyan
     if (-not (Get-Command code -ErrorAction SilentlyContinue)) {
         Write-Host "The 'code' CLI is not on PATH. In VS Code run: Shell Command: Install 'code' command in PATH." -ForegroundColor Red
-        $failed += 'local VS Code'
+        $rollout += "code --install-extension $ExtensionId@$target --force"
     }
     else {
         & code --install-extension "$ExtensionId@$target" --force
         if ($LASTEXITCODE -ne 0) {
             Write-Host "Local install failed (exit $LASTEXITCODE). Retry with: code --install-extension $ExtensionId@$target --force" -ForegroundColor Red
-            $failed += 'local VS Code'
+            $rollout += "code --install-extension $ExtensionId@$target --force"
         }
     }
 }
 
 # --- Summary ---
-Write-Host ""
-if ($failed.Count -gt 0) {
-    Write-Host ("Shipped $target, but these did not update: " + ($failed -join ', ') + '.') -ForegroundColor Red
-    exit 1
+$left = @()
+$needsSignIn = $false
+foreach ($release in $published) {
+    $steps = @($release.stepsLeft | Where-Object { $_ })
+    if ($steps.Count -gt 0) { $needsSignIn = $true }
+    if ($release.version -eq $target) {
+        # Exit 3 means only the listed steps are left; any other failure needs reading.
+        if ($releaseExit -ne 0 -and $releaseExit -ne 3) { $steps = @("fix what the release script reported (above)") + $steps }
+        $steps += $rollout
+    }
+    if ($steps.Count -gt 0) {
+        $left += "$($release.version) is published; still to do: $($steps -join '; ')"
+    }
 }
+# -Version rolls out a version this run did not publish.
+if ($Version -and $rollout.Count -gt 0) {
+    $left += "$target is published; still to do: $($rollout -join '; ')"
+}
+if ($needsSignIn -and $env:GITHUB_ACTIONS -eq 'true') {
+    $left = @("Run the git commands in a clone on the laptop or dev box with nothing uncommitted or unpushed, signed in with a token that has the Workflows permission.") + $left
+}
+if ($unpublished.Count -gt 0 -or $left.Count -gt 0) {
+    Stop-Ship ($unpublished + $left)
+}
+
+Write-Host ""
 Write-Host "Shipped $target." -ForegroundColor Green
 if (-not $SkipLocal) {
     Write-Host "Reload your VS Code windows (Developer: Reload Window) to load it." -ForegroundColor Green

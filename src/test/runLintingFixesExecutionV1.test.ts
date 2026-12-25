@@ -112,6 +112,31 @@ async function withPublishChainV1<T>(probe: { ready: boolean; reason?: string },
   }
 }
 
+const NESTED_DISPATCH_COMMANDS_V1 = [
+  "vs-code-ai-helper.checkAndReviewPublish",
+  "vs-code-ai-helper.runPublishChecks",
+  "vs-code-ai-helper.runReviewWithAI",
+];
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Waits for the whole deferred dispatch, however slow the machine is, then stays quiet briefly so a
+ * second dispatch is caught.
+ */
+async function awaitNestedDispatch(commands: readonly string[], settled: () => boolean, limitMs: number): Promise<void> {
+  const deadline = Date.now() + limitMs;
+  while (!(NESTED_DISPATCH_COMMANDS_V1.every((command) => commands.includes(command)) && settled())) {
+    if (Date.now() > deadline) {
+      throw new Error(
+        `the nested dispatch did not complete within ${limitMs} ms; dispatched so far: ${commands.join(", ") || "none"}`
+      );
+    }
+    await sleep(10);
+  }
+  await sleep(250);
+  assert.deepEqual(commands, NESTED_DISPATCH_COMMANDS_V1, "exactly one dispatch");
+}
+
 async function runFix(
   name: string,
   testScript: string,
@@ -130,7 +155,13 @@ async function runFix(
      * recorder. `headMoved` models a commit made by the parent flow, which
      * leaves the Publish Checks stamp stale until the checks command runs.
      */
-    realChain?: { parentFails: boolean; headMoved: boolean };
+    realChain?: {
+      parentFails: boolean;
+      headMoved: boolean;
+      /** Fault injected into the dispatch itself, to prove the wait below. */
+      dispatch?: "delayed" | "removed" | "duplicated";
+      limitMs?: number;
+    };
     /** Simulate the shared resource reader detecting a removed extension root. */
     extensionFolderRemoved?: boolean;
     diagnostics?: "eslint" | "none";
@@ -344,6 +375,7 @@ async function runFix(
   if (options.realChain) {
     await writeStamp(oldHead, "run-old");
   }
+  let dispatchSettled = false;
   const realChainFn = ((dispatch: Parameters<typeof scheduleAutomationChain>[0], root?: { id: string }) => {
     scheduled.push({
       command: dispatch.command,
@@ -355,24 +387,37 @@ async function runFix(
     return scheduleAutomationChain(dispatch, root, {
       onDidEnd: (listener) => taskOperations.onDidEnd(listener),
       execute: (command, arg) => {
-        chainLog.commands.push(command);
-        return checkAndReviewPublishV1(arg as never, {
-          isPublishChecksFresh: async () =>
-            classifyPublishChecksFreshnessV1(
-              await readPublishChecksFreshnessStampV1(stampUri),
-              REAL_ROOT,
-              currentHead
-            ).status === "valid",
-          executeCommand: async (cmd) => {
-            chainLog.commands.push(cmd);
-            if (cmd === "vs-code-ai-helper.runPublishChecks") {
-              await writeStamp(currentHead, "run-new");
-            } else if (cmd === "vs-code-ai-helper.runReviewWithAI") {
-              chainLog.reviewStampCommit = (await readPublishChecksFreshnessStampV1(stampUri))?.verifiedCommitSha;
-            }
-            return undefined;
-          },
+        const fault = options.realChain?.dispatch;
+        if (fault === "removed") {
+          return Promise.resolve(undefined);
+        }
+        const run = async () => {
+          chainLog.commands.push(command);
+          return checkAndReviewPublishV1(arg as never, {
+            isPublishChecksFresh: async () =>
+              classifyPublishChecksFreshnessV1(
+                await readPublishChecksFreshnessStampV1(stampUri),
+                REAL_ROOT,
+                currentHead
+              ).status === "valid",
+            executeCommand: async (cmd) => {
+              chainLog.commands.push(cmd);
+              if (cmd === "vs-code-ai-helper.runPublishChecks") {
+                await writeStamp(currentHead, "run-new");
+              } else if (cmd === "vs-code-ai-helper.runReviewWithAI") {
+                chainLog.reviewStampCommit = (await readPublishChecksFreshnessStampV1(stampUri))?.verifiedCommitSha;
+              }
+              return undefined;
+            },
+          });
+        };
+        const dispatched = (fault === "delayed" ? sleep(1000).then(run) : run()).finally(() => {
+          dispatchSettled = true;
         });
+        if (fault === "duplicated") {
+          void dispatched.then(() => sleep(50)).then(run);
+        }
+        return dispatched;
       },
     });
   }) as typeof scheduleAutomationChain;
@@ -427,7 +472,7 @@ async function runFix(
         }
       });
       if (options.realChain) {
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        await awaitNestedDispatch(chainLog.commands, () => dispatchSettled, options.realChain.limitMs ?? 15_000);
       }
     } else {
       await invoke();
@@ -846,11 +891,8 @@ void describe("runLintingFixes — RC6 item 5 execution paths", () => {
         realChain: { parentFails, headMoved: true },
       });
       assert.equal(result.chain?.dispatchedWhileParentLive, 0, "nothing dispatches while the parent is live");
-      assert.deepEqual(result.chain?.commands, [
-        "vs-code-ai-helper.checkAndReviewPublish",
-        "vs-code-ai-helper.runPublishChecks",
-        "vs-code-ai-helper.runReviewWithAI",
-      ]);
+      assert.equal(result.scheduled.length, 1, "exactly one chain was scheduled");
+      assert.deepEqual(result.chain?.commands, NESTED_DISPATCH_COMMANDS_V1);
       assert.equal(
         result.chain?.reviewStampCommit,
         result.chain?.newHead,
@@ -858,6 +900,25 @@ void describe("runLintingFixes — RC6 item 5 execution paths", () => {
       );
     });
   }
+
+  const faulty = (dispatch: "delayed" | "removed" | "duplicated", limitMs?: number) =>
+    runFix(`rc6-nested-${dispatch}`, 'node -e "process.exit(0)"', {
+      nested: true,
+      realChain: { parentFails: false, headMoved: true, dispatch, limitMs },
+    });
+
+  void it("the nested dispatch wait outlasts a dispatch that starts a second late", async () => {
+    const result = await faulty("delayed");
+    assert.deepEqual(result.chain?.commands, NESTED_DISPATCH_COMMANDS_V1);
+  });
+
+  void it("the nested dispatch wait names what was dispatched when nothing arrives", async () => {
+    await assert.rejects(faulty("removed", 300), /did not complete within 300 ms; dispatched so far: none/);
+  });
+
+  void it("the nested dispatch wait catches a second dispatch", async () => {
+    await assert.rejects(faulty("duplicated"), /exactly one dispatch/);
+  });
 
   void it("a nested fix whose checks still fail writes the note and schedules nothing", async () => {
     const result = await runFix("rc6-nested-still-failing", 'node -e "process.exit(1)"', { nested: true });

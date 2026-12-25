@@ -5,13 +5,71 @@
 
   -Choice answers the menu without asking (1-6, or patch / minor / major /
   pre-release / promote); the Release workflow in .github/workflows passes it.
+
+  -ResultPath writes a JSON file saying how far each release in this run got:
+  {"releases":[{"version","channel","state","stepsLeft"}]}, where state is
+  notStarted, attempted (vsce publish was called) or published, and stepsLeft
+  holds the commands that finish a published release. ship.ps1 reads it.
+
+  Exit codes: 0 done; 3 published, but steps are left (they are printed last);
+  1 the run failed.
 #>
 
 param(
-    [string]$Choice
+    [string]$Choice,
+    [string]$ResultPath
 )
 
 $ErrorActionPreference = "Stop"
+
+# Made absolute now: .NET file calls ignore Set-Location.
+if ($ResultPath) {
+    $ResultPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ResultPath)
+}
+$script:Releases = @()
+
+function Save-ReleaseResult {
+    if (-not $ResultPath) { return }
+    $json = ConvertTo-Json -InputObject @{ releases = @($script:Releases) } -Depth 4
+    [System.IO.File]::WriteAllText($ResultPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function New-ReleaseEntry {
+    # Before publishing, a result file that cannot be written stops the run.
+    param([string]$Version, [string]$Channel)
+    $entry = [pscustomobject]@{ version = $Version; channel = $Channel; state = "notStarted"; stepsLeft = [string[]]@() }
+    $script:Releases += $entry
+    Save-ReleaseResult
+    return $entry
+}
+
+function Set-PublishedProgress {
+    # After publishing nothing may stop the run, so a failed write only warns.
+    param($Entry, [string[]]$StepsLeft)
+    $Entry.state = "published"
+    $Entry.stepsLeft = [string[]]@($StepsLeft | Where-Object { $_ })
+    try { Save-ReleaseResult }
+    catch { Write-Host "Could not write the result file ${ResultPath}: $_" -ForegroundColor Yellow }
+}
+
+function Write-StepsLeft {
+    # Returns $true when any published release still has steps left.
+    $any = $false
+    foreach ($release in $script:Releases) {
+        if ($release.state -ne "published" -or $release.stepsLeft.Count -eq 0) { continue }
+        $any = $true
+        Write-Host ""
+        if ($env:GITHUB_ACTIONS -eq "true") {
+            Write-Host "$($release.version) is published. Finish it in a clone on the laptop or dev box" -ForegroundColor Yellow
+            Write-Host "with nothing uncommitted or unpushed, signed in with a token that has the Workflows permission:" -ForegroundColor Yellow
+        }
+        else {
+            Write-Host "$($release.version) is published. To finish it, run in the repository (on main):" -ForegroundColor Yellow
+        }
+        foreach ($step in $release.stepsLeft) { Write-Host "  $step" -ForegroundColor Yellow }
+    }
+    return $any
+}
 
 function Get-RepoRoot {
     $root = & git rev-parse --show-toplevel 2>$null
@@ -104,7 +162,12 @@ function Write-PromoteRecovery {
     # What is left to do by hand after a partial failure, as exact commands.
     param([Parameter(Mandatory = $true)][string[]]$Steps)
     Write-Host ""
-    Write-Host "To finish by hand, run in the repository (on main):" -ForegroundColor Yellow
+    if ($env:GITHUB_ACTIONS -eq "true") {
+        Write-Host "To finish by hand, run in a clone on the laptop or dev box with nothing uncommitted or unpushed:" -ForegroundColor Yellow
+    }
+    else {
+        Write-Host "To finish by hand, run in the repository (on main):" -ForegroundColor Yellow
+    }
     foreach ($step in $Steps) { Write-Host "  $step" -ForegroundColor Yellow }
 }
 
@@ -129,6 +192,13 @@ function Invoke-PromotePreRelease {
     $tagStep = "git tag -a v$ToVersion -m `"$message`" `"$FromTag^{commit}`""
     $pushMainStep = "git push origin main"
     $pushTagStep = "git push origin v$ToVersion"
+    # On GitHub the tag exists only on the runner, so it must be made again.
+    $onGitHub = $env:GITHUB_ACTIONS -eq "true"
+    $finishTagSteps = if ($onGitHub) { @("git fetch origin --tags", $tagStep, $pushTagStep) } else { @($pushTagStep) }
+    # The version commit exists only on the runner too, so until main is pushed
+    # another clone has to make it again.
+    $remakeMainSteps = @("git fetch origin --tags", "git switch main", "git pull --ff-only origin main", $setVersionStep, $commitStep, $pushMainStep)
+    $allSteps = if ($onGitHub) { $remakeMainSteps + @($tagStep, $pushTagStep) } else { @($setVersionStep, $commitStep, $tagStep, $pushMainStep, $pushTagStep) }
 
     # The version commit and the push go to main, so refuse anywhere else.
     $branch = & git symbolic-ref --quiet --short HEAD
@@ -160,6 +230,9 @@ function Invoke-PromotePreRelease {
     elseif ($published -ne $fromVersion) {
         throw "The Marketplace's latest version is $published, not $fromVersion. Promote only the newest published pre-release."
     }
+    # Only now: the stops above can mean $ToVersion is already out, and an
+    # entry would make ship.ps1 say it was not published.
+    $entry = New-ReleaseEntry -Version $ToVersion -Channel "stable"
 
     Write-Host ""
     Write-Host "Promote pre-release $fromVersion to stable $ToVersion" -ForegroundColor Cyan
@@ -168,6 +241,25 @@ function Invoke-PromotePreRelease {
     Write-Host "  - sets main's package.json to $ToVersion and commits only that file"
     Write-Host "  - tags v$ToVersion on the same commit as $FromTag, and pushes main and the tag"
     Write-Host "    (your uncommitted changes are left as they are and are not pushed)"
+
+    # GitHub refuses a new tag on a commit whose workflow files differ from
+    # main's unless the sign-in may change workflows, and publishing cannot be
+    # undone, so say so first. HEAD is the local main that this run pushes.
+    & git diff --quiet $FromTag HEAD -- .github/workflows
+    $workflowDiff = $LASTEXITCODE
+    if ($workflowDiff -gt 1) {
+        Write-Host "Could not check whether .github/workflows changed since $FromTag; continuing." -ForegroundColor Yellow
+    }
+    elseif ($workflowDiff -eq 1 -and $onGitHub) {
+        Write-Host ""
+        Write-Host "GitHub will refuse tag v${ToVersion}: .github/workflows changed since $FromTag," -ForegroundColor Yellow
+        Write-Host "and this run may not push such a tag. The release goes ahead. Afterwards, finish it" -ForegroundColor Yellow
+        Write-Host "in a clone on the laptop or dev box, signed in with a token that has the Workflows permission:" -ForegroundColor Yellow
+        foreach ($step in $finishTagSteps) { Write-Host "  $step" -ForegroundColor Yellow }
+    }
+    elseif ($workflowDiff -eq 1) {
+        Write-Host "Note: .github/workflows changed since $FromTag, so pushing tag v$ToVersion needs the Workflows permission." -ForegroundColor Yellow
+    }
 
     # A fresh, uniquely named folder per run, so cleanup can only ever delete
     # what this run created.
@@ -192,6 +284,8 @@ function Invoke-PromotePreRelease {
             # set only in the published package.
             Write-Host ""
             Write-Host "Publishing $FromTag as stable $ToVersion..." -ForegroundColor Cyan
+            $entry.state = "attempted"
+            Save-ReleaseResult
             & pnpm exec vsce publish $ToVersion --no-update-package-json --no-git-tag-version @PublishAuthArgs
             if ($LASTEXITCODE -ne 0) {
                 # A dropped connection can fail here after the Marketplace has
@@ -201,9 +295,14 @@ function Invoke-PromotePreRelease {
                 Write-Host "  pnpm exec vsce show $ExtensionId" -ForegroundColor Yellow
                 Write-Host "If $ToVersion is NOT listed, nothing was released: fix the error and run option 5 again." -ForegroundColor Yellow
                 Write-Host "If $ToVersion IS listed, the publish went through." -ForegroundColor Yellow
-                Write-PromoteRecovery -Steps @($setVersionStep, $commitStep, $tagStep, $pushMainStep, $pushTagStep)
+                Write-PromoteRecovery -Steps $allSteps
+                # For ship.ps1, should it find the version listed after all.
+                $entry.stepsLeft = [string[]]$allSteps
+                Save-ReleaseResult
                 throw "vsce publish failed."
             }
+            # Narrowed below as each step succeeds, so any later failure reports what is left.
+            Set-PublishedProgress $entry $allSteps
         }
         finally {
             Pop-Location
@@ -229,34 +328,66 @@ function Invoke-PromotePreRelease {
     & git commit --only -m $message -- package.json
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Published, but committing package.json failed (package.json already says $ToVersion)." -ForegroundColor Yellow
-        Write-PromoteRecovery -Steps @($commitStep, $tagStep, $pushMainStep, $pushTagStep)
+        $left = if ($onGitHub) { $allSteps } else { @($commitStep, $tagStep, $pushMainStep, $pushTagStep) }
+        Write-PromoteRecovery -Steps $left
         throw "git commit failed."
     }
+
+    # On GitHub the steps do not get fewer until main is pushed.
+    $left = if ($onGitHub) { $allSteps } else { @($tagStep, $pushMainStep, $pushTagStep) }
+    Set-PublishedProgress $entry $left
 
     & git tag -a "v$ToVersion" -m $message "$FromTag^{commit}"
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Published and committed, but creating tag v$ToVersion failed." -ForegroundColor Yellow
-        Write-PromoteRecovery -Steps @($tagStep, $pushMainStep, $pushTagStep)
+        Write-PromoteRecovery -Steps $left
         throw "git tag failed."
     }
+    $left = if ($onGitHub) { $allSteps } else { @($pushMainStep, $pushTagStep) }
+    Set-PublishedProgress $entry $left
 
     Write-Host ""
     Write-Host "Pushing main and v$ToVersion..." -ForegroundColor Cyan
-    & git push origin main
+    # --no-follow-tags: a push.followTags setting must not send the tag along
+    # with main, where its refusal would read as main not being pushed.
+    & git push --no-follow-tags origin main
     $pushMain = $LASTEXITCODE
-    & git push origin "v$ToVersion"
+    & git push --no-follow-tags origin "v$ToVersion"
     $pushTag = $LASTEXITCODE
-    if ($pushMain -ne 0 -or $pushTag -ne 0) {
-        $left = @()
-        if ($pushMain -ne 0) { $left += $pushMainStep }
-        if ($pushTag -ne 0) { $left += $pushTagStep }
+    if ($pushMain -ne 0) {
+        if ($onGitHub) {
+            $left = $remakeMainSteps
+            if ($pushTag -ne 0) { $left += @($tagStep, $pushTagStep) }
+        }
+        else {
+            $left = @($pushMainStep)
+            if ($pushTag -ne 0) { $left += $pushTagStep }
+        }
+        Set-PublishedProgress $entry $left
         Write-Host "Published, committed and tagged, but a push failed. Fix the cause shown above" -ForegroundColor Yellow
-        Write-Host "(network, sign-in, branch protection) first. If git said main on GitHub has" -ForegroundColor Yellow
-        Write-Host "commits you do not have, run 'git pull --rebase --autostash origin main' first." -ForegroundColor Yellow
+        Write-Host "(network, sign-in, branch protection) first." -ForegroundColor Yellow
+        if (-not $onGitHub) {
+            Write-Host "If git said main on GitHub has commits you do not have, run" -ForegroundColor Yellow
+            Write-Host "'git pull --rebase --autostash origin main' first." -ForegroundColor Yellow
+        }
         Write-PromoteRecovery -Steps $left
         throw "git push failed."
     }
+    if ($pushTag -ne 0) {
+        # main is on GitHub and the local tag exists, so the run can carry on.
+        Set-PublishedProgress $entry $finishTagSteps
+        Write-Host "Published $ToVersion; one step left" -ForegroundColor Yellow
+        foreach ($step in $finishTagSteps) { Write-Host "  $step" -ForegroundColor Yellow }
+        return
+    }
+    Set-PublishedProgress $entry @()
     Write-Host "Done." -ForegroundColor Green
+}
+
+# Repeat what is left when a later step fails, so it is not buried.
+trap {
+    Write-StepsLeft | Out-Null
+    break
 }
 
 $repoRoot = Get-RepoRoot
@@ -378,6 +509,7 @@ if ($promoteThenPreRelease -or $choice.Trim().ToLower() -match '^(5|promote)$') 
     }
     Invoke-PromotePreRelease -FromTag $newestTag -ToVersion $promoteTo -RepoRoot $repoRoot -ExtensionId "$($package.publisher).$($package.name)"
     if (-not $promoteThenPreRelease) {
+        if (Write-StepsLeft) { exit 3 }
         return
     }
 
@@ -423,6 +555,8 @@ if ($preRelease -ne (($targetMinor % 2) -eq 1)) {
 
 Write-Host ""
 Write-Host "Selected: $bump release -> $targetVersion" -ForegroundColor Green
+$channel = if ($preRelease) { "pre-release" } else { "stable" }
+$entry = New-ReleaseEntry -Version $targetVersion -Channel $channel
 
 # --- Build/verify before publishing (same checks vscode:prepublish would run) ---
 Write-Host ""
@@ -452,6 +586,32 @@ Write-Host "Publishing $targetVersion ($bump)..." -ForegroundColor Cyan
 $publishArgs = @("exec", "vsce", "publish", $targetVersion)
 if ($preRelease) { $publishArgs += "--pre-release" }
 $publishArgs += $PublishAuthArgs
+
+# What is left once vsce has published: push its version commit and tag.
+$branch = & git symbolic-ref --quiet --short HEAD
+$pushBranchStep = if ($branch) { "git push origin $branch" } else { "git push" }
+$pushTagStep = "git push origin v$targetVersion"
+$pushSteps = @($pushBranchStep, $pushTagStep)
+if ($env:GITHUB_ACTIONS -eq "true") {
+    # That commit and tag exist only on the runner. Make them again on the
+    # commit that was published, even if main has moved, then merge into main.
+    $publishedFrom = & git rev-parse HEAD
+    $pushSteps = @(
+        "git fetch origin --tags",
+        "git switch --detach $publishedFrom",
+        "npm pkg set version=$targetVersion",
+        "git commit --only -m `"$targetVersion`" -- package.json",
+        "git tag -a v$targetVersion -m `"$targetVersion`"",
+        "git switch main",
+        "git pull --ff-only origin main",
+        "git merge --no-edit `"v$targetVersion^{commit}`"",
+        $pushBranchStep,
+        $pushTagStep
+    )
+}
+
+$entry.state = "attempted"
+Save-ReleaseResult
 $previousErrorActionPreference = $ErrorActionPreference
 $hadNativeStderrPreference = Test-Path Variable:PSNativeCommandUseErrorActionPreference
 if ($hadNativeStderrPreference) {
@@ -519,8 +679,13 @@ if ($publishExitCode -ne 0) {
         Write-Host "  git log --oneline -n 5" -ForegroundColor Yellow
     }
 
+    # For ship.ps1, should it find the version listed after all.
+    $entry.stepsLeft = [string[]]$pushSteps
+    Save-ReleaseResult
     throw "vsce publish failed. See diagnostics above."
 }
+
+Set-PublishedProgress $entry $pushSteps
 
 $newVersion = (Get-Content (Join-Path $repoRoot "package.json") -Raw | ConvertFrom-Json).version
 Write-Host ""
@@ -532,7 +697,23 @@ if ($preRelease) {
 # --- Push the version-bump commit and tag that vsce created locally ---
 Write-Host ""
 Write-Host "Pushing commit and tags..." -ForegroundColor Cyan
-& git push --follow-tags
+# Only this release's own tag: --follow-tags would also retry a stable tag
+# that GitHub refused earlier in the same run.
+& git push --no-follow-tags
 if ($LASTEXITCODE -ne 0) {
-    throw "git push --follow-tags failed. The extension is already published to the Marketplace - push manually to sync the repo."
+    throw "git push failed. The extension is already published to the Marketplace; finish with the commands listed as left to do."
 }
+& git push --no-follow-tags origin "v$targetVersion"
+if ($LASTEXITCODE -ne 0) {
+    $finishTagSteps = @($pushTagStep)
+    if ($env:GITHUB_ACTIONS -eq "true") {
+        $commit = & git rev-parse HEAD
+        $finishTagSteps = @("git fetch origin --tags", "git tag -a v$targetVersion -m `"$targetVersion`" `"$commit^{commit}`"", $pushTagStep)
+    }
+    Set-PublishedProgress $entry $finishTagSteps
+    Write-Host "Published $targetVersion; one step left" -ForegroundColor Yellow
+}
+else {
+    Set-PublishedProgress $entry @()
+}
+if (Write-StepsLeft) { exit 3 }

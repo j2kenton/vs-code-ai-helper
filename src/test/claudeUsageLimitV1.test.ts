@@ -96,3 +96,41 @@ void describe("the unrecognized_model warning", () => {
     assert.equal((await result).status, "completed");
   });
 });
+
+void describe("Claude Code usage limits classified from the failure text alone", () => {
+  const { diagnosticText } = fail(editMode, "", LIMIT);
+  const kindOfText = (errorMessage: string) => classifyFailure({ errorMessage }).failureKind;
+
+  void it("reads the runner's diagnostic text with and without Ensemble's lead-ins", () => {
+    assert.equal(diagnosticText, `Claude Code CLI failed: ${LIMIT}`);
+    for (const text of [
+      diagnosticText,
+      `cliExit.1: ${diagnosticText}`,
+      `invoked, but the request failed - cliExit.1: ${diagnosticText}`,
+      `invoked, but the request failed after the response started - cliExit.1: ${diagnosticText}`,
+      LIMIT,
+      "You’ve hit your 5-hour limit · resets Dec 30, 5pm (Asia/Jerusalem).",
+    ]) {
+      assert.equal(kindOfText(text), "quota", text);
+    }
+  });
+
+  void it("reads a weekly limit without a reset time, and invents no time", () => {
+    const weekly = "cliExit.1: Claude Code CLI failed: You've hit your weekly limit";
+    assert.equal(kindOfText(weekly), "quota");
+    assert.equal(parseQuotaResetV1(weekly, new Date("2026-12-24T23:05:00.000Z")), undefined);
+  });
+
+  void it("does not read words that are only quoted or followed by something else", () => {
+    for (const text of [
+      `Claude Code CLI failed: src/a.ts: "${LIMIT}"`,
+      `Claude Code CLI failed: src/a.ts: ${LIMIT}`,
+      `${diagnosticText} Error: the build failed`,
+      `${diagnosticText.replace(" (Asia/Jerusalem)", "")} Error: the build failed`,
+      `invoked, but the request failed - cliExit.3: Antigravity CLI failed: ${LIMIT}`,
+      `invoked, but the request failed - cliExit.3: Antigravity CLI failed: error - ${diagnosticText}`,
+    ]) {
+      assert.equal(kindOfText(text), "generic", text);
+    }
+  });
+});

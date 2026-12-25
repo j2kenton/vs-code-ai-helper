@@ -183,7 +183,7 @@ import {
   decideDegenerateReviewBackupAdvanceV1,
   DegenerateReviewBackupAdvanceDecisionV1,
 } from "../utils/degenerateReviewBackupAdvanceV1";
-import { classifyFailure, parseQuotaResetV1, isQuotaResetBeyondThresholdV1 } from "../utils/quota";
+import { classifyFailure, parseQuotaResetV1, isQuotaResetBeyondThresholdV1, formatQuotaResetTimeV1 } from "../utils/quota";
 import { QuotaParkRecordV1 } from "../types/taskProgress";
 import {
   BegunImplementationRecoveryV1,
@@ -7114,7 +7114,7 @@ export async function pauseTaskForExhaustedChainV1(
       const quota = quotaCandidates.find((entry) => entry.candidate === candidate);
       return quota
         ? `${candidate.providerLabel} (${quota.failureKind === "quota" ? "quota/credit-limit" : "model-entitlement"} limit` +
-            `${quota.resetAt !== undefined ? `, resets ${quota.resetAt}` : ""})`
+            `${quota.resetAt !== undefined ? `, resets ${formatQuotaResetTimeV1(quota.resetAt)}` : ""})`
         : `${candidate.providerLabel} (${candidate.reason})`;
     });
     return backups.length > 0
@@ -7144,7 +7144,7 @@ export async function pauseTaskForExhaustedChainV1(
       ? `Every configured model for ${stageName} is currently deferred. The highest-ranked model's failure ` +
         `is not available in the candidate record; the first quota-limited backup is ` +
         `${quotaCandidate.candidate.providerLabel} (${quotaCandidate.failureKind}` +
-        `${quotaCandidate.resetAt !== undefined ? `, resets ${quotaCandidate.resetAt}` : ""}). ` +
+        `${quotaCandidate.resetAt !== undefined ? `, resets ${formatQuotaResetTimeV1(quotaCandidate.resetAt)}` : ""}). ` +
         `${backupUnavailableSentence()} Deferred, not exhausted: the task is parked. ${chainTail}`
       : code === "candidatesExhausted" && quotaCandidate !== undefined
         ? `Every configured model for ${stageName} was tried, but the chain was blocked by a ` +
@@ -7221,7 +7221,7 @@ export async function pauseTaskForExhaustedChainV1(
             label: "Wait for reset",
             consequence:
               `Schedules an automatic rerun shortly after the ${quotaParkRecord.failureKind} resets at ` +
-              `${quotaParkRecord.resetAt}. The task stays paused until then.`,
+              `${formatQuotaResetTimeV1(quotaParkRecord.resetAt)}. The task stays paused until then.`,
             effect: {
               kind: "command" as const,
               command: "vs-code-ai-helper.scheduleQuotaResumeV1",
@@ -7257,7 +7257,7 @@ export async function pauseTaskForExhaustedChainV1(
       ? {
           kind: "option",
           optionId: "wait",
-          reasoning: `The ${quotaParkRecord.failureKind} is known to reset at ${quotaParkRecord.resetAt}, so waiting is likely to succeed without changing anything.`,
+          reasoning: `The ${quotaParkRecord.failureKind} is known to reset at ${formatQuotaResetTimeV1(quotaParkRecord.resetAt)}, so waiting is likely to succeed without changing anything.`,
         }
       : quotaParkRecord !== undefined
         ? {
@@ -7301,7 +7301,7 @@ export async function pauseTaskForExhaustedChainV1(
           "re-runs the review that failed. \"Adjust provider settings\" opens Settings but does not " +
           "resume the task by itself — pick Retry or Wait for reset afterward." +
           (quotaParkRecord?.resetAt !== undefined
-            ? ` "Wait for reset" keeps the task paused but schedules an automatic retry at ${quotaParkRecord.resetAt}.`
+            ? ` "Wait for reset" keeps the task paused but schedules an automatic retry at ${formatQuotaResetTimeV1(quotaParkRecord.resetAt)}.`
             : "") +
           " \"Leave paused\" does nothing and the task stays paused until you choose one of the other options.",
       },
@@ -11730,6 +11730,9 @@ export async function fastForwardReviewWithAI(
       initialContent = undefined;
     }
     if (!initialContent) {
+      // Before either return below: a review that ran and failed reads "failed" with its
+      // reason. One refused before any model ran has no outcome and still reads "refused".
+      settleOperationFailedForRoundOutcomeV1(op, ffInitialReviewProbe.coordinatorOutcome);
       // RC3 item 6 (Step 8), 2026-09-30 review follow-up: at Publish, a
       // `dispatched: false` probe means runReviewForFolder refused the
       // dispatch on a guard clause before ever claiming a review attempt —

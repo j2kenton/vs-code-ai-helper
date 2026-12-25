@@ -192,6 +192,19 @@ async function withHarness(run: () => Promise<void>): Promise<void> {
   }
 }
 
+const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+
+/** Every piece of a decision card's text that a person reads. */
+function cardText(decision: ReturnType<WorkflowDecisionStoreV1["listPending"]>[number]): string {
+  return [
+    decision.whatHappened,
+    decision.whyUserNeeded,
+    ...decision.options.flatMap((option) => [option.label, option.consequence]),
+    decision.recommendation.reasoning,
+    decision.gating?.detail,
+  ].join("\n");
+}
+
 function makeExtensionContext(): vscode.ExtensionContext {
   const backing = new Map<string, unknown>();
   const memento = {
@@ -422,7 +435,9 @@ void describe("provider chain exhaustion (stage owner)", () => {
       assert.equal(progress.quotaParkRecord?.modelId, "copilot:kimi-k3");
       assert.match(progress.pausedReason ?? "", /HTTP 402 payment required/);
       assert.match(progress.pausedReason ?? "", /add credits or choose a free model/i);
-      assert.match(progress.pausedReason ?? "", /resets 2099/);
+      const backupReset = new Date(2099, 8, 1, 3, 0).toLocaleString();
+      assert.ok(progress.pausedReason?.includes(`resets ${backupReset}`), progress.pausedReason);
+      assert.doesNotMatch(progress.pausedReason ?? "", ISO_TIMESTAMP);
     } finally {
       __extensionContextV1TestOnly.reset();
     }
@@ -499,7 +514,7 @@ void describe("provider chain exhaustion (stage owner)", () => {
           storedModelId: "codex-cli:gpt-6.1-sol",
           providerLabel: "OpenAI Codex",
           runnerId: "codex-cli",
-          reason: `usage limit reached; resets ${primaryReset}`,
+          reason: "usage limit reached",
           deferredFailureKind: "quota",
           deferredResetAt: primaryReset,
         },
@@ -507,7 +522,7 @@ void describe("provider chain exhaustion (stage owner)", () => {
           storedModelId: "copilot:kimi-k3",
           providerLabel: "Copilot",
           runnerId: "copilot",
-          reason: `ChatQuotaExceeded: resets ${backupReset}`,
+          reason: "ChatQuotaExceeded: quota exhausted",
           deferredFailureKind: "quota",
           deferredResetAt: backupReset,
         },
@@ -529,10 +544,81 @@ void describe("provider chain exhaustion (stage owner)", () => {
       assert.match(decision.whatHappened, /Lower-ranked backups were already unavailable: Copilot/);
       assert.equal(decision.recommendation.kind, "option");
       assert.equal(decision.recommendation.optionId, "wait");
-      assert.ok(decision.options.find((option) => option.optionId === "wait")?.consequence.includes(backupReset));
+      assert.ok(
+        decision.options
+          .find((option) => option.optionId === "wait")
+          ?.consequence.includes(new Date(backupReset).toLocaleString())
+      );
+      assert.doesNotMatch(cardText(decision), ISO_TIMESTAMP);
     } finally {
       __extensionContextV1TestOnly.reset();
     }
+  });
+
+  // The chain recorded in .ensemble/2026-12-24_task_1/runs/020-review-v1-publish.md.
+  const claudeOnly = {
+    storedModelId: "claude-cli:claude-sonnet-5-6@high",
+    providerLabel: "Claude Code",
+    runnerId: "claude-cli",
+    reason:
+      "invoked, but the request failed - cliExit.1: Claude Code CLI failed: You've hit your 5-hour limit · resets 2:30am (Asia/Jerusalem)",
+  } as const;
+  const antigravityBackup = {
+    storedModelId: "antigravity-cli:claude-sonnet-5-5-high",
+    providerLabel: "Antigravity CLI",
+    runnerId: "antigravity-cli",
+    reason:
+      "invoked, but the request failed - cliExit.3: Antigravity CLI failed: error: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 138h21m54s.",
+  } as const;
+
+  const postedCard = async (name: string, candidates: ProviderChainExhaustionV1["candidates"]) => {
+    const { folderPath, folderUri } = makeTaskFolder(name);
+    const context = makeExtensionContext();
+    __extensionContextV1TestOnly.set(context);
+    try {
+      await withHarness(async () => {
+        await pauseTaskForExhaustedChainV1(folderUri, "publish", { stage: "publish", candidates }, "candidatesDeferred");
+      });
+      const decision = new WorkflowDecisionStoreV1(context.workspaceState)
+        .listPending(folderUri.fsPath)
+        .find((d) => d.decisionKey === "providerChainExhausted");
+      assert.ok(decision);
+      return { decision, progress: readProgress(folderPath) };
+    } finally {
+      __extensionContextV1TestOnly.reset();
+    }
+  };
+
+  for (const [label, candidates] of [
+    ["with Antigravity's 138-hour limit behind it", [claudeOnly, antigravityBackup]],
+    ["with only Claude configured", [claudeOnly]],
+  ] as const) {
+    void it(`recommends waiting for Claude's 02:30 reset ${label}`, async (t) => {
+      t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T23:05:00.000Z") });
+      const { decision } = await postedCard(`exhausted_claude_limit_${candidates.length}`, candidates);
+      assert.equal(decision.recommendation.kind, "option");
+      assert.equal(decision.recommendation.optionId, "wait");
+      const wait = decision.options[0];
+      assert.equal(wait?.optionId, "wait", "the recommended option is listed first");
+      assert.equal(wait?.effect.kind, "command");
+      if (wait?.effect.kind === "command") {
+        assert.equal((wait.effect.args?.[0] as { resetAtIso?: string }).resetAtIso, "2026-12-25T00:30:00.000Z");
+      }
+      assert.ok(wait?.consequence.includes(new Date("2026-12-25T00:30:00.000Z").toLocaleString()));
+      assert.doesNotMatch(cardText(decision), ISO_TIMESTAMP);
+    });
+  }
+
+  void it("parks a weekly limit without a reset time, and offers no 'Wait for reset'", async () => {
+    const { decision, progress } = await postedCard("exhausted_claude_weekly", [
+      {
+        ...claudeOnly,
+        reason: "invoked, but the request failed - cliExit.1: Claude Code CLI failed: You've hit your weekly limit",
+      },
+    ]);
+    assert.equal(progress.quotaParkRecord?.failureKind, "quota");
+    assert.equal(progress.quotaParkRecord?.resetAt, undefined);
+    assert.ok(!decision.options.some((option) => option.optionId === "wait"));
   });
 
   void it("posts a WorkflowDecisionV1 enumerating retry/adjust/stay with a 'no basis' recommendation when nothing is quota-shaped", async () => {

@@ -24,7 +24,9 @@ import {
   recordStageActionTerminalOutcomeV1,
   takeStageActionTerminalOutcomeV1,
 } from "../utils/stageActionRefusalV1";
-import type { TaskOperationSnapshot } from "../utils/taskOperations";
+import { runTrackedOperation, taskOperations, type TaskOperationSnapshot } from "../utils/taskOperations";
+import { settleOperationFailedForRoundOutcomeV1 } from "../commands/reviewActions";
+import type { TaskActionOutcomeV1 } from "../types/taskActionOutcomeV1";
 
 const TASK = "/tmp/ff-publish-refusal-task";
 
@@ -256,5 +258,44 @@ void describe("Fast Forward Publish Checks refusal (RC7 item 5)", () => {
     } as unknown as TaskOperationSnapshot;
     const entry = terminalEntryFor(snapshot);
     assert.match(entry?.message ?? "", /refused — nothing was started \(Publish Checks declined to start: the Publish model is not configured\)/);
+  });
+});
+
+void describe("Fast Forward's initial review that ran and failed", () => {
+  void it("reads 'failed' with the reason, not 'refused' or 'nothing was started'", async () => {
+    const outcome = {
+      kind: "unavailable",
+      code: "candidatesDeferred",
+      correlation: {},
+      chainExhaustion: {
+        stage: "publish",
+        candidates: [
+          {
+            storedModelId: "claude-cli:claude-sonnet-5-6@high",
+            providerLabel: "Claude Code",
+            runnerId: "claude-cli",
+            reason: "invoked, but the request failed - cliExit.1: Claude Code CLI failed: You've hit your 5-hour limit",
+            deferredFailureKind: "quota",
+          },
+        ],
+      },
+    } as unknown as TaskActionOutcomeV1;
+    const ended: TaskOperationSnapshot[] = [];
+    const sub = taskOperations.onDidEnd((snapshot) => ended.push(snapshot));
+    try {
+      await runTrackedOperation(
+        "/tmp/ff-initial-review-failed",
+        { label: "Fast Forward Review", stage: "publish", refusedWhenFalse: true },
+        (op) => {
+          settleOperationFailedForRoundOutcomeV1(op, outcome);
+          return Promise.resolve(false);
+        }
+      );
+    } finally {
+      sub.dispose();
+    }
+    const message = terminalEntryFor(ended[0]!)?.message ?? "";
+    assert.match(message, /: failed.*5-hour limit/);
+    assert.doesNotMatch(message, /refused|nothing was started/);
   });
 });

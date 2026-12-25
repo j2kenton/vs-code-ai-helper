@@ -273,6 +273,14 @@ void describe("source wiring (RC9 item 2)", () => {
     assert.doesNotMatch(usableBranch, /showWarning/);
   });
 
+  void it("a review that ran and failed is settled before both returns of the no-usable-review path", () => {
+    const fallback = branch.slice(branch.lastIndexOf("if (!initialContent) {"));
+    const settleAt = fallback.indexOf("settleOperationFailedForRoundOutcomeV1(op, ffInitialReviewProbe.coordinatorOutcome)");
+    const notDispatchedReturn = fallback.indexOf("return false;", fallback.indexOf('targetStage === "publish" && !ffInitialReviewProbe.dispatched'));
+    const lastReturn = fallback.lastIndexOf("return false;");
+    assert.ok(settleAt > 0 && notDispatchedReturn > settleAt && lastReturn > notDispatchedReturn);
+  });
+
   void it("a landed review withdraws the Run Review card; Publish Checks and Resume withdraw theirs", () => {
     assert.match(reviewActions, /"chatActionOffer:runReviewWithAI"/);
     assert.match(publishChecks, /"chatActionOffer:runPublishChecks"/);

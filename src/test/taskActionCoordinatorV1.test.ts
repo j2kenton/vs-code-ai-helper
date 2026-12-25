@@ -2731,6 +2731,54 @@ void describe("taskActionCoordinatorV1", () => {
     }
   );
 
+  void it("defers the recorded chain of Claude's 5-hour limit, then Antigravity's quota, with both reset times", async () => {
+    // Texts from .ensemble/2026-12-24_task_1/runs/020-review-v1-publish.md.
+    const failing = (storedModelId: string, providerLabel: string, code: string, detail: string) => ({
+      runnerId: "scripted-transport",
+      storedModelId,
+      providerLabel,
+      invoke: () => Promise.resolve({ kind: "transportFailure" as const, code, detail }),
+    });
+    const agyText =
+      "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits.";
+    const transports = [
+      failing(
+        "claude-cli:claude-sonnet-5-6@high",
+        "Claude Code",
+        "cliExit.1",
+        "Claude Code CLI failed: You've hit your 5-hour limit · resets 2:30am (Asia/Jerusalem)"
+      ),
+      failing(
+        "antigravity-cli:claude-sonnet-5-5-high",
+        "Antigravity CLI",
+        "cliExit.3",
+        `Antigravity CLI failed: error: ${agyText} Resets in 138h21m54s. AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): ${agyText} Resets in 138h21m54s.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":true,"error_id":"1ea8442f-27ea-41a1-b296-9fd21652783b-11"}`
+      ),
+    ];
+    const exhaustion = {
+      stage: "publish",
+      candidates: transports.map(({ storedModelId, providerLabel, runnerId }) => ({
+        storedModelId,
+        providerLabel,
+        runnerId,
+        reason: "not attempted",
+      })),
+    };
+    const harness = makeHarness(transports, {}, [], undefined, exhaustion);
+    const outcome = await harness.coordinator.executeAction(baseRequest());
+    assert.equal(outcome.kind, "unavailable");
+    if (outcome.kind !== "unavailable") {
+      assert.fail("expected unavailable");
+    }
+    assert.equal(outcome.code, "candidatesDeferred");
+    const candidates = outcome.chainExhaustion?.candidates ?? [];
+    assert.equal(candidates.length, 2);
+    for (const candidate of candidates) {
+      assert.equal(candidate.deferredFailureKind, "quota", candidate.reason);
+      assert.ok(candidate.deferredResetAt, `a reset time for ${candidate.providerLabel}`);
+    }
+  });
+
   void it("maps provider-declared failure and cancellation envelopes onto stable outcomes", async () => {
     const failed = makeHarness([
       envelopeTransport((correlation) =>

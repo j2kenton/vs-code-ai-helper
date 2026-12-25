@@ -27,6 +27,24 @@ const KEY = "pendingQuotaResume";
 // would false-positive on unrelated errors like "context length exceeded"
 // or an argv-size cap message.
 const QUOTA_MARKERS = ["quota", "rate limit", "ratelimit", "credits", "credit limit", "usage limit", "session limit"];
+/** Claude's limit sentence as the whole failure text, after Ensemble's own lead-ins only. */
+const CLAUDE_USAGE_LIMIT_FAILURE_V1 = new RegExp(
+  "^(?:invoked, but (?:(?! - ).)+ - )?(?:cliExit\\.\\d+: )?(?:Claude Code CLI failed: )?" +
+    "You(?:'|’)ve hit your [A-Za-z0-9-]+(?: [A-Za-z0-9-]+){0,2} limit" +
+    "(?:\\s*·\\s*resets\\s+" +
+    // optional date, then a time, then an optional zone
+    "(?:[A-Z][a-z]{2,8} \\d{1,2}(?:st|nd|rd|th)?(?:,? \\d{4})?(?:,| at)? )?" +
+    "(?:\\d{1,2}(?::\\d{2})?\\s*[AaPp]\\.?[Mm]\\.?|\\d{1,2}:\\d{2})" +
+    "(?:\\s*\\([A-Za-z0-9_+/-]+\\))?" +
+    ")?\\.?$"
+);
+/**
+ * True when `message` is nothing but Claude Code's "You've hit your … limit", so a
+ * file or another provider's error that only quotes the words never matches.
+ */
+export function isClaudeUsageLimitFailureV1(message: string | undefined): boolean {
+  return CLAUDE_USAGE_LIMIT_FAILURE_V1.test((message ?? "").trim());
+}
 /** Payment exhaustion is not a quota reset: a balance will not replenish on its own. */
 export function isPaymentRequiredFailureV1(message: string | undefined): boolean {
   const value = message ?? "";
@@ -222,7 +240,7 @@ export function isQuotaError(
     return true;
   }
   const value = (message ?? "").toLowerCase();
-  return QUOTA_MARKERS.some((marker) => value.includes(marker));
+  return QUOTA_MARKERS.some((marker) => value.includes(marker)) || isClaudeUsageLimitFailureV1(message);
 }
 
 /**
@@ -580,6 +598,12 @@ export function isQuotaResetBeyondThresholdV1(
   const thresholdHours =
     thresholdHoursOverride ?? getResilienceSettings().quotaResetNearThresholdHours;
   return hoursUntilReset > thresholdHours;
+}
+
+/** A reset time as a person reads it: local time, or the input when it cannot be parsed. */
+export function formatQuotaResetTimeV1(resetAtIso: string): string {
+  const date = new Date(resetAtIso);
+  return Number.isNaN(date.getTime()) ? resetAtIso : date.toLocaleString();
 }
 
 export function buildQuotaRemedyTextV1(
