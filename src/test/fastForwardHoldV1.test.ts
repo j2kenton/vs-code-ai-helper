@@ -338,6 +338,15 @@ void describe("describeFastForwardHoldV1", () => {
     const clean = describeFastForwardHoldV1({ kind: "clean-review", detail: "nothing to act on" }, "High-Level Code Review", 0);
     assert.match(clean, /clean-review path/);
   });
+
+  void it("ends a card stop with the next step and shortens a long headline (v1f4 item 5)", () => {
+    const next = "Answer or dismiss that card, then click Fast Forward to continue if nothing starts by itself.";
+    for (const kind of ["pending-decision", "no-change-decision"] as const) {
+      const line = describeFastForwardHoldV1({ kind, detail: "h".repeat(400) }, "High-Level Code Review", 1);
+      assert.ok(line.endsWith(next), line);
+      assert.ok(line.includes(`"${"h".repeat(159)}…"`), line);
+    }
+  });
 });
 
 void describe("unproducibleTestEvidenceHoldV1 (bugs4 item 11, Step 23)", () => {

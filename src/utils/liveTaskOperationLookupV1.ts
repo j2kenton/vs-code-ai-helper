@@ -41,6 +41,13 @@ export function getLiveTaskOperationV1(taskFolderPath: string): LiveTaskOperatio
   return isFastForwardRunActiveV1(taskFolderPath) ? { label: "Fast Forward" } : undefined;
 }
 
+/** Whether Fast Forward is running for this task now, here or in the runner's window. */
+export function isFastForwardRunningForTaskV1(taskFolderPath: string): boolean {
+  return (
+    isFastForwardRunActiveV1(taskFolderPath) || getLiveTaskOperationV1(taskFolderPath)?.label === "Fast Forward Review"
+  );
+}
+
 /** `"Fast Forward Review" (running 3 min so far)`, for card text. */
 export function describeLiveTaskOperationV1(op: LiveTaskOperationV1, now: number = Date.now()): string {
   if (op.startedAt === undefined) {

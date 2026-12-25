@@ -3354,9 +3354,9 @@ function namesTestFileV1(span: string): boolean {
 const RESULT_SPAN_WORDS_V1 =
   /\d+(?:\.\d+)?\s*(?:ms|s|seconds?)\b|\b(?:pass(?:ed|ing)?|fail(?:ed|ures?|ing)?|skip(?:ped)?|todo|cancelled|pending|tests?|suites?|files?|total|in)\b|\d+/gi;
 
-/** `2 failed`, `# fail 2`, `: fail 2`: no command states a count, whereas `--max-fail 2` is a flag. */
+/** `2 failed`, `# fail 2`, `failed: 2`: no command states a count, whereas `--max-fail 2` is a flag. */
 const STATED_COUNT_V1 =
-  /(?<![\w-])\d+\s+(?:tests?\s+)?(?:pass|fail)(?:ed|ures?|ing)?(?![\w-])|(?:[#ℹ]\s*|:\s+)(?:pass|fail)(?:ed)?\s*[:=]?\s*\d/i;
+  /(?<![\w-])\d+\s+(?:tests?\s+)?(?:pass|fail)(?:ed|ures?|ing)?(?![\w-])|(?:[#ℹ]\s*|:\s+)(?:pass|fail)(?:ed)?\s*[:=]?\s*\d|(?<![\w-])(?:pass|fail)(?:ed)?(?:\s*[:=]\s*|\s+)\d/i;
 const COMMAND_FLAG_V1 = /\s--?[a-z]/i;
 
 /** A quoted result (`# fail 0`, `test result: ok. 32 passed; 0 ignored`) is a run's output, never a command. */

@@ -14,6 +14,7 @@ import {
   holdDispatchingOptionsWhileOperationLiveV1,
   liveOperationBlockingOptionV1,
   refreshFastForwardResumeOptionLabelsV1,
+  refreshTicksNowOptionTextV1,
 } from "../commands/fastForwardResumeSuffixV1";
 import {
   buildHeldTicksAnswerOptionsV1,
@@ -22,7 +23,7 @@ import {
   offeredTickItemsOfV1,
   type DeferredAnswerCarryOverV1,
 } from "../commands/verifiedTicksHeldOptionsV1";
-import { describeLiveTaskOperationV1 } from "../utils/liveTaskOperationLookupV1";
+import { describeLiveTaskOperationV1, isFastForwardRunningForTaskV1 } from "../utils/liveTaskOperationLookupV1";
 import {
   endedLiveReferenceRefusalV1,
   RUN_IMPLEMENTATION_OPTION_ID_V1,
@@ -272,7 +273,8 @@ export class WorkflowDecisionStoreV1 {
     return this.state
       .get<WorkflowDecisionV1[]>(STORAGE_KEY, [])
       .map(normalizeWorkflowDecisionV1)
-      .map(refreshFastForwardResumeOptionLabelsV1);
+      .map(refreshFastForwardResumeOptionLabelsV1)
+      .map(refreshTicksNowOptionTextV1);
   }
 
   /**
@@ -500,7 +502,9 @@ export class WorkflowDecisionStoreV1 {
     // stored, so a click that lands just after the operation ended still finds its option.
     const option =
       answerable.options.find((candidate) => candidate.optionId === optionId) ??
-      buildHeldTicksAnswerOptionsV1(answerable).find((candidate) => candidate.optionId === optionId);
+      buildHeldTicksAnswerOptionsV1(answerable, isFastForwardRunningForTaskV1(decision.taskCanonicalId)).find(
+        (candidate) => candidate.optionId === optionId
+      );
     if (!option) {
       return { kind: "rejected", reason: `decision "${decisionId}" has no option "${optionId}"` };
     }
@@ -532,6 +536,26 @@ export class WorkflowDecisionStoreV1 {
     next[index] = resolved;
     await this.saveAll(next);
     return { kind: "resolved", decision: resolved, option };
+  }
+
+  /**
+   * Change only a pending card's recommendation (a later review's advice); its id, options and
+   * `createdAt` stay.
+   */
+  async setPendingRecommendation(
+    decisionId: string,
+    recommendation: WorkflowDecisionV1["recommendation"]
+  ): Promise<boolean> {
+    return serializeDecisionWriteV1(this.state, async () => {
+      const next = this.all();
+      const index = next.findIndex((decision) => decision.decisionId === decisionId);
+      if (index === -1 || next[index]!.state !== "pending") {
+        return false;
+      }
+      next[index] = { ...next[index]!, recommendation };
+      await this.saveAll(next);
+      return true;
+    });
   }
 
   /**

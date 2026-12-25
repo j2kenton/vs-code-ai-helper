@@ -442,6 +442,8 @@ import {
   unconfirmedTestEvidenceHoldV1,
   type TestEvidenceOnlyStateV1,
 } from "../utils/fastForwardHoldV1";
+import { reportAutomationCommandOutcomeV1 } from "../utils/automationCommandOutcomeV1";
+import { claimTerminalLineV1, releaseOperationTerminalLineV1 } from "../utils/terminalLineEmitterV1";
 import {
   missingCompletionArtifactsV1,
   stageActionRequirementMessageV1,
@@ -522,6 +524,8 @@ import {
   postOwnerOnlyBlockersCardV1,
   raiseOwnerDecisionCardsFromReviewV1,
   raisePlanDeviationCardsV1,
+  applyPlanDeviationAdviceV1,
+  formatOpenPlanDeviationCardsV1,
 } from "./ownerPlanDecisionCommandV1";
 import {
   computeReviewScopeGapV1,
@@ -993,6 +997,27 @@ async function readTestEvidenceForFolderV1(folderUri: vscode.Uri): Promise<TestE
   }
 }
 
+/**
+ * Says in the chat why a Fast Forward stopped for a card, however the run was started: the
+ * automation chain writes the line when one is waiting on this run, else it is posted here.
+ */
+async function announceFastForwardCardStopV1(input: {
+  readonly folderUri: vscode.Uri;
+  readonly operationId: string;
+  readonly stage: TaskStage;
+  readonly reason: string;
+}): Promise<void> {
+  const { folderUri, operationId, stage, reason } = input;
+  if (reportAutomationCommandOutcomeV1(folderUri.fsPath, { state: "stopped", reason, stage })) return;
+  // Claimed so a card-started run's own observer does not add a second end line.
+  if (!claimTerminalLineV1(operationId, "operation")) return;
+  try {
+    await appendChatMessageV1(folderUri.fsPath, { role: "assistant", text: reason, stage, at: new Date().toISOString() });
+  } catch {
+    releaseOperationTerminalLineV1(operationId);
+  }
+}
+
 /** The stop card for Fast Forward, reading the last review's score and blockers. Best effort. */
 async function postTestEvidenceStopCardV1(
   folderUri: vscode.Uri,
@@ -1014,6 +1039,22 @@ async function postTestEvidenceStopCardV1(
 }
 
 /**
+ * The state for a Fast Forward that used up its attempts when only test evidence is missing:
+ * an implementation review, everything built, and no blocker of any kind in the latest review.
+ */
+async function testEvidenceStateForExhaustedRunV1(
+  folderUri: vscode.Uri,
+  stage: TaskStage
+): Promise<TestEvidenceOnlyStateV1 | undefined> {
+  if (!IMPL_REVIEW_STAGES_V1.includes(stage)) return undefined;
+  const { state } = await readTestEvidenceForFolderV1(folderUri);
+  if (!state) return undefined;
+  const progress = await readTaskProgressAdvisoryV1(folderUri).catch(() => undefined);
+  const latest = progress?.reviewScoreHistory?.filter((entry) => entry.stage === stage).at(-1);
+  return latest?.blockerCount === 0 ? state : undefined;
+}
+
+/**
  * A Fast Forward that stalled, was paused or ran out of attempts without succeeding ends as
  * "stopped", never "completed", whatever its best score. A result already recorded (such as a
  * refusal) is kept.
@@ -1029,15 +1070,16 @@ export function recordFastForwardStopV1(
     readonly attempts: number;
   },
   maxAttempts: number,
-  /** The reason a stall's own warning gave, so the ended line agrees with it. */
-  stalledReason?: string
+  /** The reason the stop's own warning gave (a stall or used-up attempts), so the ended line agrees with it. */
+  stopReason?: string
 ): void {
   if (outcome.held || outcome.improved || outcome.zeroFixableSuccess) return;
   const reason = outcome.paused
     ? "the task was paused for review"
-    : outcome.stalled
-      ? stalledReason ?? `stalled after ${outcome.attempts} attempt(s) without progress`
-      : `the target was not reached after ${maxAttempts} attempts`;
+    : stopReason ??
+      (outcome.stalled
+        ? `stalled after ${outcome.attempts} attempt(s) without progress`
+        : `the target was not reached after ${maxAttempts} attempts`);
   if (readOperationTerminalOutcomeV1(operationId) === undefined) {
     recordOperationTerminalOutcomeV1(operationId, { state: "stopped", reason });
   }
@@ -4770,6 +4812,9 @@ export async function handleReviewRoutingOutcome(options: {
       }
     );
 
+    // Before any routing return below: open deviation cards follow this accepted review's advice.
+    await applyPlanDeviationAdviceV1(folderUri.fsPath, content).catch(() => undefined);
+
     // Churn ceiling: an unconditional stop after N configurable rounds
     // without a DECREASE in task-fixable blockers — independent of both the
     // score and the blocker-churn signal below, so a loop that keeps
@@ -8102,6 +8147,7 @@ export async function runReviewForFolder(
       } catch {
         variables.ownerDecisions = formatOwnerDecisionsVariableV1(targetStage, undefined);
       }
+      variables.ownerDecisions += formatOpenPlanDeviationCardsV1(folderUri.fsPath);
     }
     const checks = await buildVerifiedChecksVariable(
       folderUri,
@@ -12468,10 +12514,20 @@ export async function fastForwardReviewWithAI(
     // clean review is NOT handled here: it flows through the zero-fixable
     // branch below so the sibling-stage blocker check still runs before any
     // success is reported.
-    recordOperationTerminalOutcomeV1(op.id, {
-      state: "stopped",
-      reason: describeFastForwardHoldV1(outcome.held, STAGE_DISPLAY_NAMES[targetStage] ?? targetStage, outcome.attempts),
-    });
+    const heldReason = describeFastForwardHoldV1(
+      outcome.held,
+      STAGE_DISPLAY_NAMES[targetStage] ?? targetStage,
+      outcome.attempts
+    );
+    recordOperationTerminalOutcomeV1(op.id, { state: "stopped", reason: heldReason });
+    if (outcome.held.kind === "pending-decision" || outcome.held.kind === "no-change-decision") {
+      await announceFastForwardCardStopV1({
+        folderUri: resolved.folderUri,
+        operationId: op.id,
+        stage: targetStage,
+        reason: heldReason,
+      });
+    }
     // bugs4 item 46 / Step 20: the open items wait only for test evidence no editing round can
     // produce, so raise the classified open-items card (which names the cause and the way on)
     // instead of leaving the owner with a bare stop line. Best effort: the stop line stands alone
@@ -12490,6 +12546,7 @@ export async function fastForwardReviewWithAI(
             displayName: resolved.progress.displayName,
             planItemEvidence: holdProgress?.planItemEvidence,
             planItemOwnerDecisions: holdProgress?.planItemOwnerDecisions,
+            editingRoundChangedNothing: false,
           });
         }
       } catch {
@@ -12756,6 +12813,13 @@ export async function fastForwardReviewWithAI(
         : undefined
     );
   } else if (!outcome.stalled) {
+    const evidenceOnly = await testEvidenceStateForExhaustedRunV1(resolved.folderUri, targetStage);
+    if (evidenceOnly) {
+      if (!consumeOpenItemsCardPostedSinceV1(resolved.folderUri.fsPath, ffRunStartedAtV1)) {
+        await postTestEvidenceStopCardV1(resolved.folderUri, targetStage, evidenceOnly);
+      }
+      ffStalledReasonV1 = describeTestEvidenceOnlyStateV1(evidenceOnly);
+    }
     // A best score already at or below the rubric's blocker cap, while the
     // configured stop level asks for something higher, means "attempts
     // exhausted" is not the real story: the rubric asks reviewers to keep
@@ -12775,13 +12839,20 @@ export async function fastForwardReviewWithAI(
       ? "autoAdvanceScoreThreshold"
       : "fastForwardStopLevel";
     NotificationRouter.showWarning(
-      `Fast Forward Review: target not reached after ${maxAttempts} attempts (best score ${
-        outcome.score ?? "—"
-      }/10).` +
-        (explainRubricCap
-          ? ` The review rubric normally keeps the score at ${REVIEW_RUBRIC_BLOCKER_SCORE_CAP} or below whenever any blocker is reported, so a configured ${stopLevelSettingName} of ${configuredStopLevel} cannot be reached while blockers remain — lower ${stopLevelSettingName} to ${REVIEW_RUBRIC_BLOCKER_SCORE_CAP} or resolve the outstanding blockers directly.`
-          : "") +
-        (targetStage === "publish" ? " Publish manually once you're satisfied, or use Publish Anyway from Commit and Push." : ""),
+      evidenceOnly
+        ? describeFastForwardStalledStopV1({
+            attempts: outcome.attempts,
+            stalledDetail: "",
+            evidenceOnly,
+            publishSuffix: "",
+          })
+        : `Fast Forward Review: target not reached after ${maxAttempts} attempts (best score ${
+            outcome.score ?? "—"
+          }/10).` +
+            (explainRubricCap
+              ? ` The review rubric normally keeps the score at ${REVIEW_RUBRIC_BLOCKER_SCORE_CAP} or below whenever any blocker is reported, so a configured ${stopLevelSettingName} of ${configuredStopLevel} cannot be reached while blockers remain — lower ${stopLevelSettingName} to ${REVIEW_RUBRIC_BLOCKER_SCORE_CAP} or resolve the outstanding blockers directly.`
+              : "") +
+            (targetStage === "publish" ? " Publish manually once you're satisfied, or use Publish Anyway from Commit and Push." : ""),
       undefined,
       undefined,
       undefined,
@@ -17312,6 +17383,7 @@ async function executeImplementationRun(
           planItemEvidence: priorProgress?.planItemEvidence,
           planItemOwnerDecisions: priorProgress?.planItemOwnerDecisions,
           roundSummary: summary,
+          editingRoundChangedNothing: true,
         });
         if (!openItemsCard.posted) {
           // No decision was persisted (missing extension context) — same

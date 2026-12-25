@@ -31,6 +31,9 @@ import { makeOwnedTaskFolder } from "./taskFolderFixture";
 import { claimReviewAttempt } from "../commands/reviewActions";
 import { terminalizeRoundV1 } from "../utils/roundLedgerV1";
 import { safeRemoveDir } from "./testFsUtils";
+import { readChatHistory } from "../utils/chatHistoryStore";
+import { repairMissingRoundOutcomeMessagesV1 } from "../utils/roundLedgerReconciliationV1";
+import { resetTerminalLinesV1 } from "../utils/terminalLineEmitterV1";
 
 configureWorkflowPrivateStorageRootV1(
   fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-automation-chain-private-"))
@@ -1095,4 +1098,73 @@ void test("RC8 item 5: onDeclined fires exactly once when the executed command r
     assert.equal(await run("undefined", deferred), 0, `not for undefined (deferred=${deferred})`);
     assert.equal(await run("reject", deferred), 0, `not for a rejection (deferred=${deferred})`);
   }
+});
+
+// v1f4 item 5: a Fast Forward that stopped for a card says so in place of the generic "Ended" line.
+const STOP_REASON =
+  'Fast Forward (High-Level Code Review) stopped and is waiting for your answer: "Plan deviation". ' +
+  "Answer or dismiss that card, then click Fast Forward to continue if nothing starts by itself.";
+
+async function runStoppedDispatchV1(prefix: string, beforeReport: (folder: string) => Promise<void>): Promise<void> {
+  const fixture = makeOwnedTaskFolder(prefix);
+  const fsBridge = installFsBridgeV1();
+  __extensionContextV1TestOnly.set({
+    workspaceState: new FakeMementoV1(),
+  } as unknown as vscode.ExtensionContext);
+  try {
+    resetTerminalLinesV1();
+    const deps: AutomationChainDeps = {
+      onDidEnd: () => ({ dispose: () => undefined }),
+      execute: async () => {
+        await beforeReport(fixture.folder);
+        assert.equal(
+          reportAutomationCommandOutcomeV1(fixture.folder, {
+            state: "stopped",
+            reason: STOP_REASON,
+            stage: "impl-high-review",
+          }),
+          true
+        );
+      },
+    };
+    await scheduleAutomationChain(
+      { command: "vs-code-ai-helper.fastForwardReviewWithAI", taskKey: fixture.folder, chainId: prefix },
+      undefined,
+      deps
+    );
+    await waitUntilRowTerminalV1(fixture.folder);
+    const visible = async (): Promise<string[]> =>
+      (await readChatHistory(fixture.folder, fixture.folder)).filter((m) => m.kind === undefined).map((m) => m.text);
+    const deadline = Date.now() + 2000;
+    while (!(await visible()).includes(STOP_REASON) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const check = async (): Promise<void> => {
+      const lines = await visible();
+      assert.deepEqual(lines.filter((line) => line.includes("waiting for your answer")), [STOP_REASON]);
+      assert.equal(lines.at(-1), STOP_REASON);
+      assert.ok(!lines.some((line) => /Ended: Review/.test(line)), JSON.stringify(lines));
+    };
+    await check();
+    // A reload empties the registry; the repair pass must still find the row's ending.
+    resetTerminalLinesV1();
+    await repairMissingRoundOutcomeMessagesV1({ taskFolderUri: vscode.Uri.file(fixture.folder) });
+    await check();
+  } finally {
+    __extensionContextV1TestOnly.reset();
+    fsBridge.restore();
+    safeRemoveDir(fixture.folder);
+  }
+}
+
+void test("an automatic run that stops for a card has one visible line with the reason and no generic Ended line", async () => {
+  await runStoppedDispatchV1("ensemble-automation-chain-stopped-", () => Promise.resolve());
+});
+
+void test("a stopped run whose row a review already closed still gets the reason, exactly once", async () => {
+  await runStoppedDispatchV1("ensemble-automation-chain-stopped-adopted-", async (folder) => {
+    const row = readRawProgress(folder).roundLedger?.[0];
+    assert.ok(row, "the chain's row exists while its command runs");
+    await terminalizeRoundV1(row.roundId, "completed", { score: 6 }, { taskFolderUri: vscode.Uri.file(folder) });
+  });
 });

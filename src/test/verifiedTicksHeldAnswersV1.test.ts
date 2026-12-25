@@ -21,6 +21,7 @@ import {
   buildHeldTicksAnswerOptionsV1,
   computeDeferredAnswerCarryOverV1,
   describeDeferredAnswerCarryOverV1,
+  describeTicksNowRecommendationV1,
 } from "../commands/verifiedTicksHeldOptionsV1";
 import {
   SETTLE_CHECKLIST_ITEM_COMMAND_TITLE_V1,
@@ -233,6 +234,83 @@ void describe("held answers on the reviewer-verified-ticks card (bugs5 Steps 2-3
       withTickOnly.map((o) => o.optionId),
       ["apply", APPLY_TICKS_NOW_OPTION_ID_V1, "skip"]
     );
+  });
+});
+
+void describe("a ticks card posted during a run says what is true when it is read and answered (v1f4 item 1)", () => {
+  afterEach(() => setLiveTaskOperationLookupV1(undefined));
+
+  async function postedDuringRun(): Promise<WorkflowDecisionStoreV1> {
+    const store = newStore();
+    const card = ticksCard(ITEMS);
+    await store.post({
+      ...card,
+      options: addTickOnlyOptionWhenFastForwardLiveV1(true, card.options),
+      recommendation: {
+        kind: "option",
+        optionId: APPLY_TICKS_NOW_OPTION_ID_V1,
+        reasoning: describeTicksNowRecommendationV1(true),
+      },
+    });
+    return store;
+  }
+
+  const textOf = (store: WorkflowDecisionStoreV1): string => {
+    const card = store.listPending(TASK)[0]!;
+    assert.equal(card.recommendation.kind === "option" && card.recommendation.optionId, APPLY_TICKS_NOW_OPTION_ID_V1);
+    return [
+      card.options.find((o) => o.optionId === APPLY_TICKS_NOW_OPTION_ID_V1)!.consequence,
+      card.recommendation.kind === "option" ? card.recommendation.reasoning : "",
+    ].join("\n");
+  };
+
+  void it("answered after the run ended: no line says it keeps running and the next click is named", async () => {
+    const store = await postedDuringRun();
+    assert.doesNotMatch(textOf(store), /keeps running|is running|next round counts/);
+    assert.match(textOf(store), /Ticks the 3 item\(s\) in plan-final\.md and dispatches nothing\. Fast Forward has ended; click Fast Forward to continue\./);
+    const answered = await store.resolve("ticks-1", APPLY_TICKS_NOW_OPTION_ID_V1);
+    assert.equal(answered.kind, "resolved");
+    assert.match(answered.kind === "resolved" ? answered.option.consequence : "", /Fast Forward has ended/);
+  });
+
+  void it("while Fast Forward still runs it keeps today's text", async () => {
+    const store = await postedDuringRun();
+    fastForwardRunning();
+    assert.match(textOf(store), /dispatches nothing, so Fast Forward keeps running and its next round counts them/);
+    assert.match(textOf(store), /Fast Forward is running and dispatching is its job/);
+  });
+
+  void it("a new run started while the card is open brings the running text back", async () => {
+    const store = await postedDuringRun();
+    assert.match(textOf(store), /Fast Forward has ended/);
+    // A write while no run is active persists the ended text; the next read still rebuilds it.
+    await store.recordDeferredAnswer("ticks-1", {
+      kind: "ticksOnly",
+      optionId: APPLY_TICKS_NOW_OPTION_ID_V1,
+      acceptedAt: "2026-11-01T04:30:00.000Z",
+      itemKeys: ITEMS,
+    });
+    fastForwardRunning();
+    assert.match(textOf(store), /Fast Forward keeps running/);
+    assert.doesNotMatch(textOf(store), /has ended/);
+  });
+
+  void it("a card held by another operation doesn't say Fast Forward keeps running", async () => {
+    const store = newStore();
+    await store.post(ticksCard(ITEMS));
+    setLiveTaskOperationLookupV1(() => ({ label: "Implementation", startedAt: Date.now() }));
+    const card = store.listPending(TASK)[0]!;
+    const tickNow = card.options.find((o) => o.optionId === APPLY_TICKS_NOW_OPTION_ID_V1)!;
+    assert.match(tickNow.consequence, /Fast Forward has ended; click Fast Forward to continue\./);
+    const reasoning = card.recommendation.kind === "option" ? card.recommendation.reasoning : "";
+    assert.doesNotMatch(`${tickNow.consequence}\n${reasoning}`, /keeps running|is running|next round count/);
+  });
+
+  void it("an answer that lands after the run ended is built with the ended text", async () => {
+    const store = newStore();
+    await store.post(ticksCard(ITEMS));
+    const answered = await store.resolve("ticks-1", APPLY_TICKS_NOW_OPTION_ID_V1);
+    assert.match(answered.kind === "resolved" ? answered.option.consequence : "", /Fast Forward has ended/);
   });
 });
 

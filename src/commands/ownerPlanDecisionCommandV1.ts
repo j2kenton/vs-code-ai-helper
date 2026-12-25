@@ -20,10 +20,16 @@ import { getCanonicalImplementationUri } from "../utils/implementationArtifactRe
 import { readTextIfExists, writeTextFileIfUnchangedV1 } from "../utils/fileUtils";
 import { appendChatMessageV1 } from "../utils/chatHistoryStore";
 import { logChatStatusToNotificationsV1 } from "../utils/chatStatusLogV1";
-import { postWorkflowDecisionV1, PostWorkflowDecisionInputV1 } from "../utils/workflowDecisionDispatchV1";
+import {
+  openWorkflowDecisionStoreV1,
+  postWorkflowDecisionV1,
+  PostWorkflowDecisionInputV1,
+} from "../utils/workflowDecisionDispatchV1";
 import {
   ParsedOwnerDecisionBlockV1,
+  describePlanDeviationV1,
   parseOwnerDecisionsNeededV1,
+  parsePlanDeviationAdviceV1,
   parsePlanDeviationsV1,
 } from "../utils/reviewReadiness";
 
@@ -49,6 +55,8 @@ export interface RecordOwnerPlanDecisionArgV1 {
   readonly rejects?: boolean;
   readonly rawContentHash?: string;
   readonly note?: string;
+  /** What is being approved or rejected, in one line. Absent on cards posted by an older version. */
+  readonly description?: string;
 }
 
 export interface OwnerPlanDecisionPlanChangeV1 {
@@ -74,7 +82,8 @@ function stagesForOwnerDecisionV1(stage: TaskStage): readonly TaskStage[] {
 
 /** The line a decision adds under `## Owner Decisions` when it names no checklist item. */
 function ownerDecisionSectionLineV1(arg: RecordOwnerPlanDecisionArgV1, decisionNote: string): string {
-  return `- ${decisionNote} (${arg.blockerId}${arg.rejects ? "; plan kept as written" : ""})`;
+  const named = arg.description ? `: '${arg.description}'` : "";
+  return `- ${decisionNote}${named} (${arg.blockerId}${arg.rejects ? "; plan kept as written" : ""})`;
 }
 
 function addOwnerDecisionSectionLineV1(planText: string, line: string): string {
@@ -172,7 +181,9 @@ export async function executeOwnerPlanDecisionLockedV1(arg: RecordOwnerPlanDecis
 
   if (!arg.rejects) {
     // What the reviewer reads in `{{ownerDecisions}}`: the owner's answer, not only the blocker's id.
-    const description = `${arg.blockerId}: the owner chose "${arg.optionLabel}"`.slice(0, MAX_SUPERSESSION_DESCRIPTION_LENGTH);
+    const description = (
+      `${arg.blockerId}: the owner chose "${arg.optionLabel}"` + (arg.description ? ` for '${arg.description}'` : "")
+    ).slice(0, MAX_SUPERSESSION_DESCRIPTION_LENGTH);
     const revision = change.planText !== undefined ? getPlanRevisionV1(change.planText) : undefined;
     await patchTaskProgressStrictV1(
       folderUri,
@@ -298,6 +309,12 @@ export async function postOwnerPlanDecisionCardV1(options: {
     optionId: block.options[0]?.id ?? "approve",
     reason: "Recommended option.",
   };
+  // A deviation reported again keeps the open card's recommendation, which a review may have changed.
+  const openRecommendation = block.id.startsWith("plan-deviation-")
+    ? openWorkflowDecisionStoreV1()
+        ?.listPending(canonicalId)
+        .find((decision) => decision.decisionKey === `ownerPlanDecision:${block.id}`)?.recommendation
+    : undefined;
 
   const cardInput: PostWorkflowDecisionInputV1 = {
     decisionKey: `ownerPlanDecision:${block.id}`,
@@ -335,11 +352,12 @@ export async function postOwnerPlanDecisionCardV1(options: {
             planAction: opt.planAction,
             ...(opt.rejects ? { rejects: true } : {}),
             rawContentHash: block.rawContentHash,
+            ...(block.description ? { description: block.description } : {}),
           } satisfies RecordOwnerPlanDecisionArgV1,
         ],
       },
     }),
-    recommendation: {
+    recommendation: openRecommendation ?? {
       kind: "option",
       optionId: recommended.optionId,
       reasoning: recommended.reason,
@@ -432,6 +450,63 @@ export async function raiseOwnerDecisionCardsFromReviewV1(
     }
   }
   return posted;
+}
+
+/** The pending plan-deviation cards of a task, with what each one asks about. */
+function listOpenPlanDeviationCardsV1(
+  taskFolderPath: string
+): ReadonlyArray<{ readonly id: string; readonly decisionId: string; readonly description: string }> {
+  const prefix = "ownerPlanDecision:";
+  const pending = openWorkflowDecisionStoreV1()?.listPending(normalizePath(taskFolderPath)) ?? [];
+  return pending
+    .filter((decision) => decision.decisionKey.startsWith(`${prefix}plan-deviation-`))
+    .map((decision) => {
+      const approve = decision.options.find((option) => option.optionId === "approve-deviation");
+      const args = approve?.effect.kind === "command" ? approve.effect.args?.[0] : undefined;
+      return {
+        id: decision.decisionKey.slice(prefix.length),
+        decisionId: decision.decisionId,
+        description:
+          (args as RecordOwnerPlanDecisionArgV1 | undefined)?.description ??
+          describePlanDeviationV1(decision.whatHappened),
+      };
+    });
+}
+
+/** What a review prompt says about open deviation cards, or "" when there are none. */
+export function formatOpenPlanDeviationCardsV1(taskFolderPath: string): string {
+  const cards = listOpenPlanDeviationCardsV1(taskFolderPath);
+  if (cards.length === 0) {
+    return "";
+  }
+  return (
+    "\n\nPlan deviation cards still waiting on the owner:\n" +
+    cards.map((card) => `- ${card.id}: ${card.description}`).join("\n") +
+    "\n\nAdd a `## Plan deviation advice` section to your review with one line for each card above: " +
+    "`- <id>: approve - <reason>` or `- <id>: advise against - <reason>`."
+  );
+}
+
+/** Make each open deviation card's recommendation follow the advice of an accepted review. */
+export async function applyPlanDeviationAdviceV1(taskFolderPath: string, reviewContent: string): Promise<void> {
+  const cards = listOpenPlanDeviationCardsV1(taskFolderPath);
+  const store = openWorkflowDecisionStoreV1();
+  if (!store || cards.length === 0) {
+    return;
+  }
+  for (const advice of parsePlanDeviationAdviceV1(reviewContent, cards.map((card) => card.id))) {
+    const card = cards.find((candidate) => candidate.id === advice.id)!;
+    await store.setPendingRecommendation(
+      card.decisionId,
+      advice.advice === "approve"
+        ? { kind: "option", optionId: "approve-deviation", reasoning: "Review and approve if the deviation is acceptable." }
+        : {
+            kind: "none",
+            reasoning:
+              "The latest review advises against approving this" + (advice.reason ? `: ${advice.reason}` : "."),
+          }
+    );
+  }
 }
 
 /** bugs5 Step 23: Parse the `## Plan deviations` section of a round's summary and raise a card for each. */

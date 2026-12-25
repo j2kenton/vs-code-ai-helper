@@ -634,6 +634,8 @@ export function buildOpenPlanItemsNeedDecisionCardInputV1(input: {
    * what hold the stage, and the card lists them instead of saying "0 open items".
    */
   readonly provisionalTickedItems?: readonly string[];
+  /** True only when an editing round just ran and changed no files; a review or a hold must not claim that. */
+  readonly editingRoundChangedNothing?: boolean;
 }): Omit<CreateWorkflowDecisionInputV1, "decisionId"> {
   const { taskFolderPath, taskCanonicalId, stage, displayName, createdAt, resumeFastForwardV1 } = input;
   // bugs4 items 5 and 27: say why each item is open, from what the system knows.
@@ -762,12 +764,15 @@ export function buildOpenPlanItemsNeedDecisionCardInputV1(input: {
       taskCanonicalId,
       stage,
       whatHappened:
-        "This round changed no files. No plan item is unticked, but " +
+        (input.editingRoundChangedNothing ? "This round changed no files. " : "") +
+        "No plan item is unticked, but " +
         `${provisionalTicked.length} ticked ${tickedPlural} not verified yet, and they hold the stage:\n\n` +
         provisionalTicked.map((itemText) => `- ${itemText} — ticked, not verified${describeNamedTestFileV1(itemText)}`).join("\n"),
       whyUserNeeded:
         "A ticked item counts once a review verifies it (an item that needs tests also needs a passing test report). " +
-        "Another empty round will not change that.",
+        (input.editingRoundChangedNothing
+          ? "Another empty round will not change that."
+          : "A round that changes no files will not change that."),
       options: [...(ownerRunForTicked ? [tickedOwnerRanTestsOption] : []), openPlanOption, leaveOption],
       recommendation: ownerRunForTicked
         ? {
@@ -805,7 +810,8 @@ export function buildOpenPlanItemsNeedDecisionCardInputV1(input: {
     taskCanonicalId,
     stage,
     whatHappened:
-      `This round changed no files. The plan checklist still has ${count} open ${plural}` +
+      (input.editingRoundChangedNothing ? "This round changed no files. " : "") +
+      `The plan checklist still has ${count} open ${plural}` +
       (input.openSummary ? ` (plan-wide: ${input.openSummary})` : "") +
       `:\n\n${evidenceLines}`,
     whyUserNeeded: allReviewVerified
@@ -845,8 +851,8 @@ export function buildOpenPlanItemsNeedDecisionCardInputV1(input: {
           kind: "option",
           optionId: "decideItemByItem",
           reasoning:
-            "Settling the items that need your decision is the way forward here instead of re-running the same " +
-            "empty round.",
+            "Settling the items that need your decision is the way forward here instead of " +
+            (input.editingRoundChangedNothing ? "re-running the same empty round." : "running another round."),
         },
     gating: {
       holdsTaskPaused: false,

@@ -896,6 +896,48 @@ void describe("repairMissingRoundOutcomeMessagesV1 (Part 4 step 14, pass (b))", 
       fsBridge.restore();
     }
   });
+
+  void it("adds no Ended line to a row whose visible ending says why Fast Forward stopped (v1f4 item 5)", async () => {
+    const fsBridge = installFsBridge();
+    const wsStub = installWorkspaceFoldersStub();
+    try {
+      resetTerminalLinesV1();
+      const { folderUri, folderPath } = makeTaskFolder("repair_visible_stop_ending", [
+        {
+          roundId: "round-stopped-1",
+          attemptIds: ["round-stopped-1"],
+          stage: "impl-low-review",
+          mode: "review",
+          startedAt: "2026-01-01T00:05:00.000Z",
+          endedAt: "2026-01-01T00:10:00.000Z",
+          state: "completed",
+        },
+      ]);
+      const reason = "Fast Forward (Low-Level Code Review) is waiting for your answer: a card.";
+      await appendChatMessageV1(
+        folderPath,
+        {
+          role: "assistant",
+          text: reason,
+          stage: "impl-low-review",
+          at: "2026-01-01T00:10:00.000Z",
+          roundId: "round-stopped-1",
+        },
+        folderPath
+      );
+
+      const result = await repairMissingRoundOutcomeMessagesV1({ taskFolderUri: folderUri });
+      assert.deepEqual(result.repaired, []);
+      const messages = await readChatHistory(folderPath, folderPath);
+      assert.deepEqual(
+        messages.map((m) => m.text),
+        [reason]
+      );
+    } finally {
+      wsStub.restore();
+      fsBridge.restore();
+    }
+  });
 });
 
 void describe("repairMissingRoundOutcomeMessagesV1 terminal-line coordination (bugs3 Step 3)", () => {

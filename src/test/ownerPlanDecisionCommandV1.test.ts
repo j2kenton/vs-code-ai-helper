@@ -14,7 +14,9 @@ import {
   parseReviewBlockersDetailed,
 } from "../utils/reviewReadiness";
 import {
+  applyPlanDeviationAdviceV1,
   executeOwnerPlanDecisionLockedV1,
+  formatOpenPlanDeviationCardsV1,
   postOwnerOnlyBlockersCardV1,
   postOwnerPlanDecisionCardV1,
   RECORD_OWNER_PLAN_DECISION_COMMAND_V1,
@@ -456,6 +458,126 @@ void describe("bugs5 Step 23: the owner-decision command records the answer with
       assert.ok(after.planItemEvidence?.every((row) => row.planRevision === getPlanRevisionV1(plan)));
     });
   }
+
+  // v1f4 item 4: the written line says what was approved or rejected.
+  for (const rejects of [false, true]) {
+    void it(`names the deviation in plan-final.md, once, keeping verified items (${rejects ? "reject" : "approve"})`, async () => {
+      patchReadFile();
+      const ticked = "# Plan\n- [x] Mint the admission token\n- [ ] Final verification";
+      const folder = makeTask(`exec-named-${rejects ? "reject" : "approve"}`, ticked);
+      const itemText = "Mint the admission token";
+      const revision = getPlanRevisionV1(ticked);
+      nodeFs.writeFileSync(
+        nodePath.join(folder, "task-progress.json"),
+        JSON.stringify({
+          ...readProgress(folder),
+          planItemEvidence: [{
+            planRevision: revision,
+            itemKey: normalizeChecklistItemTextV1(itemText),
+            itemText,
+            claims: [{ source: "implementation", at: "2026-11-02T00:00:00.000Z", roundId: "r1" }],
+            verifications: [{ at: "2026-11-02T01:00:00.000Z", roundId: "rev1", evidence: "src/a.ts:1" }],
+          }],
+        }),
+        "utf8"
+      );
+      const [block] = parsePlanDeviationsV1("## Plan deviations\n\n- **Used a helper** instead of the named file\n");
+      assert.equal(block!.description, "Used a helper instead of the named file");
+      const option = block!.options[rejects ? 1 : 0]!;
+      const arg = {
+        taskFolderPath: folder,
+        stage: "impl-high-review" as const,
+        blockerId: block!.id,
+        optionId: option.id,
+        optionLabel: option.label,
+        planAction: option.planAction,
+        description: block!.description,
+        ...(rejects ? { rejects: true } : {}),
+      };
+      await executeOwnerPlanDecisionLockedV1(arg);
+      await executeOwnerPlanDecisionLockedV1(arg);
+
+      const plan = readPlan(folder);
+      const named = `: ${option.label}: 'Used a helper instead of the named file' (${block!.id}`;
+      assert.equal(plan.split(named).length - 1, 1, plan);
+      const after = readProgress(folder);
+      assert.equal(
+        countChecklistEvidenceProgressV1(plan, after.planItemEvidence ?? [], after.planItemOwnerDecisions ?? [])?.verified,
+        1
+      );
+      if (!rejects) {
+        const shown = after.blockerSupersessions?.[0]?.blockerDescription ?? "";
+        assert.equal(shown, `${block!.id}: the owner chose "${option.label}" for 'Used a helper instead of the named file'`);
+      }
+    });
+  }
+});
+
+void describe("an open deviation card follows the latest review's advice (v1f4 item 4)", () => {
+  afterEach(() => __extensionContextV1TestOnly.reset());
+
+  const [block] = parsePlanDeviationsV1("## Plan deviations\n\n- Kept the quoted-text choice.\n");
+  const reviewSaying = (line: string): string => `Readiness: 7/10\n\n## Plan deviation advice\n\n${line}\n`;
+
+  async function postedCard() {
+    const context = makeExtensionContext();
+    __extensionContextV1TestOnly.set(context);
+    const folder = makeTask(`advice-${Math.random().toString(36).slice(2)}`, "# Plan\n- [ ] One");
+    const post = () => postOwnerPlanDecisionCardV1({ taskFolderPath: folder, stage: "impl", block: block! });
+    await post();
+    const read = () => new WorkflowDecisionStoreV1(context.workspaceState).listPending(normalizePath(folder))[0]!;
+    return { folder, post, read };
+  }
+
+  void it("asks the review about each open card", async () => {
+    const { folder } = await postedCard();
+    const text = formatOpenPlanDeviationCardsV1(folder);
+    assert.ok(text.includes(`- ${block!.id}: Kept the quoted-text choice.`), text);
+    assert.match(text, /## Plan deviation advice/);
+    assert.equal(formatOpenPlanDeviationCardsV1(makeTask("advice-none", "# Plan")), "");
+  });
+
+  void it("'advise against' removes the recommendation and quotes the reason; 'approve' restores it", async () => {
+    const { folder, read } = await postedCard();
+    const original = read();
+    await applyPlanDeviationAdviceV1(folder, reviewSaying(`- ${block!.id}: advise against - it refuses truthful reports`));
+    const against = read();
+    assert.equal(against.recommendation.kind, "none");
+    assert.match(against.recommendation.reasoning, /advises against approving this: it refuses truthful reports/);
+    assert.equal(against.decisionId, original.decisionId);
+    assert.equal(against.createdAt, original.createdAt);
+    assert.deepEqual(against.options, original.options);
+
+    await applyPlanDeviationAdviceV1(folder, reviewSaying(`- ${block!.id}: approve - reasonable`));
+    const approved = read();
+    assert.equal(approved.recommendation.kind === "option" && approved.recommendation.optionId, "approve-deviation");
+    assert.equal(approved.createdAt, original.createdAt);
+  });
+
+  void it("leaves the card alone with no line, an unclear line or an unknown id", async () => {
+    const { folder, read } = await postedCard();
+    const original = read().recommendation;
+    for (const line of [
+      "None.",
+      `- ${block!.id}: not sure about this one`,
+      `- ${block!.id}: approve only if the tests change`,
+      "- plan-deviation-00000000: advise against - another card",
+    ]) {
+      await applyPlanDeviationAdviceV1(folder, reviewSaying(line));
+      assert.deepEqual(read().recommendation, original, line);
+    }
+    await applyPlanDeviationAdviceV1(folder, "Readiness: 7/10\n");
+    assert.deepEqual(read().recommendation, original);
+  });
+
+  void it("keeps the card's current recommendation when a later round reports the same deviation", async () => {
+    const { folder, post, read } = await postedCard();
+    await applyPlanDeviationAdviceV1(folder, reviewSaying(`- ${block!.id}: advise against - no`));
+    const before = read();
+    await post();
+    assert.deepEqual(read().recommendation, before.recommendation);
+    assert.equal(read().decisionId, before.decisionId);
+  });
 });
 
 void describe("bugs5 Step 22: only blockers the owner must settle stop Fast Forward", () => {

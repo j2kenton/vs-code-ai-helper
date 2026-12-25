@@ -59,7 +59,8 @@ export function isVerifiedTicksDecisionV1(record: Pick<WorkflowDecisionV1, "deci
  * a click that arrives just after the operation ended still finds its option.
  */
 export function buildHeldTicksAnswerOptionsV1(
-  record: Pick<WorkflowDecisionV1, "decisionKey" | "options">
+  record: Pick<WorkflowDecisionV1, "decisionKey" | "options">,
+  fastForwardRunning = true
 ): readonly WorkflowDecisionOptionV1[] {
   if (!isVerifiedTicksDecisionV1(record)) {
     return [];
@@ -77,10 +78,12 @@ export function buildHeldTicksAnswerOptionsV1(
       optionId: APPLY_TICKS_NOW_OPTION_ID_V1,
       label: `Apply the ${count} ${noun} now`,
       resumeKind: "unpause",
-      consequence:
-        `Ticks the ${count} item(s) in plan-final.md and dispatches nothing, so Fast Forward keeps running and its ` +
-        "next round counts them. If a round is open, the ticks are applied as soon as it ends, before Fast " +
-        "Forward's next decision. An item that is already ticked is reported, never ticked twice.",
+      consequence: fastForwardRunning
+        ? `Ticks the ${count} item(s) in plan-final.md and dispatches nothing, so Fast Forward keeps running and its ` +
+          "next round counts them. If a round is open, the ticks are applied as soon as it ends, before Fast " +
+          "Forward's next decision. An item that is already ticked is reported, never ticked twice."
+        : `Ticks the ${count} item(s) in plan-final.md and dispatches nothing. Fast Forward has ended; click Fast ` +
+          "Forward to continue.",
       recordedNext: `ticking the ${count} ${noun} in plan-final.md without starting anything`,
       effect: { kind: "command", command: APPLY_TICKS_NOW_COMMAND_V1, args: [tickOnlyArgs] },
     },
@@ -96,6 +99,14 @@ export function buildHeldTicksAnswerOptionsV1(
       effect: apply.effect,
     },
   ];
+}
+
+/** Why the tick-only option is recommended on a card posted while Fast Forward ran. */
+export function describeTicksNowRecommendationV1(fastForwardRunning: boolean): string {
+  return (
+    (fastForwardRunning ? "Fast Forward is running and dispatching is its job" : "Fast Forward has ended") +
+    "; ticking only records the reviewer's verification, which cannot untick or misapply anything."
+  );
 }
 
 export interface DeferredAnswerCarryOverV1 {

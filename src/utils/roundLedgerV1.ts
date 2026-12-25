@@ -362,6 +362,12 @@ export interface TerminalizeRoundOptionsV1 {
   readonly readCoverageNote?: string;
   /** Why none of the round's changed files reached review scope; deliberately not persisted. */
   readonly unmatchedFilesNote?: string;
+  /**
+   * The chat line to show for this ending in place of "Ended: …" (a Fast Forward
+   * that stopped for a card). It is rendered in the transcript (no `kind`), and
+   * gets no Notifications entry: the operation's own end entry says "stopped".
+   */
+  readonly visibleEndingText?: string;
   /** Chat document canonical id, when the task uses a non-default one.
    * Defaults to `taskFolderUri.fsPath`, matching `appendChatMessageV1`'s own
    * default. */
@@ -981,31 +987,38 @@ export async function terminalizeRoundV1(
       // An unreadable transcript cannot show a line; fall back to the registry.
     }
   }
-  const mayPostOutcomeLine = claimTerminalLineV1(terminalLineKey, "ledger") && !observerLinePersisted;
+  const claimedLine = claimTerminalLineV1(terminalLineKey, "ledger") && !observerLinePersisted;
+  // A visible ending is owed even when a hidden "Ended" line already exists.
+  const visibleEndingText = options.visibleEndingText;
+  const mayPostOutcomeLine = claimedLine || visibleEndingText !== undefined;
   let outcomeText: string | undefined;
   try {
-    outcomeText = formatRoundOutcomeMessageV1(
-      entry,
-      entry.continuationOf
-        ? patched.roundLedger?.find((candidate) => candidate.roundId === entry.continuationOf)?.startedAt
-        : undefined,
-      patched,
-      [options.chatAttributionNote, foreignArtifactNote].filter(Boolean).join("\n\n") || undefined,
-      options.readCoverageNote,
-      options.unmatchedFilesNote
-    );
+    if (visibleEndingText === undefined) {
+      outcomeText = formatRoundOutcomeMessageV1(
+        entry,
+        entry.continuationOf
+          ? patched.roundLedger?.find((candidate) => candidate.roundId === entry.continuationOf)?.startedAt
+          : undefined,
+        patched,
+        [options.chatAttributionNote, foreignArtifactNote].filter(Boolean).join("\n\n") || undefined,
+        options.readCoverageNote,
+        options.unmatchedFilesNote
+      );
+    }
     if (mayPostOutcomeLine) {
       await appendChatMessageV1(
         options.taskFolderUri.fsPath,
         {
           role: "assistant",
-          text: outcomeText,
+          text: outcomeText ?? [visibleEndingText, options.chatAttributionNote, foreignArtifactNote].filter(Boolean).join("\n\n"),
           stage: entry.stage,
           at: entry.endedAt ?? new Date().toISOString(),
-          kind: "outcome",
+          ...(visibleEndingText === undefined ? { kind: "outcome" as const } : {}),
           roundId: entry.roundId,
           ...(entry.intentId !== undefined ? { intentId: entry.intentId } : {}),
-          ...(entry.operationId !== undefined ? { endedOperationId: entry.operationId } : {}),
+          ...(visibleEndingText === undefined && entry.operationId !== undefined
+            ? { endedOperationId: entry.operationId }
+            : {}),
         },
         options.canonicalId ?? options.taskFolderUri.fsPath
       );

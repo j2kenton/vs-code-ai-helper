@@ -553,6 +553,33 @@ void describe("counts beside a re-run note or a quoted phrase", () => {
     }
   });
 
+  void it("a quoted result written word-first, after a path or not, is read as a result (v1f4 item 6)", () => {
+    const later = "- The new tests alone: 5 passed, 0 failed";
+    // The command names the samples' file too, so their counts are about its own run.
+    const command = `${A} src/test/a.test.ts`;
+    for (const result of [
+      "src/test/a.test.ts failed: 2",
+      "src/test/a.test.ts (failed 2, passed 30)",
+      "out/test/a.test.js — failed: 2",
+      "tests/unit FAILED=2",
+    ]) {
+      assert.equal(counted([STATED, `- \`${command}\`: \`${result}\``, later]), false, result);
+      assert.equal(counted([STATED, `- \`${command}\``, `- \`${result}\``, later]), false, result);
+      const clean = result.replace(/(failed\D*)2/i, "$10");
+      assert.equal(counted([STATED, `- \`${command}\``, `  \`${clean}\``, "  32 passed, 0 failed"]), true, clean);
+    }
+  });
+
+  void it("a command with a fail flag or a numbered file name is still read as a command (v1f4 item 6)", () => {
+    for (const command of [
+      "uv run pytest --max-fail 2 src/test/gitIndexLockV1.test.ts",
+      "custom-runner --fail 2 src/test/gitIndexLockV1.test.ts",
+      "tsx src/test/fail2.test.ts src/test/gitIndexLockV1.test.ts",
+    ]) {
+      assert.equal(counted([STATED, `- \`${command}\``, "- 32 passed, 0 failed"]), true, command);
+    }
+  });
+
   void it("a list item about another, wider run does not fail the command above it", () => {
     for (const later of [
       "- A wider run of 2,351 tests ran earlier in the round: 2,350 passed, 1 failed. Fixed since.",

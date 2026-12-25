@@ -36,7 +36,9 @@ import {
   APPLY_TICKS_DECISION_KEY_V1,
   APPLY_TICKS_NOW_OPTION_ID_V1,
   buildHeldTicksAnswerOptionsV1,
+  describeTicksNowRecommendationV1,
 } from "./verifiedTicksHeldOptionsV1";
+import { isFastForwardRunningForTaskV1 } from "../utils/liveTaskOperationLookupV1";
 import { appendChatMessageV1 } from "../utils/chatHistoryStore";
 import type { WorkflowDecisionStoreV1 } from "../state/workflowDecisionStoreV1";
 import { armDeferredOptionRunV1 } from "../utils/deferredOptionRunV1";
@@ -720,9 +722,7 @@ export async function postApplyReviewerVerifiedTicksDecisionV1(
           ? {
               kind: "option",
               optionId: APPLY_TICKS_NOW_OPTION_ID_V1,
-              reasoning:
-                "Fast Forward is running and dispatching is its job; ticking only records the reviewer's " +
-                "verification, which cannot untick or misapply anything.",
+              reasoning: describeTicksNowRecommendationV1(true),
             }
           : {
               kind: "option",
@@ -1016,11 +1016,16 @@ async function postTicksChatLineV1(
   }
 }
 
-function describeTicksNowResultV1(appliedCount: number, offeredCount: number): string {
+const FAST_FORWARD_NOT_RUNNING_V1 = "Fast Forward isn't running; click Fast Forward to continue.";
+
+function describeTicksNowResultV1(taskFolderPath: string, appliedCount: number, offeredCount: number): string {
   const already = offeredCount - appliedCount;
   const alreadyNote =
     already > 0 ? ` ${already} other item${already === 1 ? " was" : "s were"} already ticked and left as they are.` : "";
-  return `Ticked ${appliedCount} item${appliedCount === 1 ? "" : "s"} in plan-final.md; Fast Forward's next round counts them.${alreadyNote}`;
+  const ticked = `Ticked ${appliedCount} item${appliedCount === 1 ? "" : "s"}`;
+  return isFastForwardRunningForTaskV1(taskFolderPath)
+    ? `${ticked} in plan-final.md; Fast Forward's next round counts them.${alreadyNote}`
+    : `${ticked}.${alreadyNote} Fast Forward has ended; click Fast Forward to continue.`;
 }
 
 /**
@@ -1086,8 +1091,8 @@ export async function applyReviewerVerifiedTicksNowV1(
       await postTicksChatLineV1(
         resolved.taskFolderPath,
         reviewStage,
-        `These ${applicable.length} ticks are applied as soon as the current ${describeRoundNounV1(reviewStage)} ends, before Fast ` +
-          "Forward's next decision."
+        `These ${applicable.length} ticks are applied as soon as the current ${describeRoundNounV1(reviewStage)} ends` +
+          (isFastForwardRunningForTaskV1(resolved.taskFolderPath) ? ", before Fast Forward's next decision." : ".")
       );
       return { outcome: "done" };
     }
@@ -1107,7 +1112,7 @@ export async function applyReviewerVerifiedTicksNowV1(
   await postTicksChatLineV1(
     resolved.taskFolderPath,
     reviewStage,
-    describeTicksNowResultV1(applied.count, offered.length || applicable.length)
+    describeTicksNowResultV1(resolved.taskFolderPath, applied.count, offered.length || applicable.length)
   );
   return { outcome: "done" };
 }
@@ -1142,7 +1147,8 @@ export async function applyAcceptedTicksNowV1(taskFolderPath: string): Promise<n
       await postTicksChatLineV1(
         taskFolderPath,
         decision.stage,
-        `The ${answer.itemKeys.length} ticks you accepted were already in plan-final.md when the round ended; nothing more to tick.`
+        `The ${answer.itemKeys.length} ticks you accepted were already in plan-final.md when the round ended; nothing more to tick.` +
+          (isFastForwardRunningForTaskV1(taskFolderPath) ? "" : ` ${FAST_FORWARD_NOT_RUNNING_V1}`)
       );
       continue;
     }
@@ -1154,7 +1160,9 @@ export async function applyAcceptedTicksNowV1(taskFolderPath: string): Promise<n
         taskFolderPath,
         decision.stage,
         `The round has ended: ticked ${written.count} of the ${answer.itemKeys.length} items you accepted in plan-final.md. ` +
-          "Fast Forward's next decision counts them."
+          (isFastForwardRunningForTaskV1(taskFolderPath)
+            ? "Fast Forward's next decision counts them."
+            : FAST_FORWARD_NOT_RUNNING_V1)
       );
     } else {
       await postTicksChatLineV1(

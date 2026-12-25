@@ -12,6 +12,8 @@
  * the slot before dispatch and takes it after, so a stale report from an
  * earlier command can never decide a later round.
  */
+import type { TaskStage } from "../types/taskProgress";
+
 export type AutomationCommandOutcomeV1 =
   | {
       readonly state: "failed";
@@ -24,6 +26,12 @@ export type AutomationCommandOutcomeV1 =
       readonly state: "cancelled";
       readonly reason: string;
       readonly attemptIds: readonly string[];
+    }
+  | {
+      /** The command stopped on purpose to wait for the owner; `reason` is the chat's last line. */
+      readonly state: "stopped";
+      readonly reason: string;
+      readonly stage: TaskStage;
     };
 
 const reportedOutcomesV1 = new Map<string, AutomationCommandOutcomeV1>();

@@ -14,6 +14,7 @@ import {
   terminalizeRoundV1,
 } from "./roundLedgerV1";
 import { writeRunLog } from "./runLog";
+import { appendChatMessageV1 } from "./chatHistoryStore";
 import { peekRecentStageActionRefusalReasonV1 } from "./stageActionRefusalV1";
 import {
   AutomationCommandOutcomeV1,
@@ -401,7 +402,47 @@ function terminalizeAfterCommandReturnedBestEffortV1(
     terminalizeGenericAutomationRoundBestEffortV1(taskKey, intentId, "completed");
     return;
   }
+  if (reported.state === "stopped") {
+    void endStoppedAutomationRoundBestEffortV1(taskKey, intentId, reported);
+    return;
+  }
   terminalizeGenericAutomationRoundBestEffortV1(taskKey, intentId, reported.state, reported.reason, reported.attemptIds);
+}
+
+/**
+ * The row ends `completed` with the stop reason as its chat line. When nothing
+ * was left to close (a review adopted the row, or the ledger could not be
+ * written), the reason is posted on its own so it is never lost.
+ */
+async function endStoppedAutomationRoundBestEffortV1(
+  taskKey: string | undefined,
+  intentId: string | undefined,
+  stopped: Extract<AutomationCommandOutcomeV1, { state: "stopped" }>
+): Promise<void> {
+  if (!taskKey) {
+    return;
+  }
+  if (intentId) {
+    const closed = await terminalizeRoundV1(intentId, "completed", undefined, {
+      taskFolderUri: vscode.Uri.file(taskKey),
+      visibleEndingText: stopped.reason,
+    }).catch(() => undefined);
+    if (closed?.ok && !closed.alreadyTerminal) {
+      return;
+    }
+  }
+  await appendChatMessageV1(
+    taskKey,
+    { role: "assistant", text: stopped.reason, stage: stopped.stage, at: new Date().toISOString() },
+    taskKey
+  ).catch(() => undefined);
+}
+
+/** The scheduling-intent store has no `stopped`: the dispatch itself ran to its end. */
+function terminalIntentStateForV1(
+  reported: AutomationCommandOutcomeV1 | undefined
+): "completed" | "failed" | "cancelled" {
+  return reported === undefined || reported.state === "stopped" ? "completed" : reported.state;
 }
 
 /** A declined command's observer is part of settlement: it must not be able
@@ -585,7 +626,7 @@ export function scheduleAutomationChain(
             void intentIdPromise.then((id) => terminalizeDeclinedAutomationBestEffortV1(dispatch, id));
           } else {
             void intentIdPromise.then((id) => {
-              void recordTerminalIntentBestEffortV1(id, reported?.state ?? "completed");
+              void recordTerminalIntentBestEffortV1(id, terminalIntentStateForV1(reported));
               terminalizeAfterCommandReturnedBestEffortV1(dispatch.taskKey, id, reported);
             });
           }
@@ -676,7 +717,7 @@ export function scheduleAutomationChain(
                   void intentIdPromise.then((id) => terminalizeDeclinedAutomationBestEffortV1(dispatch, id));
                 } else {
                   void intentIdPromise.then((id) => {
-                    void recordTerminalIntentBestEffortV1(id, reported?.state ?? "completed");
+                    void recordTerminalIntentBestEffortV1(id, terminalIntentStateForV1(reported));
                     terminalizeAfterCommandReturnedBestEffortV1(dispatch.taskKey, id, reported);
                   });
                 }

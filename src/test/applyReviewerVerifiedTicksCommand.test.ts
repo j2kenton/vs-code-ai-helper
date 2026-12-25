@@ -29,9 +29,14 @@ import * as nodePath from "node:path";
 import { after, describe, it } from "node:test";
 import * as vscode from "vscode";
 
+import { acquireWorkAdmissionV1 } from "../state/workAdmissionV1";
+import { cancelDeferredOptionRunV1 } from "../utils/deferredOptionRunV1";
+import { normalizePath } from "../utils/taskRoot";
 import {
+  applyAcceptedTicksNowV1,
   applyReviewerVerifiedTicks,
   applyReviewerVerifiedTicksConfirmedV1,
+  applyReviewerVerifiedTicksNowV1,
   recordReviewerVerificationOfTickedItemsV1,
 } from "../commands/applyReviewerVerifiedTicks";
 import { TaskInventory } from "../state/taskInventory";
@@ -53,6 +58,8 @@ import { WorkflowDecisionStoreV1 } from "../state/workflowDecisionStoreV1";
 import { WorkflowDecisionCommandResultV1, WorkflowDecisionV1 } from "../types/workflowDecisionV1";
 import { clearFormPlanWriteMarkerV1, markFormPlanWriteV1 } from "../utils/formPlanWriteMarkerV1";
 import { safeRemoveDir } from "./testFsUtils";
+import { readChatHistory } from "../utils/chatHistoryStore";
+import { fixtureOwnershipFor } from "./taskFolderFixture";
 import {
   markFastForwardRunActiveV1,
   clearFastForwardRunActiveV1,
@@ -552,6 +559,128 @@ void describe("applyReviewerVerifiedTicks — happy path", () => {
     assert.equal(result.decision.gating?.holdsTaskPaused, false);
     assert.equal(result.decision.gating?.unblocksProgress, true);
     assert.match(result.decision.gating?.detail ?? "", /dispatches this stage's next action/i);
+  });
+});
+
+void describe("Apply the N ticks now on a card posted during a run (v1f4 item 1)", () => {
+  async function answerTicksNow(
+    name: string,
+    beforeAnswer: (folder: string) => void
+  ): Promise<{ consequence: string; chat: string[]; dispatched: number; folder: string }> {
+    const { folder, progress } = makeTask(name, { review: REVIEW_WITH_VERIFIED_ITEMS });
+    // The chat transcript is only readable for a task folder with a persisted ownership binding.
+    writeProgress(folder, { ...progress, ownership: fixtureOwnershipFor(folder) });
+    const canonicalId = `canonical-${name}`;
+    const { inventory } = makeInventory(canonicalId, folder, progress);
+    const workspace = installWorkspaceFolders();
+    const realFs = installRealFs();
+    const win = installWindowStub({});
+    const context = makeExtensionContext();
+    __extensionContextV1TestOnly.set(context);
+    const callsBefore = resumeAndApplyCurrentStageActionCalls.length;
+    try {
+      markFastForwardRunActiveV1(folder, { attemptNumber: 1, maxAttempts: 3 });
+      await applyReviewerVerifiedTicks(inventory, makeStore(canonicalId), { canonicalId, taskFolderPath: folder } as never);
+      clearFastForwardRunActiveV1(folder);
+      beforeAnswer(folder);
+      const store = new WorkflowDecisionStoreV1(context.workspaceState);
+      const card = store.listPending(canonicalId).find((d) => d.decisionKey === "applyReviewerVerifiedTicks")!;
+      const resolved = await store.resolve(card.decisionId, "applyTicksNow");
+      assert.ok(resolved.kind === "resolved" && resolved.option.effect.kind === "command");
+      await applyReviewerVerifiedTicksNowV1(
+        inventory,
+        makeStore(canonicalId),
+        resolved.option.effect.args?.[0] as never
+      );
+      return {
+        consequence: resolved.option.consequence,
+        chat: (await readChatHistory(folder, folder)).map((m) => m.text),
+        dispatched: resumeAndApplyCurrentStageActionCalls.length - callsBefore,
+        folder,
+      };
+    } finally {
+      clearFastForwardRunActiveV1(folder);
+      clearFastForwardRunPausedProvenanceV1(folder);
+      win.restore();
+      realFs.restore();
+      workspace.restore();
+      __extensionContextV1TestOnly.reset();
+    }
+  }
+
+  void it("answered after the run ended: names the next click, never says it keeps running, dispatches nothing", async () => {
+    const result = await answerTicksNow("ticks-now-ended", () => undefined);
+    assert.match(readPlan(result.folder), /- \[x\] Wire the completeness gate/);
+    assert.equal(result.chat.at(-1), "Ticked 1 item. Fast Forward has ended; click Fast Forward to continue.");
+    assert.doesNotMatch([result.consequence, ...result.chat].join("\n"), /keeps running|next round counts/);
+    assert.equal(result.dispatched, 0);
+  });
+
+  void it("answered while Fast Forward still runs: today's text stays", async () => {
+    const result = await answerTicksNow("ticks-now-running", (folder) =>
+      markFastForwardRunActiveV1(folder, { attemptNumber: 2, maxAttempts: 3 })
+    );
+    assert.match(result.consequence, /so Fast Forward keeps running and its next round counts them/);
+    assert.equal(result.chat.at(-1), "Ticked 1 item in plan-final.md; Fast Forward's next round counts them.");
+    assert.equal(result.dispatched, 0);
+  });
+});
+
+void describe("ticks kept until a round ends name Fast Forward only while it runs (v1f4 item 1)", () => {
+  async function keepTicksThroughRound(name: string, fastForwardRunning: boolean): Promise<string[]> {
+    const { folder, progress } = makeTask(name, { review: REVIEW_WITH_VERIFIED_ITEMS });
+    writeProgress(folder, { ...progress, ownership: fixtureOwnershipFor(folder) });
+    // The kept answer is looked up by task folder, so the folder is the canonical id here.
+    const { inventory } = makeInventory(folder, folder, progress);
+    const workspace = installWorkspaceFolders();
+    const realFs = installRealFs();
+    const win = installWindowStub({});
+    const context = makeExtensionContext();
+    __extensionContextV1TestOnly.set(context);
+    try {
+      markFastForwardRunActiveV1(folder, { attemptNumber: 1, maxAttempts: 3 });
+      await applyReviewerVerifiedTicks(inventory, makeStore(folder), { canonicalId: folder, taskFolderPath: folder } as never);
+      if (!fastForwardRunning) clearFastForwardRunActiveV1(folder);
+      const store = new WorkflowDecisionStoreV1(context.workspaceState);
+      const card = store.listPending(folder).find((d) => d.decisionKey === "applyReviewerVerifiedTicks")!;
+      const resolved = await store.resolve(card.decisionId, "applyTicksNow");
+      assert.ok(resolved.kind === "resolved" && resolved.option.effect.kind === "command");
+      const round = await acquireWorkAdmissionV1({ taskFolderPath: folder, purpose: "admission", commandId: "test" });
+      assert.ok(round.outcome === "acquired");
+      try {
+        await applyReviewerVerifiedTicksNowV1(inventory, makeStore(folder), resolved.option.effect.args?.[0] as never);
+      } finally {
+        cancelDeferredOptionRunV1(`ticks-now:${normalizePath(folder)}`);
+        await round.handle.release();
+      }
+      assert.equal(await applyAcceptedTicksNowV1(folder), 1);
+      return (await readChatHistory(folder, folder)).map((m) => m.text);
+    } finally {
+      clearFastForwardRunActiveV1(folder);
+      clearFastForwardRunPausedProvenanceV1(folder);
+      win.restore();
+      realFs.restore();
+      workspace.restore();
+      __extensionContextV1TestOnly.reset();
+    }
+  }
+
+  void it("after the run ended, the last line says it isn't running and names the click", async () => {
+    const chat = await keepTicksThroughRound("ticks-kept-ended", false);
+    assert.deepEqual(chat.slice(-2), [
+      "These 1 ticks are applied as soon as the current Apply Review ends.",
+      "The round has ended: ticked 1 of the 1 items you accepted in plan-final.md. " +
+        "Fast Forward isn't running; click Fast Forward to continue.",
+    ]);
+  });
+
+  void it("while the run is live, both lines mention its next decision", async () => {
+    const chat = await keepTicksThroughRound("ticks-kept-running", true);
+    assert.deepEqual(chat.slice(-2), [
+      "These 1 ticks are applied as soon as the current Apply Review ends, before Fast Forward's next decision.",
+      "The round has ended: ticked 1 of the 1 items you accepted in plan-final.md. " +
+        "Fast Forward's next decision counts them.",
+    ]);
   });
 });
 

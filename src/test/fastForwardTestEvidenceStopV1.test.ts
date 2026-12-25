@@ -14,6 +14,8 @@ import {
   recordFastForwardStopV1,
 } from "../commands/reviewActions";
 import { DISCLAIMER_VERSION } from "../legal/disclaimerVersion";
+import { readChatHistory } from "../utils/chatHistoryStore";
+import { parsePlanDeviationsV1 } from "../utils/reviewReadiness";
 import { createChatInteractionTransactionStoreV1 } from "../services/chatInteractionTransactionStoreV1";
 import {
   configureWorkflowPrivateStorageRootV1,
@@ -362,10 +364,19 @@ async function runFastForward(input: {
   readonly name: string;
   readonly plan: string;
   readonly progress: (sha256: string) => Partial<TaskProgress>;
+  /** The `## Plan deviations` body the Apply Review reports. */
+  readonly applyDeviations?: string;
+  readonly maxAttempts?: number;
+  /** Leaves the project without a test script, so no editing round can run a test. */
+  readonly noTestScript?: boolean;
+  /** The re-review's score and blockers; the review on disk before the run stays clean. */
+  readonly reReview?: { readonly score: number; readonly blockers: readonly string[]; readonly extra?: string };
 }): Promise<{
   dispatches: string[];
   warnings: string[];
   cards: ReturnType<WorkflowDecisionStoreV1["listPending"]>;
+  /** The chat lines the transcript renders, oldest first. */
+  visibleLines: string[];
 }> {
   const repo = fs.realpathSync.native(fs.mkdtempSync(path.join(ROOT, `${input.name}-`)));
   const git = (args: string): string =>
@@ -375,7 +386,13 @@ async function runFastForward(input: {
   // The review runs the project's checks, and a project with no test script holds for that instead.
   fs.writeFileSync(
     path.join(repo, "package.json"),
-    JSON.stringify({ scripts: { "check-types": "node --version", lint: "node --version", "test:unit": "node --version" } })
+    JSON.stringify({
+      scripts: {
+        "check-types": "node --version",
+        lint: "node --version",
+        ...(input.noTestScript ? {} : { "test:unit": "node --version" }),
+      },
+    })
   );
   git("add a.ts package.json");
   git("commit -q -m init");
@@ -416,9 +433,24 @@ async function runFastForward(input: {
     "- checked",
   ].join("\n\n");
   fs.writeFileSync(path.join(folder, "impl-summary.md"), summary);
-  const review = (round: number): string =>
-    `Readiness: 9/10\n\nRound ${round}. No blockers.\n\n` +
-    "<!-- blockers:start -->\n<!-- blockers:end -->\n\n<!-- progress: 1/13 -->\n";
+  const applied =
+    input.applyDeviations === undefined
+      ? summary
+      : [
+          "<!-- ensemble:no-checklist-change -->",
+          summary.replace("None.", () => input.applyDeviations!),
+          "## Plan Item Checklist",
+          "- Build the last step in dispatch.ts — not reached — later",
+        ].join("\n\n");
+  const review = (round: number): string => {
+    const found = round > 0 && input.reReview ? input.reReview : { score: 9, blockers: [], extra: undefined };
+    return (
+      `Readiness: ${found.score}/10\n\nRound ${round}. ${found.blockers.length === 0 ? "No blockers." : "Blocked."}\n\n` +
+      `<!-- blockers:start -->\n${found.blockers.map((b) => `- ${b}\n`).join("")}<!-- blockers:end -->\n\n` +
+      "<!-- progress: 1/13 -->\n" +
+      (found.extra ?? "")
+    );
+  };
   const reviewPath = path.join(folder, "impl-high-review.md");
   const fingerprint = await computeWorkingTreeFingerprintV1(repo, { excludeAbsolutePaths: [reviewPath] });
   fs.writeFileSync(
@@ -488,7 +520,7 @@ async function runFastForward(input: {
       status: "completed",
       filesChanged: ["a.ts"],
       filesChangedUnknown: false,
-      summary,
+      summary: applied,
       runnerId: "test-cli",
       providerLabel: "Test CLI",
       storedModelId: "cli:test-model",
@@ -499,6 +531,7 @@ async function runFastForward(input: {
   set(promptTemplatesModule, "renderPromptTemplate", () => Promise.resolve("stub prompt"));
   set(promptSizeGuardModule, "checkAndConfirmPromptSize", () => Promise.resolve("ok"));
   set(settingsModule, "isAutoAdvanceEnabled", () => false);
+  if (input.maxAttempts !== undefined) set(settingsModule, "getFastForwardMaxIterations", () => input.maxAttempts);
   set(settingsModule, "allowsDirtyWorktreeChanges", () => true);
 
   const files = vscode.workspace.fs as unknown as Record<string, unknown>;
@@ -541,14 +574,16 @@ async function runFastForward(input: {
     globalState: memento,
   } as unknown as vscode.ExtensionContext;
   __extensionContextV1TestOnly.set(context);
+  let visibleLines: string[] = [];
   try {
     await fastForwardReviewWithAI(vscode.Uri.file(repo), context, { taskFolderPath: folder }, undefined);
+    visibleLines = (await readChatHistory(folder, folder)).filter((m) => m.kind === undefined).map((m) => m.text);
   } finally {
     __extensionContextV1TestOnly.reset();
     deactivateNotificationRouter();
     for (const restore of restores.reverse()) restore();
   }
-  return { dispatches, warnings, cards: new WorkflowDecisionStoreV1(memento).listPending() };
+  return { dispatches, warnings, cards: new WorkflowDecisionStoreV1(memento).listPending(), visibleLines };
 }
 
 const labelsOf = (cards: Awaited<ReturnType<typeof runFastForward>>["cards"]): string[] =>
@@ -594,5 +629,59 @@ void describe("Fast Forward itself", () => {
       !labels.includes("Run the review again") && !labels.includes("Run the tests again"),
       JSON.stringify(labels)
     );
+  });
+
+  const evidenceCardsOf = (run: Awaited<ReturnType<typeof runFastForward>>) =>
+    run.cards.filter((decision) => decision.options.some((option) => /Run the (tests|review) again/.test(option.label)));
+  const exhausted = (name: string, plan: string, reReview?: { score: number; blockers: readonly string[] }) =>
+    runFastForward({ name, plan, progress: () => ({}), maxAttempts: 1, reReview, applyDeviations: "None." });
+
+  void it("posts one card when one attempt runs out and only test evidence is missing (v1f4 item 3)", async () => {
+    const run = await exhausted("ff-limit-evidence", PLAN);
+    assert.equal(run.dispatches.filter((d) => d === "review").length, 1, JSON.stringify(run));
+    assert.equal(evidenceCardsOf(run).length, 1, JSON.stringify(run));
+    assert.ok(run.warnings.some((m) => /The ways on are on the card in this task's chat/.test(m)), JSON.stringify(run.warnings));
+    assert.ok(!run.warnings.some((m) => /target not reached/.test(m)), JSON.stringify(run.warnings));
+  });
+
+  void it("posts none at the limit with an unbuilt step, or with a low score and blockers", async () => {
+    for (const run of [
+      await exhausted("ff-limit-unbuilt", `${PLAN}- [ ] Build the last step in dispatch.ts\n`),
+      await exhausted("ff-limit-blocked", PLAN, { score: 6, blockers: ["[completion] [task-fixable] A defect"] }),
+    ]) {
+      assert.equal(evidenceCardsOf(run).length, 0, JSON.stringify(run));
+      assert.ok(!run.warnings.some((m) => /The ways on are on the card/.test(m)), JSON.stringify(run.warnings));
+    }
+  });
+
+  void it("with no test script, the open-items card after a review claims no round that changed no files", async () => {
+    const run = await runFastForward({ name: "ff-no-test-script", plan: PLAN, progress: () => ({}), noTestScript: true });
+    assert.ok(!run.dispatches.includes("apply"), JSON.stringify(run));
+    const openItems = run.cards.filter((decision) => decision.decisionKey === "openPlanItemsNeedDecision");
+    assert.equal(openItems.length, 1, JSON.stringify(run));
+    assert.match(openItems[0]!.whatHappened, /^No plan item is unticked, but 12 ticked items are not verified yet/);
+    assert.doesNotMatch(`${openItems[0]!.whatHappened}\n${openItems[0]!.whyUserNeeded}`, /changed no files|empty round/);
+  });
+
+  void it("a directly started run that stops for a card ends with the reason as its last chat line", async () => {
+    const deviationId = parsePlanDeviationsV1("## Plan deviations\n\n- Used a helper instead of the named file.\n")[0]!.id;
+    const run = await runFastForward({
+      name: "ff-card-stop",
+      plan: `${PLAN}- [ ] Build the last step in dispatch.ts\n`,
+      progress: () => ({}),
+      applyDeviations: "- Used a helper instead of the named file.",
+      reReview: {
+        score: 6,
+        blockers: ["[completion] [task-fixable] The last step is not built"],
+        extra: `\n## Plan deviation advice\n\n- ${deviationId}: advise against - the plan names the file\n`,
+      },
+    });
+    assert.deepEqual(run.dispatches, ["apply", "review"], JSON.stringify(run));
+    const deviationCard = run.cards.find((card) => card.decisionKey === `ownerPlanDecision:${deviationId}`);
+    assert.equal(deviationCard?.recommendation.kind, "none", JSON.stringify(run.cards));
+    assert.match(deviationCard.recommendation.reasoning, /advises against approving this: the plan names the file/);
+    const last = run.visibleLines.at(-1) ?? "";
+    assert.match(last, /^Fast Forward \(.+\) stopped and is waiting for your answer:/, JSON.stringify(run));
+    assert.match(last, /click Fast Forward to continue if nothing starts by itself\.$/);
   });
 });

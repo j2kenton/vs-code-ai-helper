@@ -22,6 +22,11 @@ import {
   deactivateNotificationRouter,
 } from "../utils/notificationRouter";
 import { OperationKind } from "../utils/operationTaxonomy";
+import {
+  forgetOperationTerminalOutcomeV1,
+  readOperationTerminalOutcomeV1,
+  recordOperationTerminalOutcomeV1,
+} from "../utils/operationEndedLineV1";
 
 function snap(overrides: {
   state: TaskOperationState;
@@ -296,6 +301,34 @@ void describe("installOperationNotificationBridge (activation subscription)", ()
     } finally {
       bridge.dispose();
       deactivateNotificationRouter();
+    }
+  });
+});
+
+void describe("a stopped run's end entry (v1f4 item 5)", () => {
+  const fastForward = (): TaskOperationSnapshot =>
+    snap({ state: "succeeded", kind: "fast-forward", label: "Fast Forward Review" });
+
+  void it("says 'stopped' with the reason, as a warning, without taking the record", () => {
+    recordOperationTerminalOutcomeV1("op-1", { state: "stopped", reason: "Fast Forward is waiting for your answer." });
+    try {
+      const entry = terminalEntryFor(fastForward());
+      assert.equal(entry?.message, 'Fast Forward Review — "task_1": stopped: Fast Forward is waiting for your answer');
+      assert.equal(entry?.level, "warning");
+      assert.equal(readOperationTerminalOutcomeV1("op-1")?.state, "stopped");
+    } finally {
+      forgetOperationTerminalOutcomeV1("op-1");
+    }
+  });
+
+  void it("still says 'completed' for a successful run", () => {
+    recordOperationTerminalOutcomeV1("op-1", { state: "succeeded", reason: "clean review" });
+    try {
+      const entry = terminalEntryFor(fastForward());
+      assert.equal(entry?.message, 'Fast Forward Review — "task_1": completed');
+      assert.equal(entry?.level, "info");
+    } finally {
+      forgetOperationTerminalOutcomeV1("op-1");
     }
   });
 });

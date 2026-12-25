@@ -421,6 +421,29 @@ void describe("buildOpenPlanItemsNeedDecisionCardInputV1", () => {
     assert.equal(input.gating?.holdsTaskPaused, false);
   });
 
+  const allText = (input: ReturnType<typeof buildOpenPlanItemsNeedDecisionCardInputV1>): string =>
+    [input.whatHappened, input.whyUserNeeded, input.recommendation.kind === "option" ? input.recommendation.reasoning : ""].join("\n");
+
+  void it("says 'changed no files' only after an editing round that changed none (v1f4 item 2)", () => {
+    const after = buildOpenPlanItemsNeedDecisionCardInputV1({ ...base, editingRoundChangedNothing: true });
+    assert.match(after.whatHappened, /^This round changed no files\. The plan checklist still has 2 open items/);
+    assert.match(allText(after), /re-running the same empty round/);
+    for (const input of [buildOpenPlanItemsNeedDecisionCardInputV1(base)]) {
+      assert.match(input.whatHappened, /^The plan checklist still has 2 open items/);
+      assert.doesNotMatch(allText(input), /changed no files|empty round/);
+    }
+  });
+
+  void it("does the same for the card that lists ticked, unverified items", () => {
+    const ticked = { ...base, items: [], provisionalTickedItems: ["Add the retry button"] };
+    const after = buildOpenPlanItemsNeedDecisionCardInputV1({ ...ticked, editingRoundChangedNothing: true });
+    assert.match(after.whatHappened, /^This round changed no files\. No plan item is unticked, but /);
+    assert.match(after.whyUserNeeded, /Another empty round will not change that\./);
+    const review = buildOpenPlanItemsNeedDecisionCardInputV1(ticked);
+    assert.match(review.whatHappened, /^No plan item is unticked, but /);
+    assert.doesNotMatch(allText(review), /This round changed no files|empty round/);
+  });
+
   void it("lists each open item with its reason; an item the round named nothing for is 'not reached', never 'no reason given'", () => {
     const input = buildOpenPlanItemsNeedDecisionCardInputV1(base);
     assert.match(input.whatHappened, /A human deployment step — the round said: owner hand-off/);

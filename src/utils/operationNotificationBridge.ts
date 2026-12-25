@@ -10,6 +10,7 @@ import { appendChatMessageV1 } from "./chatHistoryStore";
 import { planInterruptedRecoveryV1 } from "./interruptedRecoveryPlanV1";
 import { readInterruptedRecoveryStateV1 } from "./interruptedRecoveryStateV1";
 import { takeRoundOutcomeDetailsForTaskV1 } from "./roundOutcomeDetailV1";
+import { readOperationTerminalOutcomeV1 } from "./operationEndedLineV1";
 
 /**
  * The centralized operation → Notifications-section terminal-entry policy
@@ -65,10 +66,22 @@ export function terminalEntryFor(
 
   // A refusal is not a completion: say the action did not start, in the
   // words the user needs (the specific reason was already shown at the refusal).
-  const stateText =
-    snap.state === "succeeded" ? "completed" : snap.state === "refused" ? "refused — nothing was started" : snap.state;
+  // A command that returned normally can still have stopped on purpose (Fast Forward). Read,
+  // never taken: the chat's own end line consumes the record.
+  const recorded = snap.state === "succeeded" ? readOperationTerminalOutcomeV1(snap.id) : undefined;
+  const stopped = recorded?.state === "stopped";
+  const stoppedReason = stopped ? (recorded?.reason ?? "").trim().replace(/[.\s]+$/, "") : "";
+  const stateText = stopped
+    ? stoppedReason
+      ? `stopped: ${stoppedReason}`
+      : "stopped"
+    : snap.state === "succeeded"
+      ? "completed"
+      : snap.state === "refused"
+        ? "refused — nothing was started"
+        : snap.state;
   const level =
-    snap.state === "failed" ? "error" : snap.state === "succeeded" ? "info" : "warning";
+    snap.state === "failed" ? "error" : snap.state === "succeeded" && !stopped ? "info" : "warning";
   // The live detail is meaningful on a settled row ("iteration 3/5", a new
   // task's folder name) except for the transient "cancelling…" placeholder,
   // which the cancelled state already expresses. A FORCED end is the one

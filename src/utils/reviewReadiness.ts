@@ -1654,6 +1654,8 @@ export interface ParsedOwnerDecisionBlockV1 {
   readonly technicalDetails?: string;
   readonly rawContentHash: string;
   readonly rawContent: string;
+  /** One short line naming what was approved or rejected (plan deviations). */
+  readonly description?: string;
 }
 
 type OwnerDecisionFieldV1 = "id" | "purpose" | "problem" | "options" | "recommendation" | "planItems" | "technical";
@@ -1977,7 +1979,10 @@ function describesDeviationV1(explanation: string): boolean {
 
 export function isNoDeviationStatementV1(text: string): boolean {
   const trimmed = text.replace(/^\*\*|\*\*$/g, "").trim();
-  const match = /^(?:none|n\/a|no (?:plan )?deviations?)(?:\s+(?:this round|in this round|here|so far))?\b/i.exec(trimmed);
+  const match =
+    /^(?:none|n\/a|no new ones|no new deviations?|no (?:plan )?deviations?)(?:\s+from the (?:approved )?plan)?(?:\s+(?:this round|in this round|here|so far))?\b/i.exec(
+      trimmed
+    );
   if (!match) return false;
   const rest = trimmed.slice(match[0].length);
   if (/^[\s.]*$/.test(rest)) return true;
@@ -2002,6 +2007,11 @@ export function parsePlanDeviationsV1(content: string): readonly ParsedOwnerDeci
     // Bullet items
     const bullets = [...sectionBody.matchAll(/(?:^|\n)\s*[-*]\s+([^\n]+(?:\n(?!\s*[-*]\s+)[^\n]+)*)/g)];
     if (bullets.length > 0) {
+      // An introduction saying there is no deviation makes the bullets notes, not deviations.
+      const introduction = sectionBody.slice(0, bullets[0]!.index).split(/\n\s*\n/)[0]!.trim();
+      if (isNoDeviationStatementV1(introduction)) {
+        return [];
+      }
       for (const b of bullets) {
         if (b && b[1]) {
           items.push(b[1].trim());
@@ -2053,8 +2063,49 @@ export function parsePlanDeviationsV1(content: string): readonly ParsedOwnerDeci
       },
       rawContentHash,
       rawContent: raw.trim(),
+      description: describePlanDeviationV1(raw),
     });
   }
 
   return results;
+}
+
+/** A deviation as one short line: its first line without heading, bullet or bold marks. */
+export function describePlanDeviationV1(raw: string): string {
+  const line = (raw.trim().split(/\r?\n/)[0] ?? "")
+    .replace(/^(?:#+|[-*]\s)\s*/, "")
+    .replace(/\*\*|__|<!--|-->/g, "")
+    .trim();
+  return line.length > 160 ? `${line.slice(0, 159).trimEnd()}…` : line;
+}
+
+export interface PlanDeviationAdviceV1 {
+  readonly id: string;
+  readonly advice: "approve" | "advise-against";
+  readonly reason: string;
+}
+
+/**
+ * A review's `## Plan deviation advice` lines (`- <id>: approve - <reason>` or
+ * `- <id>: advise against - <reason>`). Unknown ids, unclear lines and an id given
+ * both answers are ignored.
+ */
+export function parsePlanDeviationAdviceV1(
+  content: string,
+  knownIds: readonly string[]
+): readonly PlanDeviationAdviceV1[] {
+  const byId = new Map<string, PlanDeviationAdviceV1 | undefined>();
+  for (const line of (ownerDecisionSectionV1(content, "Plan deviation advice") ?? "").split(/\r?\n/)) {
+    const match = /^\s*[-*]\s+[`*]*([\w-]+)[`*]*\s*:\s*[`*]*(approve|advise against)[`*]*(?:\s*[—–-]\s*(.*?)|\s*\.)?\s*$/i.exec(
+      line
+    );
+    const id = match?.[1];
+    if (!match || !id || !knownIds.includes(id)) {
+      continue;
+    }
+    const advice = match[2]!.toLowerCase() === "approve" ? "approve" : "advise-against";
+    const prior = byId.get(id);
+    byId.set(id, byId.has(id) && prior?.advice !== advice ? undefined : { id, advice, reason: match[3]?.trim() ?? "" });
+  }
+  return [...byId.values()].filter((entry): entry is PlanDeviationAdviceV1 => entry !== undefined);
 }

@@ -39,6 +39,8 @@ export async function postOpenPlanItemsCardV1(input: {
   readonly planItemOwnerDecisions?: TaskProgress["planItemOwnerDecisions"] | undefined;
   /** The round summary whose per-item reasons label the items; the newest implementation summary when absent. */
   readonly roundSummary?: string;
+  /** True only when an editing round just ran and changed no files; the card then says so. */
+  readonly editingRoundChangedNothing: boolean;
 }): Promise<{ readonly posted: boolean; readonly openItemCount: number }> {
   const { folderUri, planChecklist } = input;
   const target: ChatTarget = {
@@ -111,6 +113,7 @@ export async function postOpenPlanItemsCardV1(input: {
     ...(openSummary ? { openSummary } : {}),
     ...(provisionalTickedItems.length > 0 ? { provisionalTickedItems } : {}),
     createdAt: new Date().toISOString(),
+    editingRoundChangedNothing: input.editingRoundChangedNothing,
     // RC2 item 13, Step 52: captured NOW, at card-build time, because by the time the owner
     // answers the "Decide item by item" form the Fast Forward call stack that may have raised
     // this card is long gone. When set, applying the owner's decisions resumes Fast Forward

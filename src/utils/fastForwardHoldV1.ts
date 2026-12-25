@@ -200,16 +200,18 @@ export function unproducibleTestEvidenceHoldV1(input: {
 /** The chat line for a Fast Forward that stopped on purpose, with the reason and the way on. */
 export function describeFastForwardHoldV1(hold: FastForwardHoldV1, stageName: string, attempts: number): string {
   const rounds = `${attempts} round${attempts === 1 ? "" : "s"} dispatched`;
+  const headline = hold.detail.length > 160 ? `${hold.detail.slice(0, 159).trimEnd()}…` : hold.detail;
+  const nextStep = "Answer or dismiss that card, then click Fast Forward to continue if nothing starts by itself.";
   switch (hold.kind) {
     case "pending-decision":
       return (
-        `Fast Forward (${stageName}) is waiting for your answer: "${hold.detail}". ` +
-        `Nothing more is dispatched until you answer or dismiss that card (${rounds}).`
+        `Fast Forward (${stageName}) stopped and is waiting for your answer: "${headline}". ` +
+        `Nothing more is dispatched (${rounds}). ${nextStep}`
       );
     case "no-change-decision":
       return (
         `Fast Forward (${stageName}) stopped: the last Apply Review changed no files and raised a decision ` +
-        `("${hold.detail}"). Re-reviewing the same tree would only repeat it. Answer that card to continue (${rounds}).`
+        `("${headline}"). Re-reviewing the same tree would only repeat it (${rounds}). ${nextStep}`
       );
     case "test-evidence-unproducible":
       return (

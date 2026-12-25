@@ -1,5 +1,5 @@
 /**
- * 1.19.8 report item 11: a round's "Plan deviations: None." followed by one sentence of explanation was raised as
+ * v1f4 item 4 and 1.19.8 report item 11: a round's "Plan deviations: None." followed by one sentence of explanation was raised as
  * a plan-deviation card with "Approve plan deviation" recommended.
  */
 import * as assert from "node:assert/strict";
@@ -25,6 +25,65 @@ function withDeviations(body: string): string {
   return `## Summary\n\nDone.\n\n## Plan deviations\n\n${body}\n\n## Verification\n\nok\n`;
 }
 
+// The sections of v1f3 runs 017, 021, 025 and 029 (.ensemble/2026-12-23_task_9/runs), as written.
+const V1F3_SECTIONS = [
+  [
+    "None from the plan. Two choices differ from the review's suggested fixes:",
+    "",
+    "- **Failures in a separate bullet:** a failure counts against the command above it when it is in that command's own block of lines. In a new bullet it counts only if the bullet reads as a re-run or a bare result. Vetoing on every such bullet would have refused several truthful saved reports about other, wider runs. The catch is that a failed re-run described some other way in its own bullet is still missed, as it is today.",
+    "- **Quoted text owning counts:** besides text that opens the line, text starting with a known command word (`make`, `npm`, `git` and so on) still owns its line's counts. This stops `make check` counts being lent to another command.",
+    "",
+    "One review suggestion is not taken. When Fast Forward uses up all its attempts with only test evidence missing, it still posts no card. Attempts can also run out because of blockers, and a card saying only test runs are missing would then mislead.",
+  ],
+  [
+    "No new ones. The earlier choice about failures in a separate bullet stays, and the review accepted it. The earlier difference over which quoted text keeps its counts is now gone.",
+    "",
+    "The stricter rules can refuse a truthful report in two rare layouts:",
+    "",
+    "- A counts line that also quotes a non-command phrase with a space, such as `Files Changed`.",
+    "- A command whose older failing run is listed after the newer passing one.",
+  ],
+  [
+    "No new ones. The two stricter layouts from the last round are unchanged, and their cards are still open. A quoted result is now read like unquoted text, so a quoted failure mentioned in passing also counts as a failure.",
+    "",
+    "I left both non-blocking suggestions unchanged, as each behaves the same in 1.19.11:",
+    "",
+    "- **Indented `then ruff check src` line:** the plan also says indented lines belong to the command above, so changing this risks refusing truthful reports.",
+    "- **Same command run in two folders:** reports have no settled way of naming the folder to tell the runs apart.",
+  ],
+  [
+    "None from the plan. The two stricter layouts from the earlier round are unchanged, and their cards are still open.",
+    "",
+    "The fix differs from the review's suggestion in two ways:",
+    "",
+    "- **Test file names:** the review excluded results that name a test file. That would have let a quoted failing run naming its file still count, so these are read as results too.",
+    "- **Command flags:** a span with a flag such as `--max-fail 2` stays a command, so custom runners outside the command-word list are not mistaken for results.",
+    "",
+    "One effect to know about: quoted code that states a count, such as an object with `passed` and `failed` fields, is now read as a result. A failure quoted that way refuses the report.",
+  ],
+].map((lines) => lines.join("\n"));
+
+void describe("an introduction saying there is no deviation (v1f4 item 4)", () => {
+  void it("v1f3's four sections raise no card", () => {
+    for (const body of V1F3_SECTIONS) {
+      assert.deepEqual(parsePlanDeviationsV1(withDeviations(body)), [], body);
+    }
+  });
+
+  void it("a real departure, with or without an introduction, raises one card", () => {
+    const departure = "- Used a helper instead of the named file.";
+    for (const body of [
+      departure,
+      `One deviation:\n\n${departure}`,
+      `None, but one thing changed:\n\n${departure}`,
+      `None. However, one thing changed:\n\n${departure}`,
+      `None. I changed one thing:\n\n${departure}`,
+    ]) {
+      assert.equal(parsePlanDeviationsV1(withDeviations(body)).length, 1, body);
+    }
+  });
+});
+
 void describe("plan deviations that say 'None' (1.19.8 item 11)", () => {
   void it("the 04:57 round's 'None.' plus explanation raises no card", () => {
     assert.deepEqual(parsePlanDeviationsV1(ROUND_0457), []);
@@ -41,6 +100,9 @@ void describe("plan deviations that say 'None' (1.19.8 item 11)", () => {
       "None this round. The fix follows the review's suggestion.",
       "None — the rename only follows the plan's naming rule.",
       "**None.** Everything follows the plan.",
+      "No deviations from the plan.",
+      "No deviations from the plan. Two notes:\n\n- Used a shorter test name.",
+      "No new deviations from the approved plan.\n\n- The earlier card is still open.",
     ]) {
       assert.deepEqual(parsePlanDeviationsV1(withDeviations(body)), [], body);
     }

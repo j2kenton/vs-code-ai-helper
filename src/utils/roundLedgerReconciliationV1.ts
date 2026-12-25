@@ -416,7 +416,8 @@ export async function repairMissingRoundOutcomeMessagesV1(
   }
   const hasOutcomeMessage = new Set(
     messages
-      .filter((m) => m.kind === "outcome" && m.roundId !== undefined)
+      // A kind-less assistant line carrying a roundId is a visible ending (`visibleEndingText`).
+      .filter((m) => m.roundId !== undefined && (m.kind === "outcome" || (m.kind === undefined && m.role === "assistant")))
       .map((m) => m.roundId as string)
   );
   // Operations whose terminal line is already persisted — by the observer or

@@ -11,11 +11,13 @@ import {
   HELD_CARD_STAYS_OPEN_NOTE_V1,
   buildHeldTicksAnswerOptionsV1,
   describeKeptDeferredAnswerV1,
+  describeTicksNowRecommendationV1,
   isVerifiedTicksDecisionV1,
 } from "./verifiedTicksHeldOptionsV1";
 import {
   describeLiveTaskOperationV1,
   getLiveTaskOperationV1,
+  isFastForwardRunningForTaskV1,
   LiveTaskOperationV1,
 } from "../utils/liveTaskOperationLookupV1";
 
@@ -352,6 +354,41 @@ function findTaskFolderPathInArgsV1(args: readonly unknown[] | undefined): strin
 }
 
 /**
+ * A pending ticks card's "Apply the N ticks now" text and the reason recommending it say whether
+ * Fast Forward is running now, not whether it ran when the card was posted. The recommended option
+ * itself does not change.
+ */
+export function refreshTicksNowOptionTextV1(record: WorkflowDecisionV1): WorkflowDecisionV1 {
+  if (record.state !== "pending" || !isVerifiedTicksDecisionV1(record)) {
+    return record;
+  }
+  const stored = record.options.find((option) => option.optionId === APPLY_TICKS_NOW_OPTION_ID_V1);
+  if (!stored || stored.effect.kind !== "command") {
+    return record;
+  }
+  const running = isFastForwardRunningForTaskV1(
+    findTaskFolderPathInArgsV1(stored.effect.args) ?? record.taskCanonicalId
+  );
+  const rebuilt = buildHeldTicksAnswerOptionsV1(record, running).find(
+    (option) => option.optionId === APPLY_TICKS_NOW_OPTION_ID_V1
+  );
+  if (!rebuilt) {
+    return record;
+  }
+  const recommendation = record.recommendation;
+  return {
+    ...record,
+    options: record.options.map((option) =>
+      option === stored ? { ...option, consequence: rebuilt.consequence } : option
+    ),
+    recommendation:
+      recommendation.kind === "option" && recommendation.optionId === APPLY_TICKS_NOW_OPTION_ID_V1
+        ? { ...recommendation, reasoning: describeTicksNowRecommendationV1(running) }
+        : recommendation,
+  };
+}
+
+/**
  * The operation running for the task right now that a dispatching option of
  * `record` would collide with, read from the live operations state — never
  * from how the card was raised. `undefined` when it would not collide.
@@ -397,7 +434,11 @@ export function holdDispatchingOptionsWhileOperationLiveV1(record: WorkflowDecis
   ) {
     return held;
   }
-  const extra = buildHeldTicksAnswerOptionsV1(held).map((option) =>
+  const running = isFastForwardRunningForTaskV1(
+    (heldApply.effect.kind === "command" ? findTaskFolderPathInArgsV1(heldApply.effect.args) : undefined) ??
+      held.taskCanonicalId
+  );
+  const extra = buildHeldTicksAnswerOptionsV1(held, running).map((option) =>
     option.optionId === APPLY_WHEN_PAUSED_OPTION_ID_V1 && held.deferredAnswer !== undefined
       ? {
           ...option,
@@ -427,9 +468,10 @@ export function holdDispatchingOptionsWhileOperationLiveV1(record: WorkflowDecis
         ? {
             kind: "option",
             optionId: tickNow.optionId,
-            reasoning:
-              "The reviewer already verified these items; ticking them now lets Fast Forward's next round count " +
-              "them, and dispatching stays Fast Forward's job.",
+            reasoning: running
+              ? "The reviewer already verified these items; ticking them now lets Fast Forward's next round count " +
+                "them, and dispatching stays Fast Forward's job."
+              : describeTicksNowRecommendationV1(false),
           }
         : held.recommendation,
   };
