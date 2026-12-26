@@ -15,6 +15,8 @@ import {
 } from "../utils/reviewReadiness";
 import {
   applyPlanDeviationAdviceV1,
+  describePlanDeviationRoundEndV1,
+  raisePlanDeviationCardsV1,
   executeOwnerPlanDecisionLockedV1,
   formatOpenPlanDeviationCardsV1,
   postOwnerOnlyBlockersCardV1,
@@ -780,5 +782,83 @@ void describe("bugs5 Step 24: Agent-gatherable evidence routing", () => {
   void it("isOwnerEvidenceBlockerV1 returns false for agent-gatherable blocker", () => {
     assert.strictEqual(isOwnerEvidenceBlockerV1({ description: "Agent can gather (cost: $0.10): stream test" }), false);
     assert.strictEqual(isOwnerEvidenceBlockerV1({ description: "Owner evidence needed: laptop file" }), true);
+  });
+});
+
+void describe("chat2 Step 3: the round-end line after plan deviations", () => {
+  afterEach(() => __extensionContextV1TestOnly.reset());
+
+  const summary = "## Plan deviations\n\n- Kept the quoted-text choice.\n- Moved the check into the parser.\n";
+
+  function raise(prepare?: (context: vscode.ExtensionContext) => void) {
+    const context = makeExtensionContext();
+    __extensionContextV1TestOnly.set(context);
+    prepare?.(context);
+    const folder = makeTask(`round-end-${Math.random().toString(36).slice(2)}`, "# Plan\n- [ ] One");
+    return { context, run: () => raisePlanDeviationCardsV1(folder, "impl", summary) };
+  }
+
+  /** Make the decision store's `nth` write (and every later one) fail. */
+  const failFromWrite = (nth: number) => (context: vscode.ExtensionContext) => {
+    const memento = context.workspaceState as unknown as { update(key: string, value: unknown): Promise<void> };
+    const original = memento.update.bind(memento);
+    let writes = 0;
+    memento.update = (key, value) =>
+      key === "workflowDecisions" && ++writes >= nth ? Promise.reject(new Error("disk full")) : original(key, value);
+  };
+
+  const resolveFirstPending = async (context: vscode.ExtensionContext): Promise<void> => {
+    const store = new WorkflowDecisionStoreV1(context.workspaceState);
+    const card = store.listPending()[0]!;
+    await store.resolve(card.decisionId, card.options[0]!.optionId);
+  };
+
+  void it("counts the pending cards without repeating their text", async () => {
+    const { run } = raise();
+    assert.deepEqual(describePlanDeviationRoundEndV1("Apply Review", await run()), [
+      { text: "Apply Review completed · 2 decisions below", kind: "outcome" },
+    ]);
+  });
+
+  void it("counts only pending cards beside answered ones, and words the all-answered case", async () => {
+    const { context, run } = raise();
+    await run();
+    await resolveFirstPending(context);
+    assert.deepEqual(describePlanDeviationRoundEndV1("Implementation", await run()), [
+      { text: "Implementation completed · 1 decision below", kind: "outcome" },
+    ]);
+    await resolveFirstPending(context);
+    assert.deepEqual(describePlanDeviationRoundEndV1("Implementation", await run()), [
+      { text: "Implementation completed; its plan deviations were already answered.", kind: "outcome" },
+    ]);
+  });
+
+  void it("names every deviation without a card when posting throws on the first one", async () => {
+    const { run } = raise(failFromWrite(1));
+    const lines = describePlanDeviationRoundEndV1("Apply Review", await run());
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0]!.kind, undefined, "stays a full message");
+    assert.match(lines[0]!.text, /could not raise a card for 2 plan deviation\(s\)/);
+    assert.match(lines[0]!.text, /quoted-text choice.*check into the parser/);
+    assert.doesNotMatch(lines[0]!.text, /already answered/);
+  });
+
+  void it("keeps the card already raised when posting throws on a later one", async () => {
+    const { run } = raise(failFromWrite(2));
+    const lines = describePlanDeviationRoundEndV1("Apply Review", await run());
+    assert.equal(lines[0]!.text, "Apply Review completed · 1 decision below");
+    assert.match(lines[1]!.text, /could not raise a card for 1 plan deviation\(s\).*check into the parser/);
+    assert.ok(!lines.some((line) => line.text.includes("already answered")));
+  });
+
+  void it("names every deviation when there is no extension context to post through", async () => {
+    const folder = makeTask("round-end-no-context", "# Plan\n- [ ] One");
+    const lines = describePlanDeviationRoundEndV1(
+      "Implementation",
+      await raisePlanDeviationCardsV1(folder, "impl", summary)
+    );
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!.text, /could not raise a card for 2 plan deviation\(s\)/);
+    assert.doesNotMatch(lines[0]!.text, /already answered/);
   });
 });

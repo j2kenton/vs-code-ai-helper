@@ -27,6 +27,8 @@ import {
 import { operationChatLabelV1 } from "../utils/stepLabelsV1";
 import { logChatStatusToNotificationsV1 } from "../utils/chatStatusLogV1";
 import { isConversationEntryV1 } from "./chatTranscriptFilterV1";
+import { buildStatusGroupsV1 } from "./chatStatusGroupsV1";
+import { readStatusExpandedIdsV1, saveStatusExpandChoiceV1 } from "./chatStatusExpandStateV1";
 import {
   cardViewFromDecisionV1,
   cardViewFromSettlementV1,
@@ -1477,6 +1479,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
             state: toggle.state as ChatCardViewV1["state"],
             expanded: toggle.expanded,
           });
+        }
+        return;
+      }
+      // chat2: the owner expanded or collapsed a status row or one of its lines.
+      if (
+        message &&
+        typeof message === "object" &&
+        (message as { type?: unknown }).type === "toggleStatusRow" &&
+        typeof (message as { id?: unknown }).id === "string" &&
+        typeof (message as { expanded?: unknown }).expanded === "boolean"
+      ) {
+        const toggle = message as { id: string; expanded: boolean };
+        if (toggle.id.length <= 300) {
+          await saveStatusExpandChoiceV1(this.state, toggle.id, toggle.expanded);
         }
         return;
       }
@@ -4734,13 +4750,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         ? anchored
         : formatDisplayTimestampPairV1(decision.createdAt);
       const headingText = decisionHeadingV1(decision);
+      const shortTitle = decision.decisionKey.startsWith("ownerPlanDecision:plan-deviation-")
+        ? "Plan deviation reported by round"
+        : headingText;
       return {
       ...decision,
       gatingLine,
       atLabel,
       atTitle,
       // chat1 Steps 10-12: the one lifecycle view every card kind carries to the page.
-      card: toCardPayload(cardViewFromDecisionV1(decision, decisionCardTitleV1(headingText, decision.whatHappened))),
+      card: toCardPayload({
+        ...cardViewFromDecisionV1(decision, decisionCardTitleV1(shortTitle, decision.whatHappened)),
+        shortTitle,
+      }),
       copyText: buildDecisionCopyTextV1(decision, gatingLine, isBlockingDecision),
       isGating: decision.gating?.holdsTaskPaused === true,
       // Headline/severity predicate — distinct from `isGating` above (which
@@ -4815,17 +4837,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       if (entry.role !== "question") return undefined;
       const cardId = `question:${entry.id ?? entry.at}`;
       const title = `Question: ${entry.text.replace(/\s+/g, " ").trim().slice(0, 70)}`;
+      const shortTitle = "Question";
       if (awaitingQuestionIndices.has(index)) {
-        return toCardPayload(cardViewFromSettlementV1(cardId, "question", title));
+        return toCardPayload({ ...cardViewFromSettlementV1(cardId, "question", title), shortTitle });
       }
       if (entry.settlement !== undefined) {
-        return toCardPayload(
-          cardViewFromSettlementV1(cardId, "question", title, {
+        return toCardPayload({
+          ...cardViewFromSettlementV1(cardId, "question", title, {
             kind: entry.settlement.kind === "dismissed" ? "dismissed" : "retired",
             ...(entry.settlement.kind !== "dismissed" ? { reason: entry.settlement.reason } : {}),
             at: entry.settlement.at,
-          })
-        );
+          }),
+          shortTitle,
+        });
       }
       return undefined;
     };
@@ -4932,16 +4956,25 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           ? { value: 1, tooltip: "Waiting for you" }
           : undefined;
     }
-    // chat1 Step 2: the transcript is conversation only. The timeline is built from every entry first,
-    // because a `decision` anchor still places its card by time; the anchors and status lines are
-    // then dropped from what is posted. They stay in `chat-v1.json` and in Notifications.
-    const renderedDecisionIds = new Set(timelineDecisions.map((decision) => decision.decisionId));
-    const isVisibleEntry = (entry: (typeof displayEntries)[number]): boolean =>
-      isConversationEntryV1(entry, { renderedDecisionIds });
-    const conversationEntries = cardedEntries.filter(isVisibleEntry);
-    const conversationTimeline = buildChatTimelineV1(cardedEntries, timelineDecisions).filter(
-      (item) => item.type === "decision" || isVisibleEntry(item.value)
-    );
+    // chat1 Step 2 / chat2: the timeline is built from every entry first, because a `decision` anchor
+    // still places its card by time. Anchors are then dropped and status lines are posted only inside
+    // collapsed rows. `entries` stays conversation only.
+    const conversationEntries = cardedEntries.filter(isConversationEntryV1);
+    // The outermost operation running on this stage: its start line is the oldest of the live run.
+    const liveStartedAts = targetOps
+      .filter((op) => !op.waitingForUser && (op.stage === undefined || op.stage === target?.stage))
+      .map((op) => op.startedAt);
+    const conversationTimeline = buildStatusGroupsV1(buildChatTimelineV1(cardedEntries, timelineDecisions), {
+      // The idle reconcile card is built at render time, not raised by any run.
+      openDecisionIds: new Set(
+        activeDecisions.map((d) => d.decisionId).filter((id) => !id.startsWith("idle-reconcile:"))
+      ),
+      ...(liveStartedAts.length > 0 ? { liveStartedAt: Math.min(...liveStartedAts) } : {}),
+      roundStartTimes: new Map(
+        (progressForBadgeFallback?.roundLedger ?? []).map((row) => [row.roundId, row.startedAt] as const)
+      ),
+      expandedIds: new Set(readStatusExpandedIdsV1(this.state)),
+    });
     // A saved expand choice only applies while the card is still in the state it was made in; drop the
     // ones that no longer do, so a card that went back to open starts expanded again.
     const keptChoices = forgetStaleCardExpandChoicesV1(expandChoices, currentCardStates);
@@ -5300,9 +5333,30 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         #stage-nav .stage-nav-next { margin-left: auto; }
         /* The Tasks pane's "needs you" yellow (charts.yellow), so the two read as one signal. */
         #stage-nav button.stage-nav-attention { color: var(--vscode-charts-yellow); border-color: var(--vscode-charts-yellow); font-weight: bold; }
+        /* chat2: the search and Open cards row stays at the top while the chat scrolls. */
+        :root { --ensemble-tools-height: 34px; }
+        #chat-tools { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: var(--ensemble-space-1); height: var(--ensemble-tools-height); margin-bottom: var(--ensemble-space-2); background-color: var(--vscode-editor-background); }
+        #chat-search { flex: 1; min-width: 0; font-family: inherit; font-size: inherit; background-color: var(--vscode-input-background, var(--vscode-editor-background)); color: var(--vscode-input-foreground, var(--vscode-foreground)); border: var(--ensemble-border-width) solid var(--vscode-input-border, var(--vscode-widget-border)); border-radius: var(--ensemble-radius); padding: var(--ensemble-space-1); }
+        #search-count { font-size: 0.85em; color: var(--ensemble-muted-foreground); white-space: nowrap; }
+        #chat-tools button { background-color: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: var(--ensemble-border-width) solid transparent; border-radius: var(--ensemble-radius); padding: var(--ensemble-space-1) var(--ensemble-space-2); cursor: pointer; white-space: nowrap; }
+        #chat-tools button:disabled { color: var(--ensemble-disabled-foreground); cursor: default; }
+        #chat-tools button[aria-pressed="true"] { border-color: var(--vscode-focusBorder); }
+        #chat-tools button:focus-visible, #chat-search:focus { outline: var(--ensemble-focus-width) solid var(--vscode-focusBorder); outline-offset: var(--ensemble-border-width); }
+        .msg-row, .decision-card, .interaction-card, .interaction-question, .status-group, .status-line { scroll-margin-top: var(--ensemble-tools-height); }
+        [hidden] { display: none !important; }
+        /* chat2: one muted row per run of Ensemble's own status lines. */
+        .status-group { margin: 0 0 var(--ensemble-space-2); color: var(--ensemble-muted-foreground); font-size: 0.9em; }
+        .status-row, .status-line-summary { display: flex; align-items: baseline; gap: var(--ensemble-space-1); width: 100%; margin: 0; padding: var(--ensemble-space-1) var(--ensemble-space-2); text-align: left; cursor: pointer; background: transparent; color: inherit; font: inherit; border: none; border-radius: var(--ensemble-radius); }
+        .status-row:hover, .status-line-summary:hover { background: var(--vscode-list-hoverBackground); }
+        .status-row:focus-visible, .status-line-summary:focus-visible { outline: var(--ensemble-focus-width) solid var(--vscode-focusBorder); outline-offset: 1px; }
+        .status-lines { margin-left: var(--ensemble-space-4); }
+        .status-full { padding: 0 var(--ensemble-space-2) var(--ensemble-space-1); }
+        .status-text { white-space: pre-wrap; overflow-wrap: anywhere; }
       </style>
       </head><body>
-      <div id="context" role="status">Loading chat…</div><div id="messages" role="log" aria-live="polite" aria-label="Conversation"></div>
+      <div id="context" role="status">Loading chat…</div>
+      <div id="chat-tools" role="search"><input id="chat-search" type="text" aria-label="Search this chat" placeholder="Search this chat"><span id="search-count" role="status"></span><button type="button" id="search-prev" aria-label="Previous match" title="Previous match (Shift+Enter)">▲</button><button type="button" id="search-next" aria-label="Next match" title="Next match (Enter)">▼</button><button type="button" id="open-cards" aria-pressed="false" title="Show only the cards still waiting for your answer">Open cards (0)</button></div>
+      <div id="messages" role="log" aria-live="polite" aria-label="Conversation"></div>
       <div id="interaction" role="form" aria-label="Question from the AI"></div>
       <div id="decisions" role="list" aria-label="Pending workflow decisions"></div>
       <div id="empty-notice" role="status"></div>
@@ -5417,10 +5471,105 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       var cardSeq=0;
       var renderedCards=[];
       var seenCardIds={};
+      // chat2: search and the Open cards filter. Nothing here is saved: a match opens what hides it only
+      // while the search is on. The tool row is outside the repainted areas, so its text and focus stay.
+      var searchBox=document.getElementById('chat-search'), searchCount=document.getElementById('search-count'), searchPrev=document.getElementById('search-prev'), searchNext=document.getElementById('search-next'), openCardsBtn=document.getElementById('open-cards');
+      var searchables=[], matches=[], matchIndex=-1, searchOpened=[], openOnly=false;
+      function textOf(node){
+        let t=(node&&node.textContent)||'';
+        for(const kid of Array.from((node&&node.children)||[])){ t+=' '+textOf(kid); }
+        return t;
+      }
+      function openForSearch(head){
+        if(!head||head.getAttribute('aria-expanded')==='true'){ return; }
+        head.setOpen(true);
+        searchOpened.push(head);
+      }
+      function closeSearchOpened(){
+        for(const head of searchOpened){ head.setOpen(false); }
+        searchOpened=[];
+      }
+      function findMatches(){
+        const q=searchBox.value.toLowerCase();
+        matches=q?searchables.filter(r=>(!openOnly||(r.card&&r.card.cv.state==='open'))&&r.text().toLowerCase().indexOf(q)>=0):[];
+      }
+      function showMatch(scroll){
+        closeSearchOpened();
+        const found=matches[matchIndex];
+        if(found){
+          if(found.open){ found.open(); }
+          if(scroll&&found.el.scrollIntoView){ found.el.scrollIntoView({block:'start'}); }
+        }
+        searchCount.textContent=!searchBox.value?'':(matches.length?(matchIndex+1)+' of '+matches.length:'No matches');
+        searchPrev.disabled=matches.length===0; searchNext.disabled=matches.length===0;
+      }
+      function restartSearch(){ findMatches(); matchIndex=matches.length?0:-1; showMatch(true); }
+      function stepMatch(by){
+        if(!matches.length){ return; }
+        matchIndex=(matchIndex+by+matches.length)%matches.length;
+        showMatch(true);
+      }
+      function applyOpenFilter(){
+        const openEls=new Set(renderedCards.filter(x=>x.cv.state==='open').map(x=>x.el));
+        if(openEls.size===0){ openOnly=false; }
+        openCardsBtn.textContent='Open cards ('+openEls.size+')';
+        openCardsBtn.disabled=openEls.size===0;
+        openCardsBtn.setAttribute('aria-pressed',openOnly?'true':'false');
+        for(const top of [...Array.from(m.children),...Array.from(ic.children)]){
+          top.hidden=openOnly&&!(openEls.has(top)||Array.from(top.children).some(kid=>openEls.has(kid)));
+        }
+        // The question box has its own border, so it goes too when nothing in it is open.
+        ic.hidden=openOnly&&Array.from(ic.children).every(kid=>kid.hidden);
+      }
+      searchBox.addEventListener('input',restartSearch);
+      searchBox.addEventListener('keydown',ev=>{
+        if(ev.key==='Enter'){ ev.preventDefault(); stepMatch(ev.shiftKey?-1:1); }
+        else if(ev.key==='Escape'){ ev.preventDefault(); searchBox.value=''; restartSearch(); }
+      });
+      searchPrev.addEventListener('click',()=>stepMatch(-1));
+      searchNext.addEventListener('click',()=>stepMatch(1));
+      openCardsBtn.addEventListener('click',()=>{ openOnly=!openOnly; applyOpenFilter(); restartSearch(); });
+      // chat2: one collapsed button per run of status lines, and one per line that is longer than its summary.
+      function statusToggle(id,className,label,body,expanded){
+        const head=document.createElement('button'); head.type='button'; head.className=className;
+        const chev=document.createElement('span'); chev.className='card-chevron'; chev.setAttribute('aria-hidden','true');
+        const text=document.createElement('span'); text.textContent=label;
+        head.appendChild(chev); head.appendChild(text);
+        head.setAttribute('aria-controls',body.id);
+        head.setOpen=(next)=>{ head.setAttribute('aria-expanded',next?'true':'false'); chev.textContent=next?'▾':'▸'; body.hidden=!next; };
+        head.setOpen(!!expanded);
+        head.addEventListener('click',()=>{
+          const next=head.getAttribute('aria-expanded')!=='true';
+          head.setOpen(next);
+          searchOpened=searchOpened.filter(x=>x!==head);
+          v.postMessage({type:'toggleStatusRow',id:id,expanded:next});
+        });
+        return head;
+      }
+      function renderStatusGroup(g){
+        const wrap=document.createElement('div'); wrap.className='status-group';
+        const body=document.createElement('div'); body.className='status-lines'; body.id='status-lines-'+(++cardSeq);
+        const head=statusToggle(g.id,'status-row',g.summary,body,g.expanded);
+        if(g.reason){ head.title=g.reason; }
+        wrap.appendChild(head); wrap.appendChild(body);
+        searchables.push({el:wrap,text:()=>g.summary+' '+(g.reason||'')});
+        for(const line of g.lines){
+          const item=document.createElement('div'); item.className='status-line';
+          const full=document.createElement('div'); full.className='status-full'; full.id='status-full-'+(++cardSeq);
+          const text=document.createElement('div'); text.className='status-text'; text.textContent=line.text;
+          full.appendChild(text); full.appendChild(buildMsgMeta(line.text,line.atLabel,line.atTitle));
+          let lineHead;
+          if(line.expandable){ lineHead=statusToggle(line.id,'status-line-summary',line.summary,full,line.expanded); item.appendChild(lineHead); }
+          item.appendChild(full);
+          body.appendChild(item);
+          searchables.push({el:item,text:()=>line.summary+' '+line.text,open:()=>{ openForSearch(head); openForSearch(lineHead); }});
+        }
+        return wrap;
+      }
       function cardViewOf(item,fallbackId,fallbackTitle){
         return (item&&item.card)||{cardId:fallbackId,title:fallbackTitle,state:'open',outcome:'needs your answer',expanded:true};
       }
-      function applyCardChrome(card,cv){
+      function applyCardChrome(card,cv,copyText){
         const parts=Array.from(card.children);
         const body=document.createElement('div'); body.className='card-body'; body.id='card-body-'+(++cardSeq);
         for(const part of parts){ body.appendChild(part); }
@@ -5430,21 +5579,30 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         head.setAttribute('aria-expanded',expanded?'true':'false');
         head.setAttribute('aria-controls',body.id);
         const chev=document.createElement('span'); chev.className='card-chevron'; chev.setAttribute('aria-hidden','true'); chev.textContent=expanded?'▾':'▸';
-        const ttl=document.createElement('span'); ttl.className='card-title'; ttl.textContent=cv.title;
-        const out=document.createElement('span'); out.className='card-outcome'; out.textContent=' — '+cv.outcome;
+        // Expanded, the body shows the full text, so the header drops the cut first line.
+        const titleFor=(open)=>(open&&cv.shortTitle)?cv.shortTitle:cv.title;
+        const ttl=document.createElement('span'); ttl.className='card-title'; ttl.textContent=titleFor(expanded);
+        const out=document.createElement('span'); out.className='card-outcome'; out.textContent=' · '+cv.outcome;
         head.appendChild(chev); head.appendChild(ttl); head.appendChild(out);
-        head.addEventListener('click',()=>{
-          const next=head.getAttribute('aria-expanded')!=='true';
+        head.setOpen=(next)=>{
           head.setAttribute('aria-expanded',next?'true':'false');
           chev.textContent=next?'▾':'▸';
+          ttl.textContent=titleFor(next);
           body.hidden=!next;
+        };
+        head.addEventListener('click',()=>{
+          const next=head.getAttribute('aria-expanded')!=='true';
+          head.setOpen(next);
+          searchOpened=searchOpened.filter(x=>x!==head);
           v.postMessage({type:'toggleCard',cardId:cv.cardId,state:cv.state,expanded:next});
         });
         card.className=card.className+(cv.state==='open'?' card-open':' card-finished');
         card.setAttribute('data-card-id',cv.cardId);
         card.setAttribute('data-card-state',cv.state);
         card.replaceChildren(head,body);
-        renderedCards.push({el:card,cv:cv,controls:card.cardControls||[],body:body,err:parts.find(p=>p.className==='interaction-error')||null});
+        const entry={el:card,cv:cv,controls:card.cardControls||[],body:body,err:parts.find(p=>p.className==='interaction-error')||null};
+        renderedCards.push(entry);
+        searchables.push({el:card,card:entry,text:()=>textOf(card)+' '+cv.title+' '+(copyText||''),open:()=>openForSearch(head)});
       }
       // A card's builder lists the controls its Dismiss disables in card.cardControls, so a failed
       // Dismiss can enable them again and say why inside the card.
@@ -5459,7 +5617,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       }
       // A card id not seen before in this chat is new: it opens expanded (the host decides) and is scrolled
       // into view without taking focus. The first paint of a chat only records what is there.
-      function noteNewCards(chatKey){
+      function noteNewCards(chatKey,keepScroll){
         const isFirstPaint=!seenCardIds[chatKey];
         const known=seenCardIds[chatKey]||(seenCardIds[chatKey]={});
         let newest=null;
@@ -5469,7 +5627,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
             if(!isFirstPaint&&entry.cv.state==='open'){ newest=entry.el; }
           }
         }
-        if(newest&&newest.scrollIntoView){ newest.scrollIntoView({block:'nearest'}); }
+        if(!keepScroll&&newest&&newest.scrollIntoView){ newest.scrollIntoView({block:'nearest'}); }
       }
       function renderInteraction(interaction,append){
         if(!append) ic.replaceChildren();
@@ -5479,7 +5637,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         ic.appendChild(box);
         const cv=cardViewOf(interaction,'interaction:'+interaction.operationId+':'+interaction.interactionId,'Needs your reply');
         renderInteractionBody(interaction,append,box,cv);
-        applyCardChrome(box,cv);
+        applyCardChrome(box,cv,interaction.copyText);
       }
       function renderInteractionBody(interaction,append,ic,cv){
         // RC10 item 1: Confirm is being processed and the answers are
@@ -5511,9 +5669,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         }
         const err=document.createElement('div'); err.className='interaction-error';
         ic.appendChild(err);
-        const title=document.createElement('div'); title.className='interaction-title';
-        title.textContent='Needs your reply';
-        ic.appendChild(title);
+        // The heading is left out when the card header already says exactly this.
+        if((cv.shortTitle||cv.title)!=='Needs your reply'){
+          const title=document.createElement('div'); title.className='interaction-title';
+          title.textContent='Needs your reply';
+          ic.appendChild(title);
+        }
         const priorAnswers={};
         for(const a of (interaction.answers||[])){ priorAnswers[a.questionId]=a; }
         const getters={};
@@ -5651,9 +5812,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         ic.style.display='block';
         for(const form of forms){
           const box=document.createElement('div'); box.className='interaction-question';
-          const title=document.createElement('div'); title.className='interaction-title';
-          title.textContent='Decide the open plan items';
-          box.appendChild(title);
+          const formView=cardViewOf(form,'form:'+form.formId,'Decide the open plan items');
+          const formText=form.items.map((item)=>item.itemText+' '+(item.reason||'')).join(' ');
+          if((formView.shortTitle||formView.title)!=='Decide the open plan items'){
+            const title=document.createElement('div'); title.className='interaction-title';
+            title.textContent='Decide the open plan items';
+            box.appendChild(title);
+          }
           if(form.readOnly===true){
             // chat1 Step 9: a settled form keeps its items and reasons, read-only; the header says how it ended.
             for(const item of form.items){
@@ -5663,7 +5828,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
               if(item.reason){ const help=document.createElement('div'); help.className='interaction-help'; help.textContent='Reason from the round: '+item.reason; row.appendChild(help); }
               box.appendChild(row);
             }
-            applyCardChrome(box,cardViewOf(form,'form:'+form.formId,'Decide the open plan items'));
+            applyCardChrome(box,formView,formText);
             ic.appendChild(box);
             continue;
           }
@@ -5729,7 +5894,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           // bugs5 Step 5: Dismiss first (left), then the action button after it.
           actions.appendChild(dismiss); actions.appendChild(apply); box.appendChild(actions);
           box.cardControls=[dismiss,apply];
-          applyCardChrome(box,cardViewOf(form,'form:'+form.formId,'Decide the open plan items'));
+          applyCardChrome(box,formView,formText);
           ic.appendChild(box);
         }
       }
@@ -5798,15 +5963,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
             const gone=document.createElement('div'); gone.className='interaction-help';
             gone.textContent='This card is finished. Its details are no longer kept.';
             card.appendChild(gone);
-            applyCardChrome(card,cv);
+            applyCardChrome(card,cv,'');
             root.appendChild(card);
             continue;
           }
           const err=document.createElement('div'); err.className='interaction-error';
           card.appendChild(err);
-          const title=document.createElement('div'); title.className='interaction-title';
-          title.textContent=dcs.headingText||((dcs.isBlockingDecision!==false)?'Decision needed':'Optional');
-          card.appendChild(title);
+          const heading=dcs.headingText||((dcs.isBlockingDecision!==false)?'Decision needed':'Optional');
+          if(heading!==(cv.shortTitle||cv.title)){
+            const title=document.createElement('div'); title.className='interaction-title';
+            title.textContent=heading;
+            card.appendChild(title);
+          }
           const what=document.createElement('div'); what.className='interaction-prompt';
           what.textContent=dcs.whatHappened;
           card.appendChild(what);
@@ -5892,7 +6060,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
             const closedNote=document.createElement('div'); closedNote.className='decision-closed-note'; closedNote.textContent='Outcome: '+cv.outcome;
             card.appendChild(closedNote);
             card.appendChild(buildMsgMeta(dcs.copyText||'',dcs.atLabel,dcs.atTitle));
-            applyCardChrome(card,cv);
+            applyCardChrome(card,cv,dcs.copyText);
             root.appendChild(card);
             continue;
           }
@@ -5945,7 +6113,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           card.appendChild(actions);
           card.appendChild(buildMsgMeta(dcs.copyText||'',dcs.atLabel,dcs.atTitle));
           card.cardControls=[dismissBtn,confirmBtn,...radios.filter(r=>!r.disabled)];
-          applyCardChrome(card,cv);
+          applyCardChrome(card,cv,dcs.copyText);
           root.appendChild(card);
         }
       }
@@ -6010,6 +6178,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
             // have been answering task B while reading task A
             // (verification review, 2026-09-18).
             m.replaceChildren();dc.replaceChildren();dc.style.display='none';renderInteractions([]);renderStageNav(undefined);
+            renderedCards=[];searchables=[];searchOpened=[];openOnly=false;searchBox.value='';applyOpenFilter();restartSearch();
             en.textContent='';en.style.display='none';
             renderStrip(null,false,undefined);
             c.textContent=s.label??'Chat';
@@ -6024,7 +6193,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         const nextKey=targetKey(s.target);
         const switchedChat=nextKey!==currentKey;
         const drafts=switchedChat?null:captureDrafts();
-        const stick=!switchedChat&&isNearBottom();
+        if(switchedChat){ searchBox.value=''; openOnly=false; }
+        const searching=searchBox.value!=='';
+        const stick=!switchedChat&&!searching&&isNearBottom();
+        searchables=[]; searchOpened=[];
         c.textContent=s.label??'No chat available yet.';
         sn.style.display=(s.target&&s.target.kind!=='global')?'block':'none';
         renderStageNav(s.stageNav,s.target);
@@ -6080,7 +6252,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
             row.appendChild(closedNote);
           }
           // chat1 Step 12: an open question and a finished one share the card header.
-          if(x.card){ applyCardChrome(row,x.card); }
+          if(x.card){ applyCardChrome(row,x.card,x.text); }
+          else { searchables.push({el:row,text:()=>textOf(row)}); }
           return row;
         }
         m.replaceChildren();
@@ -6090,11 +6263,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           if(item.type==='decision'){
             const decisionWrap=document.createElement('div');decisionWrap.className='timeline-decision';
             renderDecisions([item.value],decisionWrap);m.appendChild(decisionWrap);
-          }else if(item.value.kind==='activity'||item.value.kind==='outcome'){
-            // Machine status, not conversation: stored unchanged in chat-v1.json
-            // (and mirrored in the notification store), never a transcript turn.
-            // An untyped entry is conversation — absence never means activity.
-            continue;
+          }else if(item.type==='statusGroup'){
+            // Ensemble's own status lines arrive only inside these, collapsed.
+            m.appendChild(renderStatusGroup(item.value));
           }else{
             m.appendChild(renderMessage(item.value));
           }
@@ -6102,6 +6273,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         renderInteractions(s.interactions);
         renderOpenPlanItemsForms(s.openPlanItemsForms);
         if(drafts){ restoreDrafts(drafts); }
+        applyOpenFilter();
+        // A repaint keeps the search and its place without scrolling.
+        findMatches(); matchIndex=matches.length?Math.min(Math.max(matchIndex,0),matches.length-1):-1; showMatch(false);
         en.textContent=s.emptyNotice??'';en.style.display=s.emptyNotice?'block':'none';
         e.textContent=s.errorMessage??'';e.style.display=s.errorMessage?'block':'none';
         renderStrip(s.runStrip||null,!!s.waitingForUser,s.waitingForUserSource);
@@ -6120,7 +6294,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           if(stick){window.scrollTo(0,document.documentElement.scrollHeight);}
           else if(switchedChat&&Object.prototype.hasOwnProperty.call(scrollPositions,nextKey)){window.scrollTo(0,scrollPositions[nextKey]);}
           else if(switchedChat){window.scrollTo(0,document.documentElement.scrollHeight);}
-          noteNewCards(nextKey);
+          noteNewCards(nextKey,searching);
         });
       });
       f.addEventListener('submit',e=>{e.preventDefault();if(sb.disabled){return;}v.postMessage({type:'send',text:i.value});i.value='';});

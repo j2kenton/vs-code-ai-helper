@@ -509,18 +509,63 @@ export async function applyPlanDeviationAdviceV1(taskFolderPath: string, reviewC
   }
 }
 
-/** bugs5 Step 23: Parse the `## Plan deviations` section of a round's summary and raise a card for each. */
+/** One reported plan deviation and its card record, absent when none could be raised. */
+export interface PlanDeviationCardResultV1 {
+  readonly deviation: ParsedOwnerDecisionBlockV1;
+  readonly decision?: WorkflowDecisionV1;
+}
+
+/**
+ * bugs5 Step 23: Parse the `## Plan deviations` section of a round's summary and raise a card for each.
+ * A post that throws stops the raising there; that deviation and the rest come back without a record.
+ */
 export async function raisePlanDeviationCardsV1(
   taskFolderPath: string,
   stage: TaskStage,
   summaryContent: string
-): Promise<readonly WorkflowDecisionV1[]> {
-  const posted: WorkflowDecisionV1[] = [];
+): Promise<readonly PlanDeviationCardResultV1[]> {
+  const results: PlanDeviationCardResultV1[] = [];
+  let failed = false;
   for (const deviation of parsePlanDeviationsV1(summaryContent)) {
-    const decision = await postOwnerPlanDecisionCardV1({ taskFolderPath, stage, block: deviation });
-    if (decision) {
-      posted.push(decision);
+    let decision: WorkflowDecisionV1 | undefined;
+    if (!failed) {
+      try {
+        decision = await postOwnerPlanDecisionCardV1({ taskFolderPath, stage, block: deviation });
+      } catch (error) {
+        failed = true;
+        console.warn("Could not raise a plan deviation card", error);
+      }
     }
+    results.push({ deviation, ...(decision ? { decision } : {}) });
   }
-  return posted;
+  return results;
+}
+
+/**
+ * chat2 Step 3: the round-end chat line(s) after plan deviations. The count points at the cards, so
+ * their text is not repeated; a deviation without a card is named, as there is no card to hold it.
+ */
+export function describePlanDeviationRoundEndV1(
+  roundName: string,
+  results: readonly PlanDeviationCardResultV1[]
+): ReadonlyArray<{ readonly text: string; readonly kind?: "outcome" }> {
+  const pending = new Set(
+    results.flatMap((result) => (result.decision?.state === "pending" ? [result.decision.decisionId] : []))
+  ).size;
+  const missing = results.filter((result) => result.decision === undefined);
+  const lines: Array<{ text: string; kind?: "outcome" }> = [];
+  if (pending > 0) {
+    lines.push({ text: `${roundName} completed · ${pending} decision${pending === 1 ? "" : "s"} below`, kind: "outcome" });
+  } else if (missing.length === 0) {
+    lines.push({ text: `${roundName} completed; its plan deviations were already answered.`, kind: "outcome" });
+  }
+  if (missing.length > 0) {
+    const texts = missing.map((result) => result.deviation.problem.trim().replace(/[.\s]+$/, "")).join("; ");
+    lines.push({
+      text:
+        `Ensemble could not raise a card for ${missing.length} plan deviation(s) from this ${roundName}, ` +
+        `so nothing is waiting for your answer on them: ${texts}. They are also in the round's summary.`,
+    });
+  }
+  return lines;
 }

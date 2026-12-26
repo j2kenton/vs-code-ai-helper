@@ -1741,6 +1741,7 @@ export class TaskActionScheduler implements vscode.Disposable {
       task.taskFolderPath,
       {
         role: "assistant",
+        kind: "activity",
         text: content,
         stage: task.progress.currentStage,
         at: new Date(this.clock.now()).toISOString(),

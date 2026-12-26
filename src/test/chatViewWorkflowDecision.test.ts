@@ -483,6 +483,99 @@ void describe("Chat With AI — WorkflowDecisionV1 rendering and dispatch", () =
     }
   }
 
+  /** Post the given stored cards and chat lines, open the stage and return what reaches the page. */
+  async function postedChat(
+    cards: ReadonlyArray<Partial<CreateWorkflowDecisionInputV1> & { decisionId: string }>,
+    withdrawn: readonly string[],
+    history: (folder: string) => Parameters<typeof writeChatHistory>[1]
+  ): Promise<{ timeline: unknown; entries: unknown }> {
+    const folder = makeFolder();
+    const provider = new ChatViewProvider(makeMemento());
+    const fake = makeFakeWebviewView();
+    const notify = installNotificationRouterCapture();
+    const cmds = installExecuteCommandCapture();
+    try {
+      for (const card of cards) {
+        assert.equal((await provider.workflowDecisionStore.post(decisionInput(folder, card))).ok, true);
+        if (withdrawn.includes(card.decisionId)) {
+          await provider.workflowDecisionStore.withdraw(card.decisionId, "replaced");
+        }
+      }
+      await writeChatHistory(folder, history(folder), folder);
+      provider.resolveWebviewView(fake.view);
+      await provider.open({ canonicalId: folder, taskFolderPath: folder, stage: "impl" });
+      await waitForStateMessage(fake);
+      const state = lastState(fake)!;
+      return { timeline: state.timeline, entries: state.entries };
+    } finally {
+      notify.restore();
+      cmds.restore();
+      provider.dispose();
+      safeRemoveDir(folder);
+    }
+  }
+
+  const anchorLine = (decisionId: string, text: string, at: string) => ({
+    role: "assistant" as const,
+    kind: "decision" as const,
+    text: `Decision raised: ${text}`,
+    stage: "impl" as const,
+    at,
+    decisionId,
+  });
+
+  void it("never posts the anchor of a withdrawn card that a newer one replaced", async () => {
+    const posted = await postedChat(
+      [
+        { decisionId: "old", createdAt: "2026-02-20T08:00:00.000Z", whatHappened: "The old wording." },
+        { decisionId: "new", createdAt: "2026-02-20T09:00:00.000Z", whatHappened: "The new wording." },
+      ],
+      ["old"],
+      () => [
+        anchorLine("old", "The old wording.", "2026-02-20T08:00:00.000Z"),
+        anchorLine("new", "The new wording.", "2026-02-20T09:00:00.000Z"),
+      ]
+    );
+    assert.deepEqual(posted.entries, []);
+    assert.doesNotMatch(JSON.stringify(posted.timeline), /Decision raised|The old wording/);
+  });
+
+  void it("posts each plan deviation's text once: in its card", async () => {
+    const first = "Step 24 was built in a different place than the plan says, inside the parser module.";
+    const second = "Step 22 keeps the older cleanup behaviour instead of the one the plan describes here.";
+    const posted = await postedChat(
+      [
+        { decisionId: "d1", decisionKey: "ownerPlanDecision:plan-deviation-1", whatHappened: first },
+        { decisionId: "d2", decisionKey: "ownerPlanDecision:plan-deviation-2", whatHappened: second },
+      ],
+      [],
+      () => {
+        const now = new Date().toISOString();
+        return [
+          anchorLine("d1", first, now),
+          anchorLine("d2", second, now),
+          {
+            role: "assistant",
+            text: `Apply Review completed with plan deviation(s): ${first}; ${second}. Decision card(s) raised for owner approval.`,
+            stage: "impl",
+            at: now,
+          },
+        ];
+      }
+    );
+    const timeline = posted.timeline as Array<{
+      type: string;
+      value: { whatHappened?: string; card?: { shortTitle?: string }; lines?: Array<{ text: string }> };
+    }>;
+    const cards = timeline.filter((item) => item.type === "decision");
+    assert.deepEqual(cards.map((item) => item.value.whatHappened), [first, second]);
+    assert.equal(cards[0]!.value.card?.shortTitle, "Plan deviation reported by round");
+    const elsewhere = JSON.stringify(timeline.filter((item) => item.type !== "decision"));
+    assert.doesNotMatch(elsewhere, /Step 24|Step 22/);
+    assert.match(elsewhere, /Apply Review completed · 2 decisions below/);
+    assert.deepEqual(posted.entries, []);
+  });
+
   void it("an unparsable createdAt with no anchoring message posts empty time labels", async () => {
     const time = await postedDecisionTimeFor({ createdAt: "not-a-date" });
     assert.deepEqual(time, { atLabel: "", atTitle: "" });
@@ -1024,7 +1117,7 @@ void describe("Chat With AI — WorkflowDecisionV1 rendering and dispatch", () =
       // your answer", "Decision needed", "Optional") wins; the fallback below is for a render that
       // predates it.
       const match = html.match(
-        /title\.textContent=(dcs\.headingText\|\|\(\(dcs\.isBlockingDecision!==false\)\?'Decision needed':'Optional'\));/
+        /const heading=(dcs\.headingText\|\|\(\(dcs\.isBlockingDecision!==false\)\?'Decision needed':'Optional'\));/
       );
       assert.ok(
         match,
@@ -1280,6 +1373,11 @@ void describe("Chat With AI — PART 4: rendered state is derived from persisted
       assert.ok(
         (posted.timeline ?? []).every((item) => item.type !== "message" || !/^(Started|Ended|Progress:)/.test(item.value.text ?? ""))
       );
+      // chat2: this stage's own status line is posted inside a collapsed row instead.
+      const grouped = (posted.timeline ?? []).flatMap((item) =>
+        item.type === "statusGroup" ? (item.value as unknown as { lines: Array<{ text: string }> }).lines : []
+      );
+      assert.ok(grouped.some((line) => line.text.startsWith("Recorded:")), JSON.stringify(posted.timeline));
     } finally {
       commandsObj._executeCommandOverride = originalCommand;
       notify.restore();
@@ -3358,7 +3456,7 @@ void describe("Chat With AI — PART 4: rendered state is derived from persisted
     }
   });
 
-  void it("omits activity and outcome entries from the transcript, keeps untyped ones", () => {
+  void it("draws status lines only inside status groups, and keeps untyped entries as conversation", () => {
     const provider = new ChatViewProvider(makeMemento());
     const fake = makeFakeWebviewView();
     try {
@@ -3366,8 +3464,8 @@ void describe("Chat With AI — PART 4: rendered state is derived from persisted
       const html = fake.view.webview.html;
       assert.match(
         html,
-        /item\.value\.kind==='activity'\|\|item\.value\.kind==='outcome'\)\{[^}]*continue;/,
-        "activity and outcome entries are machine status, not transcript turns"
+        /item\.type==='statusGroup'\)\{[^}]*renderStatusGroup\(item\.value\)/,
+        "the host posts status lines only as groups"
       );
       assert.equal(
         html.includes("activity-group"),

@@ -179,6 +179,11 @@ function runPanel(): PanelHarness {
     "send-btn",
     "send-reason",
     "stage-nav",
+    "chat-search",
+    "search-count",
+    "search-prev",
+    "search-next",
+    "open-cards",
   ]) {
     elements.set(id, makeElement("div", id));
   }
@@ -390,7 +395,7 @@ void describe("the chat panel's interaction and decision cards", () => {
     assert.equal(header.type, "button");
     assert.equal(header.getAttribute("aria-expanded"), "true");
     assert.ok(header.getAttribute("aria-controls"), "the header must point at its body");
-    assert.match(header.text(), /Decision needed: A round failed\. — needs your answer/);
+    assert.match(header.text(), /Decision needed: A round failed\. +· needs your answer/);
     const [body] = findByClass(panel.byId("messages"), "card-body");
     assert.equal(body?.id, header.getAttribute("aria-controls"));
     assert.equal(body?.hidden, false);
@@ -441,7 +446,7 @@ void describe("the chat panel's interaction and decision cards", () => {
       })
     );
     const root = panel.byId("messages");
-    assert.match(findByClass(root, "card-header")[0]?.text() ?? "", /Earlier card — details no longer kept/);
+    assert.match(findByClass(root, "card-header")[0]?.text() ?? "", /Earlier card +· details no longer kept/);
     assert.match(root.text(), /details are no longer kept/);
   });
 
@@ -624,6 +629,218 @@ void describe("the chat panel's interaction and decision cards", () => {
       assert.equal(time.title, "");
       assert.doesNotMatch(root.text(), /Invalid|NaN/);
     }
+  });
+
+  void it("shows the short title while expanded and the full one when collapsed, without repeating it in the body", () => {
+    const panel = runPanel();
+    const d = decision({
+      headingText: "Decision needed",
+      card: { ...cardOf("d1", "open", "needs your answer", true), shortTitle: "Decision needed" },
+    });
+    panel.post(timelineOf(d));
+    const root = panel.byId("messages");
+    const [header] = findByClass(root, "card-header");
+    const [title] = findByClass(root, "card-title");
+    assert.equal(title!.textContent, "Decision needed");
+    header!.listeners.get("click")![0]!({});
+    assert.equal(title!.textContent, "Decision needed: A round failed.");
+    assert.equal(findByClass(root, "interaction-title").length, 0, "the heading is not said twice");
+  });
+
+  // chat2 Steps 8 and 10 to 13: status rows, search and the Open cards filter.
+  const card = (cardId: string, state: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+    cardId,
+    kind: "decision",
+    title: `Card ${cardId}`,
+    state,
+    outcome: state,
+    expanded: state === "open",
+    ...extra,
+  });
+  const messages = (count: number): Record<string, unknown>[] =>
+    Array.from({ length: count }, (_, i) => ({
+      type: "message",
+      value: { role: "assistant", text: `reply number ${i}`, at: "2026-09-20T09:00:00.000Z", atLabel: "09:00" },
+    }));
+  const statusGroup = (): Record<string, unknown> => ({
+    type: "statusGroup",
+    value: {
+      id: "g:1",
+      summary: "Run Review 10:00 · failed: no output (2 lines)",
+      reason: "no output",
+      expanded: false,
+      lines: [
+        { id: "l:1", summary: "Started Run Review.", text: "Started Run Review.", atLabel: "10:00", atTitle: "", expandable: false, expanded: false },
+        { id: "l:2", summary: "Ended Run Review.", text: "Ended Run Review. The walrus detail.", atLabel: "10:01", atTitle: "", expandable: true, expanded: false },
+      ],
+    },
+  });
+  const type = (panel: PanelHarness, text: string): void => {
+    panel.byId("chat-search").value = text;
+    panel.byId("chat-search").listeners.get("input")![0]!({});
+  };
+  const press = (panel: PanelHarness, key: string, shiftKey = false): void =>
+    panel.byId("chat-search").listeners.get("keydown")![0]!({ key, shiftKey, preventDefault: () => undefined });
+  const click = (element: FakeElement): void => element.listeners.get("click")![0]!({});
+  const isHidden = (element: FakeElement | undefined): boolean => element?.hidden === true;
+  const toggles = (panel: PanelHarness): unknown[] =>
+    panel.outbound.filter((m) => /^toggle/.test((m as { type: string }).type));
+
+  void it("draws a status group as one collapsed button whose click posts toggleStatusRow", () => {
+    const panel = runPanel();
+    panel.post(stateMessage({ timeline: [statusGroup()] }));
+    const root = panel.byId("messages");
+    const [row] = findByClass(root, "status-row");
+    const [body] = findByClass(root, "status-lines");
+    assert.equal(row!.tagName, "BUTTON");
+    assert.equal(row!.getAttribute("aria-expanded"), "false");
+    assert.equal(row!.getAttribute("aria-controls"), body!.id);
+    assert.equal(row!.title, "no output");
+    assert.equal(body!.hidden, true);
+    click(row!);
+    assert.equal(body!.hidden, false);
+    assert.deepEqual(plain(panel.outbound.at(-1)), { type: "toggleStatusRow", id: "g:1", expanded: true });
+    const [line] = findByClass(root, "status-line-summary");
+    const full = findByClass(root, "status-full")[1]!;
+    assert.equal(full.hidden, true);
+    click(line!);
+    assert.equal(full.hidden, false);
+    assert.match(full.text(), /The walrus detail/);
+    assert.equal(findByClass(full, "msg-copy").length, 1);
+    assert.equal(findByClass(root, "status-line-summary").length, 1, "a line that fits its summary has no toggle");
+  });
+
+  void it("opens a collapsed status row for a match and closes it again when the search is cleared", () => {
+    const panel = runPanel();
+    panel.post(stateMessage({ timeline: [statusGroup()] }));
+    const root = panel.byId("messages");
+    type(panel, "WALRUS");
+    assert.equal(panel.byId("search-count").textContent, "1 of 1");
+    assert.equal(findByClass(root, "status-lines")[0]!.hidden, false);
+    assert.equal(findByClass(root, "status-full")[1]!.hidden, false);
+    press(panel, "Escape");
+    assert.equal(findByClass(root, "status-lines")[0]!.hidden, true);
+    assert.equal(findByClass(root, "status-full")[1]!.hidden, true);
+    assert.equal(panel.byId("search-count").textContent, "");
+    assert.deepEqual(toggles(panel), [], "search saves no expand choice");
+  });
+
+  void it("finds the one collapsed card among 200+ entries, opens it and scrolls to it", () => {
+    const panel = runPanel();
+    const target = decision({
+      decisionId: "d7",
+      whatHappened: "Two rounds added coordinator models.",
+      card: card("d7", "answered"),
+    });
+    panel.post(stateMessage({ timeline: [...messages(120), { type: "decision", value: target }, ...messages(100)] }));
+    scrollLog.length = 0;
+    type(panel, "coordinator");
+    assert.equal(panel.byId("search-count").textContent, "1 of 1");
+    assert.deepEqual(scrollLog, ["d7"]);
+    assert.equal(findByClass(panel.byId("messages"), "card-body")[0]!.hidden, false);
+  });
+
+  void it("moves through matches with Enter and Shift+Enter", () => {
+    const panel = runPanel();
+    panel.post(stateMessage({ timeline: messages(7) }));
+    type(panel, "reply number");
+    assert.equal(panel.byId("search-count").textContent, "1 of 7");
+    press(panel, "Enter");
+    assert.equal(panel.byId("search-count").textContent, "2 of 7");
+    press(panel, "Enter", true);
+    press(panel, "Enter", true);
+    assert.equal(panel.byId("search-count").textContent, "7 of 7");
+  });
+
+  const fourKinds = (): Record<string, unknown> =>
+    stateMessage({
+      timeline: [
+        ...messages(1),
+        { type: "decision", value: decision({ decisionId: "open-d", card: card("open-d", "open") }) },
+        { type: "decision", value: decision({ decisionId: "done-d", card: card("done-d", "answered") }) },
+        statusGroup(),
+        { type: "message", value: { role: "question", text: "Which file?", at: "2026-09-20T10:00:00.000Z", atLabel: "10:00", awaitingAnswer: true, card: card("open-q", "open") } },
+        { type: "message", value: { role: "question", text: "Old one?", at: "2026-09-20T09:00:00.000Z", atLabel: "09:00", card: card("done-q", "dismissed") } },
+      ],
+      interactions: [
+        interaction({ card: card("open-i", "open") }),
+        interaction({ interactionId: "i2", readOnly: true, card: card("done-i", "answered") }),
+      ],
+      openPlanItemsForms: [
+        { formId: "a", state: "open", items: [{ itemId: "1", itemText: "Pick me", occurrence: 1 }], card: card("open-f", "open") },
+        { formId: "b", state: "applied", readOnly: true, items: [{ itemId: "2", itemText: "Done", occurrence: 1 }], card: card("done-f", "answered") },
+      ],
+    });
+  const visibleCards = (panel: PanelHarness): string[] => {
+    const ids: string[] = [];
+    const visit = (element: FakeElement): void => {
+      if (isHidden(element)) return;
+      const id = element.getAttribute("data-card-id");
+      if (id !== null) ids.push(id);
+      element.children.forEach(visit);
+    };
+    visit(panel.byId("messages"));
+    visit(panel.byId("interaction"));
+    return ids;
+  };
+
+  void it("Open cards lists exactly the pending cards of all four kinds, and off restores everything", () => {
+    const panel = runPanel();
+    panel.post(fourKinds());
+    const button = panel.byId("open-cards");
+    assert.equal(button.textContent, "Open cards (4)");
+    assert.equal(button.disabled, false);
+    click(button);
+    assert.equal(button.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(visibleCards(panel), ["open-d", "open-q", "open-i", "open-f"]);
+    assert.ok(isHidden(panel.byId("messages").children[0]), "plain messages are hidden too");
+    type(panel, "Old one");
+    assert.equal(panel.byId("search-count").textContent, "No matches", "search covers only the open cards");
+    type(panel, "");
+    click(button);
+    assert.equal(visibleCards(panel).length, 8);
+    assert.ok(!isHidden(panel.byId("messages").children[0]));
+  });
+
+  void it("turns the filter off and disables it when the last card is answered", () => {
+    const panel = runPanel();
+    const open = decision({ card: card("d1", "open") });
+    panel.post(stateMessage({ timeline: [...messages(1), { type: "decision", value: open }] }));
+    click(panel.byId("open-cards"));
+    panel.post(stateMessage({ timeline: [...messages(1), { type: "decision", value: decision({ card: card("d1", "answered") }) }] }));
+    assert.equal(panel.byId("open-cards").textContent, "Open cards (0)");
+    assert.equal(panel.byId("open-cards").disabled, true);
+    assert.equal(panel.byId("open-cards").getAttribute("aria-pressed"), "false");
+    assert.ok(!isHidden(panel.byId("messages").children[0]));
+  });
+
+  void it("keeps the search across a repaint without scrolling or saving, keeps unconfirmed choices, and clears on a stage switch", () => {
+    const panel = runPanel();
+    const open = decision({ card: card("d1", "open") });
+    const collapsed = decision({ decisionId: "d2", whatHappened: "The walrus round.", card: card("d2", "answered") });
+    const paint = (): void =>
+      panel.post(stateMessage({ timeline: [{ type: "decision", value: open }, { type: "decision", value: collapsed }] }));
+    paint();
+    const radio = (): FakeElement => panel.byId("messages").querySelectorAll()[0]!;
+    Object.assign(radio(), { type: "radio" });
+    (radio() as unknown as { checked: boolean; name: string }).checked = true;
+    click(panel.byId("open-cards"));
+    click(panel.byId("open-cards"));
+    assert.equal((radio() as unknown as { checked: boolean }).checked, true, "filtering keeps the choice");
+    type(panel, "walrus");
+    scrollLog.length = 0;
+    paint();
+    assert.equal(panel.byId("chat-search").value, "walrus");
+    assert.equal(panel.byId("search-count").textContent, "1 of 1");
+    assert.deepEqual(scrollLog, []);
+    assert.deepEqual(toggles(panel), []);
+    const body = (): FakeElement => findByClass(panel.byId("messages"), "card-body")[1]!;
+    assert.equal(body().hidden, false);
+    press(panel, "Escape");
+    assert.equal(body().hidden, true);
+    type(panel, "walrus");
+    panel.post(stateMessage({ target: { kind: "task", canonicalId: "/w/t1", stage: "publish" }, timeline: [] }));
+    assert.equal(panel.byId("chat-search").value, "");
   });
 });
 

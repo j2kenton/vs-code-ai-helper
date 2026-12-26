@@ -2032,7 +2032,7 @@ async function postCommitPushChecksLineV1(resolvedTask: ResolvedTaskContext, tex
   try {
     await appendChatMessageV1(
       resolvedTask.taskFolderPath,
-      { role: "assistant", text, stage: "publish", at: new Date().toISOString() },
+      { role: "assistant", kind: "outcome", text, stage: "publish", at: new Date().toISOString() },
       resolvedTask.taskFolderPath
     );
   } catch {

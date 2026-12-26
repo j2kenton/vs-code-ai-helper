@@ -74,6 +74,7 @@ async function carryOutResolutionLockedV1(arg: ResolvePartialReviewScopeArgV1): 
   }
   await appendChatMessageV1(arg.taskFolderPath, {
     role: "assistant",
+    kind: "outcome",
     text:
       arg.action === "addAndRereview"
         ? `Added ${added < arg.missingFiles.length ? `${added} of the ${arg.missingFiles.length} changed files` : `${added} changed file(s)`} to this review's scope. Running the review again.`
@@ -110,6 +111,7 @@ export async function resolvePartialReviewScopeV1(
     });
     await appendChatMessageV1(arg.taskFolderPath, {
       role: "assistant",
+      kind: "outcome",
       text: "Your answer on the partial review scope is recorded. It is applied, and the review run again, as soon as the running round ends.",
       stage: arg.stage,
       at: new Date().toISOString(),

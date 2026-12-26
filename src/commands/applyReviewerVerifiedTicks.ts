@@ -1009,8 +1009,16 @@ async function postTicksChatLineV1(
   stage: TaskStage,
   text: string
 ): Promise<void> {
+  // A line that asks the owner to click something stays a full message; the rest is status.
+  const asksOwner = /click Fast Forward to continue|choose the card again/.test(text);
   try {
-    await appendChatMessageV1(taskFolderPath, { role: "assistant", text, stage, at: new Date().toISOString() });
+    await appendChatMessageV1(taskFolderPath, {
+      role: "assistant",
+      text,
+      stage,
+      at: new Date().toISOString(),
+      ...(asksOwner ? {} : { kind: "outcome" as const }),
+    });
   } catch {
     // The ticks themselves are already written (or kept); the chat line is best-effort.
   }

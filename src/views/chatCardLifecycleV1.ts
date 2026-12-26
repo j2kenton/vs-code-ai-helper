@@ -16,6 +16,8 @@ export interface ChatCardViewV1 {
   readonly cardId: string;
   readonly kind: ChatCardKindV1;
   readonly title: string;
+  /** The header while expanded, when the body already shows what `title` cuts short. */
+  readonly shortTitle?: string;
   readonly state: ChatCardStateV1;
   /** The one-line outcome: "needs your answer", "answered: Apply · 03:41", "dismissed · 03:41", … */
   readonly outcome: string;
@@ -71,7 +73,7 @@ export function cardOutcomeLineV1(
 
 /** The collapsed header line: title and outcome. */
 export function cardHeaderTextV1(view: Pick<ChatCardViewV1, "title" | "outcome">): string {
-  return `${view.title} — ${view.outcome}`;
+  return `${view.title} · ${view.outcome}`;
 }
 
 /** Map a stored decision's lifecycle state to the card state. */

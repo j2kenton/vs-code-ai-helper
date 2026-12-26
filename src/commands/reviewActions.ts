@@ -524,6 +524,7 @@ import {
   postOwnerOnlyBlockersCardV1,
   raiseOwnerDecisionCardsFromReviewV1,
   raisePlanDeviationCardsV1,
+  describePlanDeviationRoundEndV1,
   applyPlanDeviationAdviceV1,
   formatOpenPlanDeviationCardsV1,
 } from "./ownerPlanDecisionCommandV1";
@@ -6057,20 +6058,22 @@ async function routeReviewOutcomeV1(
           unbuiltStepsContradiction === undefined;
         const meetsThreshold = clearsWithoutScopeHold && !partialScopeHolds;
         if (partialScope && partialScopeHolds && clearsWithoutScopeHold) {
-          await appendChatMessageV1(folderUri.fsPath, {
-            role: "assistant",
-            text:
-              `${STAGE_DISPLAY_NAMES[targetStage]} scored ${score}/10, but ${partialScope.summary}. ` +
-              "The stage was not advanced; choose how to continue in the card below.",
-            stage: targetStage,
-            at: new Date().toISOString(),
-          }).catch(() => undefined);
-          await postPartialScopeDecisionV1({
+          const scopeCard = await postPartialScopeDecisionV1({
             taskFolderPath: folderUri.fsPath,
             stage: targetStage,
             scope: partialScope,
             score,
             threshold: autoAdvanceThreshold,
+          }).catch(() => undefined);
+          await appendChatMessageV1(folderUri.fsPath, {
+            role: "assistant",
+            // Without a waiting card this line is the only thing asking the owner, so it stays in full.
+            ...(scopeCard?.state === "pending" ? { kind: "outcome" as const } : {}),
+            text:
+              `${STAGE_DISPLAY_NAMES[targetStage]} scored ${score}/10, but ${partialScope.summary}. ` +
+              "The stage was not advanced; choose how to continue in the card below.",
+            stage: targetStage,
+            at: new Date().toISOString(),
           }).catch(() => undefined);
         }
         if (noTrackedFileSet) {
@@ -6250,7 +6253,11 @@ async function routeReviewOutcomeV1(
                   "assistant",
                   "Publish review passed — Commit & Push is next.",
                   targetStage,
-                  publishNudgeTarget
+                  publishNudgeTarget,
+                  false,
+                  undefined,
+                  undefined,
+                  "outcome"
                 );
               }
               NotificationRouter.showInformation(
@@ -7714,6 +7721,7 @@ export async function runReviewForFolder(
     if (runsForChange && !automatic) {
       await appendChatMessageV1(folderUri.fsPath, {
         role: "assistant",
+        kind: "activity",
         text: `The files are the same, but ${change.reason}, so it runs again.`,
         stage: targetStage,
         at: new Date().toISOString(),
@@ -8402,6 +8410,7 @@ export async function runReviewForFolder(
         if (fallbackLine) {
           await appendChatMessageV1(folderUri.fsPath, {
             role: "assistant",
+            kind: "outcome",
             text: fallbackLine,
             stage: targetStage,
             at: new Date().toISOString(),
@@ -11588,7 +11597,7 @@ export async function fastForwardReviewWithAI(
     if (resumeReReviewNotice !== undefined) {
       await appendChatMessageV1(
         resolved.folderUri.fsPath,
-        { role: "assistant", text: resumeReReviewNotice, stage: targetStage, at: new Date().toISOString() }
+        { role: "assistant", kind: "activity", text: resumeReReviewNotice, stage: targetStage, at: new Date().toISOString() }
       ).catch(() => undefined);
     }
     // No review has been run yet at this stage — run the initial review
@@ -11955,13 +11964,15 @@ export async function fastForwardReviewWithAI(
     } else {
       // No plain-language decision block to raise a card from: raise one card naming the blockers, and say
       // the same in chat so the stop is explained.
-      await postOwnerOnlyBlockersCardV1({
+      const blockersCard = await postOwnerOnlyBlockersCardV1({
         taskFolderPath: resolved.folderUri.fsPath,
         stage: targetStage,
         blockerDescriptions: initialDetailed.blockers.map((b) => b.description),
       }).catch(() => undefined);
       await appendChatMessageV1(resolved.folderUri.fsPath, {
         role: "assistant",
+        // Without a waiting card this line is the only thing asking the owner, so it stays in full.
+        ...(blockersCard?.state === "pending" ? { kind: "outcome" as const } : {}),
         text:
           "Fast Forward stopped: every blocker holding the score needs you, not another Apply Review. Blockers: " +
           initialDetailed.blockers.map((b) => b.description).join("; "),
@@ -18345,15 +18356,16 @@ async function executeImplementationRun(
     if (deviations.length > 0) {
       // `postRunReviewStage` is "impl" for an Implementation round and the review stage for an Apply Review
       // round, so the cards and the chat line land on the stage the round ran for.
-      await raisePlanDeviationCardsV1(folderUri.fsPath, postRunReviewStage, summary).catch(() => []);
-      const devProblems = deviations.map((d) => d.problem).join("; ");
+      const raised = await raisePlanDeviationCardsV1(folderUri.fsPath, postRunReviewStage, summary);
       const roundName = postRunReviewStage === "impl" ? "Implementation" : "Apply Review";
-      await appendChatMessageV1(folderUri.fsPath, {
-        role: "assistant",
-        text: `${roundName} completed with plan deviation(s): ${devProblems}. Decision card(s) raised for owner approval.`,
-        stage: postRunReviewStage,
-        at: new Date().toISOString(),
-      }).catch(() => undefined);
+      for (const line of describePlanDeviationRoundEndV1(roundName, raised)) {
+        await appendChatMessageV1(folderUri.fsPath, {
+          role: "assistant",
+          ...line,
+          stage: postRunReviewStage,
+          at: new Date().toISOString(),
+        }).catch(() => undefined);
+      }
     }
 
     // Auto-advance: a completed implementation proceeds to High-Level Code
@@ -19512,6 +19524,7 @@ export async function runImplementationWithAI(
         try {
           await appendChatMessageV1(resolved.folderUri.fsPath, {
             role: "assistant",
+            kind: "outcome",
             text:
               `_Automation redirected: an unattended Implementation dispatch was routed to ` +
               `${STAGE_DISPLAY_NAMES[autoDispatch.reviewStage]} → Apply Review instead, since ` +

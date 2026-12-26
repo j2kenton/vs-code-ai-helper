@@ -68,7 +68,7 @@ void describe("card outcome lines", () => {
   void it("joins title and outcome for the collapsed line", () => {
     assert.equal(
       cardHeaderTextV1({ title: "Apply 2 Reviewer-Verified Ticks", outcome: "needs your answer" }),
-      "Apply 2 Reviewer-Verified Ticks — needs your answer"
+      "Apply 2 Reviewer-Verified Ticks · needs your answer"
     );
   });
 });
