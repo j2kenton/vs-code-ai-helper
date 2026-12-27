@@ -1025,6 +1025,10 @@ export function notifyPendingWorkflowDecision(postedDecision: WorkflowDecisionV1
  * Global Assistant across window reloads. */
 const LAST_CHAT_TARGET_KEY = "vs-code-ai-helper.chatView.lastTarget";
 
+/** VS Code's own `$(search)` icon (@vscode/codicons), as an SVG because this panel's CSP loads no fonts. */
+const SEARCH_ICON_SVG =
+  '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M10.0195 10.7266C9.06578 11.5217 7.83875 12 6.5 12C3.46243 12 1 9.53757 1 6.5C1 3.46243 3.46243 1 6.5 1C9.53757 1 12 3.46243 12 6.5C12 7.83875 11.5217 9.06578 10.7266 10.0195L13.8535 13.1464C14.0488 13.3417 14.0488 13.6583 13.8535 13.8536C13.6583 14.0488 13.3417 14.0488 13.1464 13.8536L10.0195 10.7266ZM11 6.5C11 4.01472 8.98528 2 6.5 2C4.01472 2 2 4.01472 2 6.5C2 8.98528 4.01472 11 6.5 11C8.98528 11 11 8.98528 11 6.5Z"/></svg>';
+
 /** A workspace-scoped, persistent conversation surface for the active task.
  * Transcripts are persisted to `chat-v1.json` inside each task folder (see
  * chatHistoryStore.ts) so they travel with the task, with a lazy one-time
@@ -5333,12 +5337,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         #stage-nav .stage-nav-next { margin-left: auto; }
         /* The Tasks pane's "needs you" yellow (charts.yellow), so the two read as one signal. */
         #stage-nav button.stage-nav-attention { color: var(--vscode-charts-yellow); border-color: var(--vscode-charts-yellow); font-weight: bold; }
-        /* chat2: the search and Open cards row stays at the top while the chat scrolls. */
+        /* chat2: the Open cards (left) and search (right) row stays at the top while the chat scrolls. */
         :root { --ensemble-tools-height: 34px; }
         #chat-tools { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: var(--ensemble-space-1); height: var(--ensemble-tools-height); margin-bottom: var(--ensemble-space-2); background-color: var(--vscode-editor-background); }
-        #chat-search { flex: 1; min-width: 0; font-family: inherit; font-size: inherit; background-color: var(--vscode-input-background, var(--vscode-editor-background)); color: var(--vscode-input-foreground, var(--vscode-foreground)); border: var(--ensemble-border-width) solid var(--vscode-input-border, var(--vscode-widget-border)); border-radius: var(--ensemble-radius); padding: var(--ensemble-space-1); }
+        #chat-search-tools { flex: 1; display: flex; align-items: center; justify-content: flex-end; gap: var(--ensemble-space-1); }
+        #search-controls { flex: 1; display: flex; align-items: center; gap: var(--ensemble-space-1); }
+        #chat-search { flex: 1; width: 0; min-width: 0; font-family: inherit; font-size: inherit; background-color: var(--vscode-input-background, var(--vscode-editor-background)); color: var(--vscode-input-foreground, var(--vscode-foreground)); border: var(--ensemble-border-width) solid var(--vscode-input-border, var(--vscode-widget-border)); border-radius: var(--ensemble-radius); padding: var(--ensemble-space-1); }
         #search-count { font-size: 0.85em; color: var(--ensemble-muted-foreground); white-space: nowrap; }
         #chat-tools button { background-color: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: var(--ensemble-border-width) solid transparent; border-radius: var(--ensemble-radius); padding: var(--ensemble-space-1) var(--ensemble-space-2); cursor: pointer; white-space: nowrap; }
+        #chat-tools #search-controls button { flex: none; padding: var(--ensemble-space-1); }
+        /* A narrow pane has no room for both, so Open cards steps aside while the search is open. */
+        @media (max-width: 340px) { #chat-tools:has(#search-controls:not([hidden])) #open-cards { display: none; } }
+        /* Looks like the search icon in the Tasks and Notifications title bars. */
+        #chat-tools #search-toggle { display: inline-flex; flex: none; background-color: transparent; color: var(--vscode-icon-foreground, var(--vscode-foreground)); padding: var(--ensemble-space-1); }
+        #chat-tools #search-toggle:hover, #chat-tools #search-toggle[aria-expanded="true"] { background-color: var(--vscode-toolbar-hoverBackground); }
         #chat-tools button:disabled { color: var(--ensemble-disabled-foreground); cursor: default; }
         #chat-tools button[aria-pressed="true"] { border-color: var(--vscode-focusBorder); }
         #chat-tools button:focus-visible, #chat-search:focus { outline: var(--ensemble-focus-width) solid var(--vscode-focusBorder); outline-offset: var(--ensemble-border-width); }
@@ -5355,7 +5367,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       </style>
       </head><body>
       <div id="context" role="status">Loading chat…</div>
-      <div id="chat-tools" role="search"><input id="chat-search" type="text" aria-label="Search this chat" placeholder="Search this chat"><span id="search-count" role="status"></span><button type="button" id="search-prev" aria-label="Previous match" title="Previous match (Shift+Enter)">▲</button><button type="button" id="search-next" aria-label="Next match" title="Next match (Enter)">▼</button><button type="button" id="open-cards" aria-pressed="false" title="Show only the cards still waiting for your answer">Open cards (0)</button></div>
+      <div id="chat-tools"><button type="button" id="open-cards" aria-pressed="false" title="Show only the cards still waiting for your answer">Open cards (0)</button><div id="chat-search-tools" role="search"><div id="search-controls" hidden><input id="chat-search" type="text" aria-label="Search this chat" placeholder="Search this chat"><span id="search-count" role="status"></span><button type="button" id="search-prev" aria-label="Previous match" title="Previous match (Shift+Enter)">▲</button><button type="button" id="search-next" aria-label="Next match" title="Next match (Enter)">▼</button></div><button type="button" id="search-toggle" aria-label="Search this chat" aria-expanded="false" aria-controls="search-controls" title="Search this chat">${SEARCH_ICON_SVG}</button></div></div>
       <div id="messages" role="log" aria-live="polite" aria-label="Conversation"></div>
       <div id="interaction" role="form" aria-label="Question from the AI"></div>
       <div id="decisions" role="list" aria-label="Pending workflow decisions"></div>
@@ -5473,7 +5485,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       var seenCardIds={};
       // chat2: search and the Open cards filter. Nothing here is saved: a match opens what hides it only
       // while the search is on. The tool row is outside the repainted areas, so its text and focus stay.
-      var searchBox=document.getElementById('chat-search'), searchCount=document.getElementById('search-count'), searchPrev=document.getElementById('search-prev'), searchNext=document.getElementById('search-next'), openCardsBtn=document.getElementById('open-cards');
+      var searchBox=document.getElementById('chat-search'), searchCount=document.getElementById('search-count'), searchPrev=document.getElementById('search-prev'), searchNext=document.getElementById('search-next'), openCardsBtn=document.getElementById('open-cards'), searchControls=document.getElementById('search-controls'), searchToggle=document.getElementById('search-toggle');
       var searchables=[], matches=[], matchIndex=-1, searchOpened=[], openOnly=false;
       function textOf(node){
         let t=(node&&node.textContent)||'';
@@ -5521,11 +5533,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         // The question box has its own border, so it goes too when nothing in it is open.
         ic.hidden=openOnly&&Array.from(ic.children).every(kid=>kid.hidden);
       }
+      // The search icon opens and closes the search. Closing clears it, so no search stays on unseen.
+      function setSearchOpen(open){
+        searchControls.hidden=!open;
+        searchToggle.setAttribute('aria-expanded',open?'true':'false');
+        if(open){ searchBox.focus(); }
+        else { searchBox.value=''; restartSearch(); searchToggle.focus(); }
+      }
+      searchToggle.addEventListener('click',()=>setSearchOpen(searchControls.hidden));
       searchBox.addEventListener('input',restartSearch);
       searchBox.addEventListener('keydown',ev=>{
         if(ev.key==='Enter'){ ev.preventDefault(); stepMatch(ev.shiftKey?-1:1); }
-        else if(ev.key==='Escape'){ ev.preventDefault(); searchBox.value=''; restartSearch(); }
       });
+      for(const control of [searchBox,searchPrev,searchNext]){
+        control.addEventListener('keydown',ev=>{ if(ev.key==='Escape'){ ev.preventDefault(); setSearchOpen(false); } });
+      }
       searchPrev.addEventListener('click',()=>stepMatch(-1));
       searchNext.addEventListener('click',()=>stepMatch(1));
       openCardsBtn.addEventListener('click',()=>{ openOnly=!openOnly; applyOpenFilter(); restartSearch(); });
