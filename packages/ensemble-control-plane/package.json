@@ -13,9 +13,9 @@
   },
   "dependencies": {
     "@daytona/sdk": "^0.204.0",
-    "dockerode": "^4.0.9",
+    "dockerode": "^5.0.1",
     "e2b": "^2.68.0",
-    "shiki": "^4.6.1"
+    "shiki": "^4.8.2"
   },
   "devDependencies": {
     "@types/dockerode": "^3.3.34"
