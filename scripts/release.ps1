@@ -124,7 +124,8 @@ function TryParse-SemVer {
 
 function Get-NewestReleaseTag {
     # Newest vMAJOR.MINOR.PATCH tag by version order (vsce tags every publish).
-    $tags = @(& git tag --list "v*" --sort=-v:refname) | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' }
+    # @() around the whole pipeline: a single tag would otherwise be a string, and [0] its first letter.
+    $tags = @(& git tag --list "v*" --sort=-v:refname | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' })
     if ($tags.Count -eq 0) { return $null }
     return [string]$tags[0]
 }
