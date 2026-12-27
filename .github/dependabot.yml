@@ -10,6 +10,12 @@ updates:
     exclude-paths:
       - "apps/mobile/**"
     ignore:
+      # Major updates are done manually: they arrive as breaking-change PRs
+      # (often with failing previews) rather than routine bumps. Minor and
+      # patch updates still arrive, grouped. Remove this rule to resume
+      # automatic major-update PRs.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
       - dependency-name: "expo"
       - dependency-name: "expo-*"
       - dependency-name: "@expo/*"
@@ -37,3 +43,10 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # Major updates are done manually: they arrive as breaking-change PRs
+      # (often with failing previews) rather than routine bumps. Minor and
+      # patch updates still arrive, grouped. Remove this rule to resume
+      # automatic major-update PRs.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
