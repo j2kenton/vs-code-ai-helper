@@ -683,8 +683,8 @@ void describe("the chat panel's interaction and decision cards", () => {
     panel.byId("chat-search").value = text;
     panel.byId("chat-search").listeners.get("input")![0]!({});
   };
-  const press = (panel: PanelHarness, key: string, shiftKey = false): void =>
-    panel.byId("chat-search").listeners.get("keydown")![0]!({ key, shiftKey, preventDefault: () => undefined });
+  const press = (panel: PanelHarness, key: string, shiftKey = false, id = "chat-search"): void =>
+    panel.byId(id).listeners.get("keydown")!.forEach((handler) => handler({ key, shiftKey, preventDefault: () => undefined }));
   const click = (element: FakeElement): void => element.listeners.get("click")![0]!({});
   const isHidden = (element: FakeElement | undefined): boolean => element?.hidden === true;
   const toggles = (panel: PanelHarness): unknown[] =>
@@ -795,6 +795,7 @@ void describe("the chat panel's interaction and decision cards", () => {
     assert.ok(positions.every((at) => at >= 0));
     assert.deepEqual([...positions].sort((a, b) => a - b), positions);
     assert.match(row, /<div id="search-controls" hidden>/);
+    assert.match(panelHtml(), /\[hidden\] \{ display: none !important; \}/, "without this the flex controls ignore `hidden`");
     assert.match(
       row,
       /id="search-toggle" aria-label="Search this chat" aria-expanded="false" aria-controls="search-controls"[^>]*><svg [^>]*aria-hidden="true"/
@@ -810,7 +811,12 @@ void describe("the chat panel's interaction and decision cards", () => {
     const focused: string[] = [];
     box.focus = () => void focused.push("box");
     toggle.focus = () => void focused.push("icon");
-    const close = [(): void => click(toggle), (): void => press(panel, "Escape")];
+    const close = [
+      (): void => click(toggle),
+      (): void => press(panel, "Escape"),
+      (): void => press(panel, "Escape", false, "search-prev"),
+      (): void => press(panel, "Escape", false, "search-next"),
+    ];
     for (const closeSearch of close) {
       click(toggle);
       assert.equal(controls.hidden, false);
@@ -823,7 +829,7 @@ void describe("the chat panel's interaction and decision cards", () => {
       assert.equal(box.value, "");
       assert.equal(panel.byId("search-count").textContent, "");
     }
-    assert.deepEqual(focused, ["box", "icon", "box", "icon"]);
+    assert.deepEqual(focused, close.flatMap(() => ["box", "icon"]));
   });
 
   void it("Open cards lists exactly the pending cards of all four kinds, and off restores everything", () => {

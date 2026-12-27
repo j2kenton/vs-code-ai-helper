@@ -5340,13 +5340,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         /* chat2: the Open cards (left) and search (right) row stays at the top while the chat scrolls. */
         :root { --ensemble-tools-height: 34px; }
         #chat-tools { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: var(--ensemble-space-1); height: var(--ensemble-tools-height); margin-bottom: var(--ensemble-space-2); background-color: var(--vscode-editor-background); }
-        #chat-search-tools { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--ensemble-space-1); }
-        #search-controls { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--ensemble-space-1); }
-        #chat-search { flex: 1; min-width: 0; font-family: inherit; font-size: inherit; background-color: var(--vscode-input-background, var(--vscode-editor-background)); color: var(--vscode-input-foreground, var(--vscode-foreground)); border: var(--ensemble-border-width) solid var(--vscode-input-border, var(--vscode-widget-border)); border-radius: var(--ensemble-radius); padding: var(--ensemble-space-1); }
+        #chat-search-tools { flex: 1; display: flex; align-items: center; justify-content: flex-end; gap: var(--ensemble-space-1); }
+        #search-controls { flex: 1; display: flex; align-items: center; gap: var(--ensemble-space-1); }
+        #chat-search { flex: 1; width: 0; min-width: 0; font-family: inherit; font-size: inherit; background-color: var(--vscode-input-background, var(--vscode-editor-background)); color: var(--vscode-input-foreground, var(--vscode-foreground)); border: var(--ensemble-border-width) solid var(--vscode-input-border, var(--vscode-widget-border)); border-radius: var(--ensemble-radius); padding: var(--ensemble-space-1); }
         #search-count { font-size: 0.85em; color: var(--ensemble-muted-foreground); white-space: nowrap; }
         #chat-tools button { background-color: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: var(--ensemble-border-width) solid transparent; border-radius: var(--ensemble-radius); padding: var(--ensemble-space-1) var(--ensemble-space-2); cursor: pointer; white-space: nowrap; }
-        /* The arrows are narrow so that the search box keeps its room in a narrow pane. */
         #chat-tools #search-controls button { flex: none; padding: var(--ensemble-space-1); }
+        /* A narrow pane has no room for both, so Open cards steps aside while the search is open. */
+        @media (max-width: 340px) { #chat-tools:has(#search-controls:not([hidden])) #open-cards { display: none; } }
         /* Looks like the search icon in the Tasks and Notifications title bars. */
         #chat-tools #search-toggle { display: inline-flex; flex: none; background-color: transparent; color: var(--vscode-icon-foreground, var(--vscode-foreground)); padding: var(--ensemble-space-1); }
         #chat-tools #search-toggle:hover, #chat-tools #search-toggle[aria-expanded="true"] { background-color: var(--vscode-toolbar-hoverBackground); }
@@ -5543,8 +5544,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       searchBox.addEventListener('input',restartSearch);
       searchBox.addEventListener('keydown',ev=>{
         if(ev.key==='Enter'){ ev.preventDefault(); stepMatch(ev.shiftKey?-1:1); }
-        else if(ev.key==='Escape'){ ev.preventDefault(); setSearchOpen(false); }
       });
+      for(const control of [searchBox,searchPrev,searchNext]){
+        control.addEventListener('keydown',ev=>{ if(ev.key==='Escape'){ ev.preventDefault(); setSearchOpen(false); } });
+      }
       searchPrev.addEventListener('click',()=>stepMatch(-1));
       searchNext.addEventListener('click',()=>stepMatch(1));
       openCardsBtn.addEventListener('click',()=>{ openOnly=!openOnly; applyOpenFilter(); restartSearch(); });
