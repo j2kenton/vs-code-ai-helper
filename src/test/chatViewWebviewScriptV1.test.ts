@@ -184,6 +184,8 @@ function runPanel(): PanelHarness {
     "search-prev",
     "search-next",
     "open-cards",
+    "search-controls",
+    "search-toggle",
   ]) {
     elements.set(id, makeElement("div", id));
   }
@@ -191,6 +193,8 @@ function runPanel(): PanelHarness {
   // stub that starts everything empty hid a first-paint failure that leaves
   // the placeholder on screen (verification review, 2026-09-18).
   elements.get("context")!.textContent = "Loading chat…";
+  // Likewise the shipped search controls start hidden behind the search icon.
+  elements.get("search-controls")!.hidden = true;
   const windowListeners = new Map<string, ((event: unknown) => void)[]>();
   const outbound: unknown[] = [];
   const clipboardWrites: string[] = [];
@@ -783,6 +787,44 @@ void describe("the chat panel's interaction and decision cards", () => {
     visit(panel.byId("interaction"));
     return ids;
   };
+
+  void it("puts Open cards on the left and the search icon, with its hidden controls, on the right", () => {
+    const row = /<div id="chat-tools">.*/.exec(panelHtml())![0];
+    const order = ["open-cards", "chat-search", "search-count", "search-prev", "search-next", "search-toggle"];
+    const positions = order.map((id) => row.indexOf(`id="${id}"`));
+    assert.ok(positions.every((at) => at >= 0));
+    assert.deepEqual([...positions].sort((a, b) => a - b), positions);
+    assert.match(row, /<div id="search-controls" hidden>/);
+    assert.match(
+      row,
+      /id="search-toggle" aria-label="Search this chat" aria-expanded="false" aria-controls="search-controls"[^>]*><svg [^>]*aria-hidden="true"/
+    );
+  });
+
+  void it("opens the search from its icon, and closing it with the icon or Escape clears it", () => {
+    const panel = runPanel();
+    panel.post(stateMessage({ timeline: messages(7) }));
+    const toggle = panel.byId("search-toggle");
+    const controls = panel.byId("search-controls");
+    const box = panel.byId("chat-search");
+    const focused: string[] = [];
+    box.focus = () => void focused.push("box");
+    toggle.focus = () => void focused.push("icon");
+    const close = [(): void => click(toggle), (): void => press(panel, "Escape")];
+    for (const closeSearch of close) {
+      click(toggle);
+      assert.equal(controls.hidden, false);
+      assert.equal(toggle.getAttribute("aria-expanded"), "true");
+      type(panel, "reply number");
+      assert.equal(panel.byId("search-count").textContent, "1 of 7");
+      closeSearch();
+      assert.equal(controls.hidden, true);
+      assert.equal(toggle.getAttribute("aria-expanded"), "false");
+      assert.equal(box.value, "");
+      assert.equal(panel.byId("search-count").textContent, "");
+    }
+    assert.deepEqual(focused, ["box", "icon", "box", "icon"]);
+  });
 
   void it("Open cards lists exactly the pending cards of all four kinds, and off restores everything", () => {
     const panel = runPanel();
