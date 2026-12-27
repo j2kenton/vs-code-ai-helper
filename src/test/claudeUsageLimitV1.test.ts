@@ -121,6 +121,33 @@ void describe("Claude Code usage limits classified from the failure text alone",
     assert.equal(parseQuotaResetV1(weekly, new Date("2026-12-24T23:05:00.000Z")), undefined);
   });
 
+  void it("reads 'You've hit your limit' as a whole message, with a reset and saved progress", () => {
+    for (const text of [
+      "You've hit your limit",
+      "You’ve hit your limit · resets 1pm (Asia/Jerusalem)",
+      "You've hit your limit · resets Dec 30, 5pm (Asia/Jerusalem) · progress saved",
+      "You've hit your limit · progress saved",
+      "cliExit.1: Claude Code CLI failed: You've hit your limit",
+    ]) {
+      assert.equal(kindOfText(text), "quota", text);
+    }
+    const friendly = fail(editMode, "", "You've hit your limit · resets 1pm (Asia/Jerusalem) · progress saved");
+    assert.equal(kind(friendly), "quota");
+    assert.match(friendly.message, /Claude Code CLI's usage limit is used up; it resets 1pm \(Asia\/Jerusalem\)\./);
+  });
+
+  void it("does not read the unnamed form inside a longer text", () => {
+    for (const text of [
+      "Claude Code CLI failed: src/a.ts: You've hit your limit",
+      "Claude Code CLI failed: You've hit your limit of retries",
+    ]) {
+      assert.equal(kindOfText(text), "generic", text);
+    }
+    const friendly = fail(editMode, "", "Error: the build failed\nYou've hit your limit");
+    assert.equal(friendly.quotaSignal, false);
+    assert.equal(kind(friendly), "generic");
+  });
+
   void it("does not read words that are only quoted or followed by something else", () => {
     for (const text of [
       `Claude Code CLI failed: src/a.ts: "${LIMIT}"`,

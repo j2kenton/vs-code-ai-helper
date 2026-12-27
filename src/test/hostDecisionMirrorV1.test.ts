@@ -145,7 +145,11 @@ void describe("hostDecisionMirrorV1", () => {
     // The webview dereferences recommendation.kind unguarded; one bad card
     // aborted the render loop and took every later card with it.
     assert.equal(decodeMirroredDecisionV1({ ...base, recommendation: undefined }), undefined);
-    assert.equal(decodeMirroredDecisionV1({ ...base, recommendation: { kind: "option", optionId: "nope", reasoning: "x" } }), undefined);
+    // An unknown recommended option keeps the card: all its buttons, no recommendation.
+    const unknown = decodeMirroredDecisionV1({ ...base, recommendation: { kind: "option", optionId: "nope", reasoning: "x" } });
+    assert.equal(unknown?.options.length, base.options.length);
+    assert.equal(unknown?.recommendation.kind, "none");
+    assert.equal(decodeMirroredDecisionV1({ ...base, recommendation: { kind: "option", optionId: "advance" } }), undefined);
     assert.ok(decodeMirroredDecisionV1({ ...base, recommendation: { kind: "option", optionId: "advance", reasoning: "x" } }));
     assert.equal(decodeMirroredDecisionV1({ ...base, evidence: [null] }), undefined);
     assert.equal(decodeMirroredDecisionV1({ ...base, evidence: [{ label: "a" }] }), undefined);

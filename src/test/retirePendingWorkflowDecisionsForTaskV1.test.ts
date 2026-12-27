@@ -11,6 +11,7 @@
  */
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import * as vscode from "vscode";
@@ -194,6 +195,78 @@ void describe("retirePendingWorkflowDecisionsForTaskV1", () => {
     const source = fs.readFileSync(path.join(__dirname, "..", "..", "src", "commands", "planRevisionV1.ts"), "utf8");
     assert.match(source, /enterStageV1\(\s*folderUri,\s*sourceStage,\s*"plan"/);
     assert.match(source, /await runStageEntryPostCommitV1\(folderUri, entryResult\);/);
+  });
+
+  async function deviationAndOtherCard(name: string) {
+    const context = makeExtensionContext();
+    __extensionContextV1TestOnly.set(context);
+    contextActive = true;
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), `retire-${name}-`));
+    const store = new WorkflowDecisionStoreV1(context.workspaceState);
+    await store.post({ ...decisionInput("ownerPlanDecision:plan-deviation-11112222", folder), whatHappened: "Kept quotes." });
+    await store.post(decisionInput("otherCard", folder));
+    const id = (key: string) => `${key}-${folder}-id`;
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const chatStore = require("../utils/chatHistoryStore") as Record<string, unknown>;
+    const messages: Array<{ text: string; stage: string; decisionId?: string }> = [];
+    const move = async (to: "impl-high-review" | "publish") => {
+      const original = chatStore["appendChatMessageV1"];
+      chatStore["appendChatMessageV1"] = (_folder: string, message: (typeof messages)[number]) => {
+        messages.push(message);
+        return Promise.resolve();
+      };
+      try {
+        await runStageEntryPostCommitV1(vscode.Uri.file(folder), {
+          departedStage: "impl",
+          departedStageRetireBefore: new Date(Date.now() + 1000).toISOString(),
+          enteredStage: to,
+        });
+      } finally {
+        chatStore["appendChatMessageV1"] = original;
+      }
+    };
+    return {
+      store,
+      messages,
+      move,
+      deviation: () => store.get(id("ownerPlanDecision:plan-deviation-11112222"))!,
+      other: () => store.get(id("otherCard"))!,
+    };
+  }
+
+  void it("moves an open deviation card with the task between implementation stages, once", async () => {
+    const h = await deviationAndOtherCard("move");
+    const createdAt = h.deviation().createdAt;
+
+    await h.move("impl-high-review");
+    // The journal replay runs the same post-commit work again.
+    await h.move("impl-high-review");
+
+    assert.equal(h.deviation().state, "pending");
+    assert.equal(h.deviation().stage, "impl-high-review");
+    assert.equal(h.deviation().createdAt, createdAt);
+    const moved = h.messages.filter((m) => m.decisionId === h.deviation().decisionId);
+    assert.deepEqual(moved.map((m) => m.stage), ["impl-high-review"]);
+    assert.equal(h.other().state, "withdrawn", "another card of the stage being left is withdrawn");
+  });
+
+  void it("withdraws both cards on a move to Publish and names the deviation there", async () => {
+    const h = await deviationAndOtherCard("publish");
+
+    await h.move("publish");
+    await h.move("publish");
+
+    assert.equal(h.deviation().state, "withdrawn");
+    assert.equal(h.other().state, "withdrawn");
+    const named = h.messages.filter((m) => m.stage === "publish");
+    assert.deepEqual(named.map((m) => m.text), ['1 plan deviation went to Publish unanswered: "Kept quotes."']);
+  });
+
+  void it("the journal replay names the entered stage (source shape)", () => {
+    const source = fs.readFileSync(path.join(__dirname, "..", "..", "src", "utils", "stageEntryJournalV1.ts"), "utf8");
+    assert.match(source, /departedStage: departed\.from,[\s\S]{0,120}enteredStage: departed\.to/);
+    const entry = fs.readFileSync(path.join(__dirname, "..", "..", "src", "utils", "stageTransition.ts"), "utf8");
+    assert.match(entry, /departedStage: sourceStage,[\s\S]{0,120}enteredStage: destinationStage/);
   });
 
   void it("a same-stage entry (no departedStage) retires nothing", async () => {

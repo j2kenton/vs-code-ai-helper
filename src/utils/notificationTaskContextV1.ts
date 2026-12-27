@@ -138,9 +138,12 @@ export async function captureRaisedNoticesV1<T>(fn: () => Promise<T>): Promise<{
  */
 export function publishChecksDeclinedReasonV1(notices: readonly string[]): string {
   const lastNotice = notices[notices.length - 1];
-  return lastNotice !== undefined
-    ? `Publish Checks declined to start: ${lastNotice}`
-    : PUBLISH_CHECKS_NO_REASON_V1;
+  if (lastNotice === undefined) {
+    return PUBLISH_CHECKS_NO_REASON_V1;
+  }
+  return lastNotice.startsWith("Publish Checks were not started")
+    ? lastNotice
+    : `Publish Checks declined to start: ${lastNotice}`;
 }
 
 /** Shown when Publish Checks left no result and nothing stated or recorded why. */

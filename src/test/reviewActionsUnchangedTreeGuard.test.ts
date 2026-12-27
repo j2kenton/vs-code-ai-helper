@@ -2108,9 +2108,13 @@ void describe("runReviewForFolder — something besides the workspace changed si
 
   void it("an automatically started review uses its own log, not its earlier ledger row", async () => {
     const folderPath = await makeReviewedTask("automatic-start");
+    // Taken from the review's own finish time: a record later than it is ignored, so a clock reading races it.
+    const { reviewScoreHistory } = JSON.parse(fs.readFileSync(path.join(folderPath, "task-progress.json"), "utf8")) as {
+      reviewScoreHistory: [{ at: string }];
+    };
     fs.writeFileSync(
       path.join(folderPath, "review-inputs-v1.json"),
-      JSON.stringify({ "impl-high-review.md": { recordedAtMs: Date.now() - 40, digests: {} } })
+      JSON.stringify({ "impl-high-review.md": { recordedAtMs: Date.parse(reviewScoreHistory[0].at) - 40, digests: {} } })
     );
     editProgress(folderPath, {
       roundLedger: [{

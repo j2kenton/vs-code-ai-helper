@@ -69,7 +69,8 @@ const { execFileSync } = require("child_process");
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_PNPM_LOG, args.join(" ") + "\\n");
 if (args[1] === "vsce" && args[2] === "show") {
-  console.log(JSON.stringify({ versions: [{ version: process.env.FAKE_LATEST || "1.21.0" }] }));
+  const versions = (process.env.FAKE_VERSIONS || process.env.FAKE_LATEST || "1.21.0").split(",");
+  console.log(JSON.stringify({ versions: versions.map((version) => ({ version })) }));
 } else if (args[1] === "vsce" && args[2] === "publish") {
   if (process.env.FAKE_PUBLISH_FAILS) process.exit(1);
   if (!args.includes("--no-git-tag-version")) {
@@ -167,7 +168,7 @@ function scratchRelease(options: { workflowChanged: boolean; refused?: string })
     hasResult: () => fs.existsSync(resultPath),
     local: (...args: string[]) => git(repo, ...args),
     remote: (...args: string[]) => git(remote, ...args),
-    pnpmLog: () => fs.readFileSync(pnpmLog, "utf8"),
+    pnpmLog: () => (fs.existsSync(pnpmLog) ? fs.readFileSync(pnpmLog, "utf8") : ""),
     /** Runs the recorded commands in a second clone, after someone else has pushed to main. */
     finishElsewhere: (steps: string[]): void => {
       fs.rmSync(path.join(remote, "refused-refs"));
@@ -256,6 +257,37 @@ void describe("release.ps1", { skip: SKIP }, () => {
     assert.ok(output.replace(/\s+/g, "").includes("latestversionis1.22.0"), output);
     assert.equal(scratch.hasResult(), false);
     assert.doesNotMatch(scratch.pnpmLog(), /vsce publish/);
+  });
+
+  /** Windows PowerShell wraps a thrown message at the console width. */
+  const assertStoppedAsReleased = (
+    scratch: ReturnType<typeof scratchRelease>,
+    run: { code: number; output: string },
+    version: string
+  ): void => {
+    assert.equal(run.code, 1, run.output);
+    const said = run.output.replace(/\s+/g, "");
+    assert.ok(said.includes(`Version${version}isalreadyreleased`), run.output);
+    assert.ok(said.includes("Thisrundidnotpublishit"), run.output);
+    assert.equal(scratch.hasResult(), false);
+    assert.doesNotMatch(scratch.pnpmLog(), /vsce publish/);
+  };
+
+  void it("stops option 4 on a version the Marketplace lists below a newer one", LIMIT, async () => {
+    const scratch = scratchRelease({ workflowChanged: false });
+    assertStoppedAsReleased(scratch, await scratch.run("4", { FAKE_VERSIONS: "1.22.0,1.21.1,1.21.0" }), "1.21.1");
+  });
+
+  void it("stops option 4 on a tag that only the remote has", LIMIT, async () => {
+    const scratch = scratchRelease({ workflowChanged: false });
+    scratch.remote("tag", "v1.21.1", "main");
+    assertStoppedAsReleased(scratch, await scratch.run("4"), "1.21.1");
+  });
+
+  void it("stops option 6 before the promote when the pre-release tag is on the remote", LIMIT, async () => {
+    const scratch = scratchRelease({ workflowChanged: false });
+    scratch.remote("tag", "v1.23.0", "main");
+    assertStoppedAsReleased(scratch, await scratch.run("6"), "1.23.0");
   });
 
   void it("records the push steps of a failed publish for ship.ps1", LIMIT, async () => {
@@ -350,7 +382,7 @@ async function ship(state: string, exit: number, marketplace: { listedFrom?: num
     response.end(JSON.stringify({ results: [{ extensions: [{ versions: [{ version: listed ? "1.22.0" : "1.21.0" }] }] }] }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const stepsLeft = state === "published" ? ["git push origin v1.22.0"] : [];
+  const stepsLeft = state === "published" ? ["git fetch origin --tags", "git push origin v1.22.0"] : [];
   try {
     const run = await powershell(
       script,
@@ -374,8 +406,9 @@ void describe("ship.ps1", { skip: SKIP }, () => {
     assert.equal(run.code, 1, run.output);
     assert.equal(run.queries, 3);
     assert.ok(run.output.includes("1.22.0 is live."), run.output);
-    assert.ok(run.output.includes("1.22.0 is published; still to do: git push origin v1.22.0"), run.output);
-    assert.ok(run.summary.includes("1.22.0 is published; still to do:"), run.summary);
+    const onePerLine = /1\.22\.0 is published; still to do:\r?\n\r?\n {4}git fetch origin --tags\r?\n {4}git push origin v1\.22\.0\r?\n/;
+    assert.match(run.output, onePerLine);
+    assert.match(run.summary, onePerLine);
     assert.doesNotMatch(run.output, /was not published/);
   });
 

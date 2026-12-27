@@ -8,7 +8,7 @@ import * as vscode from "vscode";
 
 import { getPlanRevisionV1, normalizeChecklistItemTextV1 } from "../utils/implementationChecklist";
 import { loadMoveOnSummaryV1 } from "../utils/moveOnSummaryLoaderV1";
-import { buildMoveOnSummaryV1 } from "../utils/moveOnSummaryV1";
+import { buildMoveOnSummaryV1, classifyRoundItemNoteV1, stripMoveOnSummaryV1 } from "../utils/moveOnSummaryV1";
 import { safeRemoveDir } from "./testFsUtils";
 
 const built = Array.from({ length: 26 }, (_, index) => `Build part ${index}.`);
@@ -75,6 +75,144 @@ void describe("the move-on summary", () => {
     assert.equal(full.split("\n").length, 1);
     assert.match(full, /All 32 of 32 plan items are settled and the review read every changed file/);
     assert.doesNotMatch(buildMoveOnSummaryV1(facts) ?? "", /review read/);
+  });
+
+  /** v1f5's 12 open script-test items and the lines its last summary wrote about them. */
+  const recorded = fs
+    .readFileSync(
+      path.join(process.cwd(), "src", "test", "fixtures", "f6-2026-12-26", "v1f5-apply-review-summary.md"),
+      "utf8"
+    )
+    .split("\n")
+    .filter((line) => / — deferred — /.test(line));
+  const recordedItems = recorded.map((line) => line.replace(/^- /, "").split(" — deferred — ")[0]!);
+  const openPlan = (items: readonly string[]): string =>
+    ["<!-- ensemble:implementation-checklist -->", "- [x] Fix the script.", ...items.map((item) => `- [ ] ${item}`), ""].join(
+      "\n"
+    );
+  const checklist = (...lines: string[]): string => `## Plan Item Checklist\n\n${lines.join("\n")}\n`;
+
+  async function loaded(plan: string, files: Record<string, string>): Promise<string> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-move-on-notes-"));
+    fs.mkdirSync(path.join(dir, "runs"));
+    fs.writeFileSync(path.join(dir, "plan-final.md"), plan, "utf8");
+    for (const [name, text] of Object.entries(files)) {
+      fs.writeFileSync(path.join(dir, name), text, "utf8");
+    }
+    const target = vscode.workspace.fs as unknown as Record<string, unknown>;
+    const readFile = target.readFile;
+    target.readFile = (uri: vscode.Uri): Promise<Uint8Array> => fs.promises.readFile(uri.fsPath);
+    try {
+      return (await loadMoveOnSummaryV1(vscode.Uri.file(dir), { recommended: true, why, stage: "impl-high-review" })) ?? "";
+    } finally {
+      target.readFile = readFile;
+      safeRemoveDir(dir);
+    }
+  }
+
+  const assertWrittenNotUnbuilt = (summary: string): void => {
+    assert.match(summary, /- Written, but needs something this machine doesn't have \(12\): /);
+    assert.match(summary, /needs Windows/);
+    assert.doesNotMatch(summary, /- Not built|Implementation round builds|ships unbuilt/);
+    assert.match(summary, /written items are proven where their tests can run/);
+  };
+
+  void it("does not call v1f5's 12 written items unbuilt", async () => {
+    assert.equal(recordedItems.length, 12);
+    assertWrittenNotUnbuilt(await loaded(openPlan(recordedItems), { "impl-summary.md": checklist(...recorded) }));
+  });
+
+  void it("finds the notes in an earlier log when the last summary only says nothing changed", async () => {
+    assertWrittenNotUnbuilt(
+      await loaded(openPlan(recordedItems), {
+        "impl-summary.md": checklist("All other items are unchanged."),
+        "runs/007-claude-cli-impl.md": checklist(...recorded),
+      })
+    );
+  });
+
+  void it("lets a newer 'not built' note win, and passes over 'not reached'", async () => {
+    const plan = openPlan(["Wire the button.", "Wire the menu."]);
+    const summary = await loaded(plan, {
+      "impl-summary.md": checklist("- Wire the button. — deferred — not built after all"),
+      "runs/009-claude-cli-impl.md": checklist("- Wire the menu. — not reached — ran out of time"),
+      "runs/004-claude-cli-impl.md": checklist(
+        "- Wire the button. — deferred — written, needs Windows",
+        "- Wire the menu. — deferred — written, needs Windows"
+      ),
+    });
+    assert.match(summary, /- Not built \(1\): "Wire the button\."/);
+    assert.match(summary, /this machine doesn't have \(1\): "Wire the menu\./);
+  });
+
+  void it("reads 'still to be built' as not built", () => {
+    for (const [status, note] of [
+      // Recorded in v1's round logs.
+      ["not reached", "settlement remains to be built."],
+      ["not reached", "diagnostic remains to be built."],
+      ["not reached", "only the interruption-persistence part exists; the lifecycle work isn't built."],
+      ["deferred", "it wasn't written"],
+      ["deferred", "the card hasn’t been implemented"],
+      ["deferred", "has not been built"],
+      ["deferred", "nothing was built"],
+      ["deferred", "still to be written"],
+      ["deferred", "will be implemented next round"],
+      ["deferred", "yet to build"],
+    ] as const) {
+      assert.equal(classifyRoundItemNoteV1(status, note), false, note);
+    }
+  });
+
+  void it("does not read a 'built' about something else as this item built", () => {
+    for (const [status, note] of [
+      ["not reached", "needs Step 5 built first"],
+      ["not reached", "the helper it uses was built this round"],
+      ["deferred", "needs Step 5 built first"],
+      ["deferred", "blocked until the store method is implemented"],
+    ] as const) {
+      assert.equal(classifyRoundItemNoteV1(status, note), undefined, `${status}: ${note}`);
+    }
+    for (const note of ["written, needs Windows", "needs Windows — the test is written", "Written, never run"]) {
+      assert.equal(classifyRoundItemNoteV1("deferred", note), true, note);
+    }
+    assert.equal(classifyRoundItemNoteV1("done", "the test asserts nothing is written to be read back"), true);
+  });
+
+  void it("reads a done line that quotes or describes unbuilt work as built", () => {
+    for (const note of ["no longer calls written work unbuilt", "keeps 'Not built' for untouched items"]) {
+      assert.equal(classifyRoundItemNoteV1("done", note), true, note);
+    }
+    assert.equal(classifyRoundItemNoteV1("done", "the Windows test isn't there and is not written"), false);
+  });
+
+  void it("does not call a needed test report or earlier step something the machine lacks", async () => {
+    for (const need of ["needs a passing test report", "needs Step 5 first"]) {
+      const summary = await loaded(openPlan(["Wire the button."]), {
+        "impl-summary.md": checklist(`- Wire the button. — deferred — written, ${need}`),
+      });
+      assert.doesNotMatch(summary, /this machine doesn't have/, need);
+      assert.match(summary, /- Not ticked: not built, or not yet proven \(1\)/, need);
+    }
+  });
+
+  void it("keeps work a later line says remains to be built under 'Not built'", async () => {
+    const summary = await loaded(openPlan(["Wire the lock."]), {
+      "impl-summary.md": checklist("- Wire the lock. — not reached — settlement remains to be built."),
+    });
+    assert.match(summary, /- Not built \(1\): "Wire the lock\."/);
+    assert.match(summary, /Implementation round builds/);
+  });
+
+  void it("still shows an untouched item as not built, with the same settled count", async () => {
+    const plan = openPlan(["Wire the button.", "Wire the menu."]);
+    const without = buildMoveOnSummaryV1({ planOfRecord: plan, recommended: true, why }) ?? "";
+    const withNotes = await loaded(plan, {
+      "impl-summary.md": checklist("- Wire the button. — deferred — written, waiting on a review"),
+    });
+    assert.match(withNotes, /- Not built \(1\): "Wire the menu\."/);
+    assert.match(withNotes, /- Not ticked: not built, or not yet proven \(1\): "Wire the button\."/);
+    assert.equal(withNotes.split("\n")[0], without.split("\n")[0]);
+    assert.equal(stripMoveOnSummaryV1(`${withNotes}\n\nThe card's own text.`), "The card's own text.");
   });
 
   void it("says nothing at a planning stage, where plan-final.md is a rolled-back leftover", async () => {

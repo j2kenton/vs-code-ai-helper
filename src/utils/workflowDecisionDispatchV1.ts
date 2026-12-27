@@ -40,7 +40,8 @@ import {
   releaseAwaitedWaiterV1,
 } from "./awaitedDecisionWaitersV1";
 import { HandoffGatingV1 } from "../types/handoffGuidanceV1";
-import type { TaskStage } from "../types/taskProgress";
+import { IMPL_REVIEW_STAGES, type TaskStage } from "../types/taskProgress";
+import { describePlanDeviationV1 } from "./reviewReadiness";
 import { ChatTarget, notifyPendingWorkflowDecision } from "../views/chatView";
 import { revealChatForOwnerCardV1 } from "../views/chatRevealV1";
 import * as nodeFs from "node:fs";
@@ -670,6 +671,8 @@ export async function retirePendingWorkflowDecisionsForTaskV1(
     readonly stage?: TaskStage;
     /** Retire only decisions raised at or before this instant (ISO), so one raised after it survives. */
     readonly raisedAtOrBefore?: string;
+    /** The stage being entered: open plan-deviation cards move with the task between implementation stages. */
+    readonly enteredStage?: TaskStage;
   }
 ): Promise<void> {
   // bugs3 Step 8: owner-evidence and every other question card is retired with
@@ -696,10 +699,31 @@ export async function retirePendingWorkflowDecisionsForTaskV1(
       (filter?.stage === undefined || decision.stage === filter.stage) &&
       (cutoff === undefined || Number.isNaN(cutoff) || Date.parse(decision.createdAt) <= cutoff)
   );
+  const entered = filter?.enteredStage;
+  const isImplStage = (stage: TaskStage | undefined): boolean =>
+    stage === "impl" || (stage !== undefined && IMPL_REVIEW_STAGES.includes(stage));
+  const unanswered: string[] = [];
   for (const decision of matches) {
+    const isDeviation = decision.decisionKey.startsWith("ownerPlanDecision:plan-deviation-");
     try {
+      if (isDeviation && entered !== undefined && isImplStage(entered) && isImplStage(filter?.stage)) {
+        if (await store.setPendingStage(decision.decisionId, entered)) {
+          await appendChatMessageV1(target.taskFolderPath, {
+            role: "assistant",
+            text: `Still waiting for your decision: ${decision.whatHappened}`,
+            stage: entered,
+            at: new Date().toISOString(),
+            kind: "decision",
+            decisionId: decision.decisionId,
+          }, target.canonicalId).catch(() => undefined);
+        }
+        continue;
+      }
       const result = await store.withdraw(decision.decisionId, reason);
       if (result.kind === "withdrawn") {
+        if (isDeviation && entered === "publish") {
+          unanswered.push(describePlanDeviationV1(decision.whatHappened));
+        }
         await appendChatMessageV1(target.taskFolderPath, {
           role: "assistant",
           text: `Withdrawn: ${reason}`,
@@ -712,6 +736,19 @@ export async function retirePendingWorkflowDecisionsForTaskV1(
     } catch (err) {
       console.error(`Failed to retire workflow decision "${decision.decisionId}"`, err);
     }
+  }
+  if (unanswered.length > 0) {
+    const text =
+      `${unanswered.length} plan deviation${unanswered.length === 1 ? "" : "s"} went to Publish unanswered: ` +
+      unanswered.map((name) => `"${name}"`).join("; ");
+    await appendChatMessageV1(target.taskFolderPath, {
+      role: "assistant",
+      text,
+      stage: "publish",
+      at: new Date().toISOString(),
+      kind: "outcome",
+    }, target.canonicalId).catch(() => undefined);
+    void logChatStatusToNotificationsV1(target.taskFolderPath, text, "publish");
   }
 }
 

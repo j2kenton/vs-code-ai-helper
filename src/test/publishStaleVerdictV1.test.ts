@@ -8,6 +8,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
+import * as vscode from "vscode";
+import { executeOwnerPlanDecisionLockedV1 } from "../commands/ownerPlanDecisionCommandV1";
 import { buildStalePublishTextV1, findStalePublishVerdictV1 } from "../utils/publishStaleVerdictV1";
 import { recordReviewInputsV1 } from "../utils/reviewInputsChangedV1";
 
@@ -33,6 +35,105 @@ async function recordThenFinish(dir: string, review: string): Promise<void> {
 
 const WITH_CHILDREN =
   "- [x] Retire the old bucket policy.\n  - [ ] Add the deny-delete fix.\n  - [ ] Add the alarm-flapping fix.\n- [x] Other item.\n";
+
+type AnswerArgs = Parameters<typeof executeOwnerPlanDecisionLockedV1>[0];
+
+void describe("f6 item 9: recorded approvals do not make the review out of date", () => {
+  const A = "plan-deviation-72dbbfad";
+  const B = "plan-deviation-152185bb";
+  const review = `Readiness: 7/10\n\n## Plan deviation advice\n\n- ${A}: approve - ok\n- ${B}: approve - ok\n`;
+
+  async function reviewed(text = review): Promise<{ dir: string; answer: (id: string, over?: Partial<AnswerArgs>) => Promise<void> }> {
+    const { dir, low } = taskFolder();
+    fs.writeFileSync(low, text);
+    fs.writeFileSync(
+      path.join(dir, "task-progress.json"),
+      JSON.stringify({
+        taskFolder: path.basename(dir),
+        currentStage: "impl-low-review",
+        status: "active",
+        createdAt: "2026-12-26T00:00:00.000Z",
+        updatedAt: "2026-12-26T00:00:00.000Z",
+      })
+    );
+    await recordThenFinish(dir, low);
+    const answer = async (id: string, over: Partial<AnswerArgs> = {}): Promise<void> => {
+      const fsApi = vscode.workspace.fs as unknown as { readFile: unknown };
+      const original = fsApi.readFile;
+      fsApi.readFile = async (uri: vscode.Uri): Promise<Uint8Array> =>
+        new Uint8Array(await fs.promises.readFile(uri.fsPath));
+      try {
+        await executeOwnerPlanDecisionLockedV1({
+          taskFolderPath: dir,
+          stage: "impl-low-review",
+          blockerId: id,
+          optionId: "approve-the-deviation",
+          optionLabel: "Approve the deviation",
+          approving: true,
+          ...over,
+        });
+      } finally {
+        fsApi.readFile = original;
+      }
+    };
+    return { dir, answer };
+  }
+
+  const edit = (dir: string): void => fs.appendFileSync(path.join(dir, "plan-final.md"), "\n- [ ] A hand edit.\n");
+  const staleNames = async (dir: string): Promise<string[]> =>
+    (await findStalePublishVerdictV1(dir))?.stale.map((entry) => entry.name) ?? [];
+
+  void it("two approvals raise no card", async () => {
+    const { dir, answer } = await reviewed();
+    await answer(A);
+    await answer(B);
+    assert.match(fs.readFileSync(path.join(dir, "plan-final.md"), "utf8"), /## Owner Decisions/);
+    assert.deepEqual(await staleNames(dir), []);
+  });
+
+  void it("two approvals plus a hand edit before, between or after them raise the card", async () => {
+    for (const at of [0, 1, 2]) {
+      const { dir, answer } = await reviewed();
+      if (at === 0) edit(dir);
+      await answer(A);
+      if (at === 1) edit(dir);
+      await answer(B);
+      if (at === 2) edit(dir);
+      assert.deepEqual(await staleNames(dir), ["plan-final.md"], `edit at ${at}`);
+    }
+  });
+
+  void it("a rejecting, unidentified or excluding answer raises the card", async () => {
+    const cases: Array<[string, string, Partial<AnswerArgs>]> = [
+      ["Keep the plan", A, { optionId: "keep-the-plan", optionLabel: "Keep the plan", rejects: true, approving: undefined }],
+      ["Remove the extra row", A, { optionId: "remove-the-extra-row", optionLabel: "Remove the extra row", approving: undefined }],
+      [
+        "built-in reject, unmarked",
+        A,
+        { optionId: "reject", optionLabel: "Reject and require implementation as planned", approving: undefined },
+      ],
+      ["excluded item", "my-block", { planAction: { kind: "exclude", items: ["Other item."] }, approving: undefined }],
+    ];
+    for (const [name, id, over] of cases) {
+      const { dir, answer } = await reviewed(`${review}\n## Owner decisions needed\n\n### my-block\nProblem: x\n`);
+      await answer(id, over);
+      assert.deepEqual(await staleNames(dir), ["plan-final.md"], name);
+    }
+  });
+
+  void it("an approval on a card the review only mentions in passing raises the card", async () => {
+    const { dir, answer } = await reviewed(`Readiness: 7/10\n\nThe card ${A} is still open.\n`);
+    await answer(A);
+    assert.deepEqual(await staleNames(dir), ["plan-final.md"]);
+  });
+
+  void it("a task.md edit still raises the card", async () => {
+    const { dir, answer } = await reviewed();
+    await answer(A);
+    fs.writeFileSync(path.join(dir, "task.md"), "changed");
+    assert.deepEqual(await staleNames(dir), ["task.md"]);
+  });
+});
 
 void describe("findStalePublishVerdictV1 (bugs4 item 29, Publish entry)", () => {
   void it("a 9/10 Low-Level review, then children added to plan-final.md: Publish sees a stale verdict naming plan-final.md", async () => {

@@ -140,7 +140,9 @@ function decodeOption(value: unknown): value is WorkflowDecisionV1["options"][nu
  * and aborts the loop, taking every card after it with it — so it is
  * validated here, not hoped for (verification review, 2026-09-17).
  */
-function decodeRecommendation(value: unknown, optionIds: ReadonlySet<string>): boolean {
+// An option id the card does not have is accepted: the normalizer turns it into "no recommendation", so the card
+// is still shown with all its buttons.
+function decodeRecommendation(value: unknown): boolean {
   if (typeof value !== "object" || value === null) {
     return false;
   }
@@ -151,7 +153,7 @@ function decodeRecommendation(value: unknown, optionIds: ReadonlySet<string>): b
   if (recommendation.kind === "none") {
     return true;
   }
-  return recommendation.kind === "option" && isNonEmptyString(recommendation.optionId) && optionIds.has(recommendation.optionId);
+  return recommendation.kind === "option" && isNonEmptyString(recommendation.optionId);
 }
 
 function decodeEvidence(value: unknown): boolean {
@@ -187,7 +189,6 @@ export function decodeMirroredDecisionV1(
   if (!Array.isArray(options) || options.length === 0 || !options.every(decodeOption)) {
     return undefined;
   }
-  const optionIds = new Set(options.map((option) => (option as { optionId: string }).optionId));
   const ok =
     isNonEmptyString(decision.decisionId) &&
     isNonEmptyString(decision.decisionKey) &&
@@ -198,7 +199,7 @@ export function decodeMirroredDecisionV1(
     isNonEmptyString(decision.createdAt) &&
     typeof decision.whatHappened === "string" &&
     typeof decision.whyUserNeeded === "string" &&
-    decodeRecommendation(decision.recommendation, optionIds) &&
+    decodeRecommendation(decision.recommendation) &&
     (decision.evidence === undefined || decodeEvidence(decision.evidence)) &&
     (decision.gating === undefined || (typeof decision.gating === "object" && decision.gating !== null));
   // The mirror applies the same normalizer the local store's `all()` does

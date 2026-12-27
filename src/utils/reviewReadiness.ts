@@ -1656,6 +1656,67 @@ export interface ParsedOwnerDecisionBlockV1 {
   readonly rawContent: string;
   /** One short line naming what was approved or rejected (plan deviations). */
   readonly description?: string;
+  /** The deviation was listed under a lead-in that points at earlier rounds. */
+  readonly carriedOver?: boolean;
+  /** What the reviewer recommended, when it names no option of this block. */
+  readonly unmatchedRecommendation?: string;
+}
+
+/**
+ * A "None" opening for an owner-decisions block that names no decision. A bare singular "No decision" counts only
+ * when the sentence ends there or goes on as "beyond" or "needed": "No decision is recorded for step 6, so choose"
+ * asks for one. "Nothing is needed" is limited the same way.
+ */
+const NO_OWNER_DECISION_OPENING_RE_V1 =
+  /^\s*(?:[-*]\s+)?[_*]*(?:none|n\/a|nothing(?=\s*(?:[.,;:!—–]|$)|\s+(?:new|further|else|more|beyond|to\s+decide|needs)\b|\s+(?:is\s+)?(?:needed|required)(?=[_*]*\s*(?:[.,;:!(—–-]|$)|\s+from\s+(?:you|the\s+owner)\b))|no\s+(?:new\s+ones|(?:(?:new|further|other|additional)\s+)?owner\s+decisions?|(?:new|further|other|additional)\s+decisions?|decisions|decision(?=[_*]*\s*(?:[.,;:!(—–-]|$)|\s+(?:(?:is\s+)?(?:beyond|needed|required|outstanding|pending)|here|(?:this|in\s+this|from\s+this)\s+(?:round|review))\b)))\b/i;
+
+function isNoOwnerDecisionStatementV1(body: string): boolean {
+  const text = body.trim().replace(/\*\*|__/g, "");
+  if (!NO_OWNER_DECISION_OPENING_RE_V1.test(text) || /^[-*_\s]*none\s+of\b/i.test(text) || text.includes("?")) {
+    return false;
+  }
+  const first = /^[\s\S]*?(?:[.!](?=\s|$)|$)/.exec(text)?.[0] ?? text;
+  return !/\b(?:but|however|except)\b/i.test(first) && !/^\s*(?:but|however|except)\b/i.test(text.slice(first.length));
+}
+
+/**
+ * The option a `Recommendation:` line names. The name ends at a dash, colon or full stop, and also at a comma,
+ * a semicolon or "because" (the longer reading is tried first). A shortened name must fit exactly one option,
+ * and a condition after the name ("but", "only", "if", …) means nothing is recommended.
+ */
+function matchRecommendedOptionV1(
+  recText: string,
+  options: readonly ParsedOwnerDecisionOptionV1[]
+): { readonly optionId: string; readonly reason: string } | "conditional" | undefined {
+  const strong = /^(.+?)(?:\s+[—–-]\s+|:\s+|\.\s|$)/.exec(recText);
+  const lead = strong?.[1] ?? recText;
+  const readings = [{ name: lead, end: strong?.[0].length ?? recText.length }];
+  const cuts = [...lead.matchAll(/[,;]|\s+because\b/gi)].map((m) => m.index ?? 0).sort((a, b) => b - a);
+  for (const cut of cuts) {
+    readings.push({ name: lead.slice(0, cut), end: cut });
+  }
+  for (const { name, end } of readings) {
+    const key = slugOwnerDecisionTextV1(name);
+    if (!key) {
+      continue;
+    }
+    let hit =
+      options.find((o) => slugOwnerDecisionTextV1(o.id) === key) ??
+      options.find((o) => slugOwnerDecisionTextV1(o.label) === key);
+    if (!hit && key.length >= 3) {
+      const shortened = options.filter((o) => slugOwnerDecisionTextV1(o.label).startsWith(key));
+      hit = shortened.length === 1 ? shortened[0] : undefined;
+    }
+    if (!hit) {
+      continue;
+    }
+    const after = recText.slice(end).replace(/^[\s,;:.—–-]+/, "");
+    if (/^(?:but|only|if|unless|except)\b/i.test(after)) {
+      return "conditional";
+    }
+    return { optionId: hit.id, reason: after.trim() || recText };
+  }
+  return undefined;
 }
 
 type OwnerDecisionFieldV1 = "id" | "purpose" | "problem" | "options" | "recommendation" | "planItems" | "technical";
@@ -1853,6 +1914,9 @@ export function parseOwnerDecisionsNeededV1(content: string): readonly ParsedOwn
         fields.set(current, [...(fields.get(current) ?? []), line]);
       }
     }
+    if (fields.size === 0 && isNoOwnerDecisionStatementV1(body)) {
+      return;
+    }
     const joined = (field: OwnerDecisionFieldV1): string =>
       (fields.get(field) ?? []).map((l) => l.trim()).join(" ").trim();
 
@@ -1899,26 +1963,22 @@ export function parseOwnerDecisionsNeededV1(content: string): readonly ParsedOwn
           id: "reject",
           label: "Reject and require implementation as planned",
           consequence: "Rejects this choice and requires the plan to be implemented as originally approved.",
+          rejects: true,
         }
       );
     }
 
     // The recommendation names an option by id or label; resolve it so the card never points at nothing.
     let recommendation: ParsedOwnerDecisionBlockV1["recommendation"];
+    let unmatchedRecommendation: string | undefined;
     const recText = joined("recommendation");
-    if (recText) {
-      const lead = /^(.+?)(?:\s+[—–-]\s+|:\s+|\.\s|$)/.exec(recText);
-      const leadKey = slugOwnerDecisionTextV1(lead?.[1] ?? recText);
-      const reason = (lead ? recText.slice(lead[0].length) : "").trim() || recText;
-      const hit =
-        options.find((o) => slugOwnerDecisionTextV1(o.id) === leadKey) ??
-        options.find((o) => leadKey.length >= 3 && slugOwnerDecisionTextV1(o.label).startsWith(leadKey));
-      if (hit) {
-        recommendation = { optionId: hit.id, reason };
-      }
-    }
-    if (!recommendation && markerRecommendedId) {
+    const match = recText ? matchRecommendedOptionV1(recText, options) : undefined;
+    if (match && match !== "conditional") {
+      recommendation = match;
+    } else if (markerRecommendedId && match !== "conditional") {
       recommendation = { optionId: markerRecommendedId, reason: "Marked as recommended by the reviewer." };
+    } else if (recText) {
+      unmatchedRecommendation = recText;
     }
 
     const technicalDetails = (fields.get("technical") ?? []).join("\n").trim();
@@ -1928,6 +1988,7 @@ export function parseOwnerDecisionsNeededV1(content: string): readonly ParsedOwn
       problem: joined("problem") || body.trim().slice(0, 300),
       options,
       ...(recommendation ? { recommendation } : {}),
+      ...(unmatchedRecommendation ? { unmatchedRecommendation } : {}),
       ...(technicalDetails ? { technicalDetails } : {}),
       rawContentHash: createHash("sha256").update(rawBlock.trim(), "utf8").digest("hex"),
       rawContent: rawBlock.trim(),
@@ -1994,39 +2055,171 @@ export function isNoDeviationStatementV1(text: string): boolean {
   return !/^(?:but|however|except)\b/i.test(after);
 }
 
+interface DeviationBulletV1 {
+  readonly indent: number;
+  /** The plain text that introduces the list this top-level bullet starts, when it is not the first list. */
+  readonly introducedBy?: string;
+  readonly lines: string[];
+  readonly children: DeviationBulletV1[];
+}
+
+/** The section's bullets as a tree: each bullet holds the more-indented bullets below it. */
+function readDeviationBulletsV1(sectionBody: string): {
+  roots: DeviationBulletV1[];
+  introduction: string;
+  preamble: string;
+} {
+  const roots: DeviationBulletV1[] = [];
+  const open: DeviationBulletV1[] = [];
+  const introduction: string[] = [];
+  let nextIntroduction: string[] = [];
+  let current: DeviationBulletV1 | undefined;
+  for (const line of sectionBody.split("\n")) {
+    const bullet = /^(\s*)[-*]\s+(\S[\s\S]*)$/.exec(line);
+    if (bullet) {
+      const indent = bullet[1]!.length;
+      while (open.length > 0 && open[open.length - 1]!.indent >= indent) {
+        open.pop();
+      }
+      const introducedBy = open.length === 0 ? nextIntroduction.join("\n").trim() : "";
+      current = { indent, lines: [bullet[2]!], children: [], ...(introducedBy ? { introducedBy } : {}) };
+      nextIntroduction = [];
+      (open[open.length - 1]?.children ?? roots).push(current);
+      open.push(current);
+      continue;
+    }
+    if (line.length === 0) {
+      current = undefined;
+    }
+    if (roots.length === 0) {
+      introduction.push(line);
+      continue;
+    }
+    const unindented = line.length - line.trimStart().length <= roots[0]!.indent;
+    if (current) {
+      current.lines.push(line);
+      // With no blank line above it, only a capitalised line ending in a colon starts another list.
+      nextIntroduction = unindented && /^\s*[*_]*[A-Z].*:[*_\s]*$/.test(line) ? [line] : [];
+    } else if (unindented) {
+      nextIntroduction.push(line);
+    }
+  }
+  const preamble = introduction.join("\n").trim();
+  return { roots, introduction: preamble.split(/\n\s*\n/)[0]!.trim(), preamble };
+}
+
+/** A deviation's text: the bullet, followed by its sub-bullets. */
+function renderDeviationBulletV1(bullet: DeviationBulletV1, depth = 0): string {
+  const own = bullet.lines.join("\n").trim();
+  const head = depth === 0 ? own : `${"  ".repeat(depth)}- ${own}`;
+  return [head, ...bullet.children.map((child) => renderDeviationBulletV1(child, depth + 1))].join("\n");
+}
+
+const CARRIED_LEAD_IN_WORDS_V1 = new Set(
+  (
+    "the all other earlier previous prior last round rounds deviation deviations plan are is still unchanged carried " +
+    "over forward from apply applies applying stand stands hold also as before in place and of these remain remains that"
+  ).split(" ")
+);
+const GENERIC_LEAD_IN_WORDS_V1 = new Set(
+  "the other new further additional remaining these deviations deviation this round rounds in plan from also are as follows".split(
+    " "
+  )
+);
+
+/**
+ * Whether a parent bullet only introduces its sub-bullets: it ends in a colon and either points at the deviations
+ * of earlier rounds or is a generic label. A parent that says anything more is a deviation itself.
+ */
+function classifyDeviationLeadInV1(text: string): "carried" | "generic" | undefined {
+  const label = text.replace(/\*\*|__/g, "").replace(/\s+/g, " ").trim();
+  if (!label.endsWith(":")) {
+    return undefined;
+  }
+  const words = (label.replace(/\([^()]*\)/g, " ").toLowerCase().match(/[a-z'’]+/g) ?? []).map((word) =>
+    word.replace(/['’]/g, "")
+  );
+  const phrase = words.join(" ");
+  if (
+    words.every((word) => CARRIED_LEAD_IN_WORDS_V1.has(word)) &&
+    (/\b(?:earlier|previous|prior|last) (?:plan )?rounds?\b/.test(phrase) || /\bcarried (?:over|forward)\b/.test(phrase))
+  ) {
+    return "carried";
+  }
+  if (words.every((word) => GENERIC_LEAD_IN_WORDS_V1.has(word)) && /\b(?:deviations?|this round)\b/.test(phrase)) {
+    return "generic";
+  }
+  return undefined;
+}
+
+interface DeviationItemV1 {
+  readonly raw: string;
+  readonly carriedOver?: boolean;
+}
+
+/**
+ * A bullet's deviations. One that only introduces its sub-bullets, or says "none" above them, is not a deviation
+ * itself: each sub-bullet is read on its own, so the "none" never hides what is listed under it.
+ */
+function readDeviationItemsV1(bullet: DeviationBulletV1, carried = false): DeviationItemV1[] {
+  const own = bullet.lines.join(" ");
+  const leadIn = bullet.children.length > 0 ? classifyDeviationLeadInV1(own) : undefined;
+  if (bullet.children.length === 0 || (!leadIn && !isNoDeviationStatementV1(own))) {
+    return [{ raw: renderDeviationBulletV1(bullet), ...(carried ? { carriedOver: true } : {}) }];
+  }
+  const pointsBack = carried || classifyDeviationIntroductionV1(own) === "carried";
+  return bullet.children.flatMap((child) => readDeviationItemsV1(child, pointsBack));
+}
+
+/**
+ * What the sentence directly above a list makes of it. Only that sentence counts: "Earlier rounds' deviations"
+ * mentioned further up says nothing about the bullets ("None new. Earlier rounds' deviations, unchanged:" does).
+ */
+function classifyDeviationIntroductionV1(text: string): "carried" | "generic" | undefined {
+  const paragraph = text.trim().split(/\n\s*\n/).pop() ?? "";
+  const sentence = paragraph.split(/(?<=[.;:!])[*_]*\s+|\s+[—–-]\s+|\n(?=[*_]*[A-Z])/).pop() ?? "";
+  return classifyDeviationLeadInV1(sentence);
+}
+
 export function parsePlanDeviationsV1(content: string): readonly ParsedOwnerDecisionBlockV1[] {
   const sectionBody = ownerDecisionSectionV1(content, "Plan deviations");
   if (!sectionBody) {
     return [];
   }
 
-  const items: string[] = [];
+  const items: DeviationItemV1[] = [];
   if (/(?:^|\n)###+[ \t]/.test(sectionBody)) {
-    items.push(...splitOwnerDecisionBlocksV1(sectionBody));
+    items.push(...splitOwnerDecisionBlocksV1(sectionBody).map((raw) => ({ raw })));
   } else {
     // Bullet items
-    const bullets = [...sectionBody.matchAll(/(?:^|\n)\s*[-*]\s+([^\n]+(?:\n(?!\s*[-*]\s+)[^\n]+)*)/g)];
-    if (bullets.length > 0) {
-      // An introduction saying there is no deviation makes the bullets notes, not deviations.
-      const introduction = sectionBody.slice(0, bullets[0]!.index).split(/\n\s*\n/)[0]!.trim();
-      if (isNoDeviationStatementV1(introduction)) {
+    const { roots, introduction, preamble } = readDeviationBulletsV1(sectionBody);
+    if (roots.length > 0) {
+      let pointsBack = classifyDeviationIntroductionV1(preamble) === "carried";
+      const opensWithNone = isNoDeviationStatementV1(introduction);
+      // An introduction saying there is no deviation makes the bullets notes, unless it lists earlier rounds' ones.
+      if (!pointsBack && opensWithNone) {
         return [];
       }
-      for (const b of bullets) {
-        if (b && b[1]) {
-          items.push(b[1].trim());
+      let counted = true;
+      for (const root of roots) {
+        if (root.introducedBy) {
+          const kind = classifyDeviationIntroductionV1(root.introducedBy);
+          pointsBack = kind === "carried";
+          counted = !opensWithNone || kind !== undefined;
+        }
+        if (counted) {
+          items.push(...readDeviationItemsV1(root, pointsBack));
         }
       }
     } else {
       // Paragraphs
       const paragraphs = sectionBody.split(/\n\s*\n/).map((p) => p.trim()).filter((p) => p.length > 0);
-      items.push(...paragraphs);
+      items.push(...paragraphs.map((raw) => ({ raw })));
     }
   }
 
   const results: ParsedOwnerDecisionBlockV1[] = [];
-  for (let idx = 0; idx < items.length; idx++) {
-    const raw = items[idx];
+  for (const { raw, carriedOver } of items) {
     if (!raw || isNoDeviationStatementV1(raw.replace(/^#+[^\n]*\n?/, "").trim())) {
       continue;
     }
@@ -2064,6 +2257,7 @@ export function parsePlanDeviationsV1(content: string): readonly ParsedOwnerDeci
       rawContentHash,
       rawContent: raw.trim(),
       description: describePlanDeviationV1(raw),
+      ...(carriedOver ? { carriedOver: true } : {}),
     });
   }
 

@@ -5,12 +5,77 @@
 import {
   countChecklistEvidenceProgressV1,
   describeOpenAndHandOffsV1,
+  getPlanRevisionV1,
   isTestDependentChecklistItemV1,
   listOpenOwnerHandOffTextsV1,
   listProvisionalTickedItemsV1,
   listUnsettledPlanItemsV1,
+  normalizeChecklistItemTextV1,
   type OwnerDecisionRowV1,
 } from "./implementationChecklist";
+
+/** What the task's rounds said about one open item: their newest note that says whether it was built. */
+export interface RoundItemNoteV1 {
+  readonly built: boolean;
+  readonly note: string;
+}
+
+const BUILT_WORD_V1 = "(?:written|built|implemented)";
+const NOT_BUILT_RE_V1 = /\bnot\s+(?:yet\s+)?(?:written|built|implemented)\b|\bunbuilt\b/i;
+const QUOTED_OR_UNBUILT_RE_V1 = /`[^`]*`|"[^"]*"|(?<!\w)'[^']*'(?!\w)|\bunbuilt\b/gi;
+/** Wider forms, not applied to a "done" line: its evidence often describes behaviour ("nothing is written"). */
+const STILL_TO_BUILD_RE_V1 = new RegExp(
+  [
+    `(?:\\bnot|n['’]t)\\s+(?:(?:yet|been|be|being|fully)\\s+|\\w+\\s+or\\s+){0,3}${BUILT_WORD_V1}\\b`,
+    "\\b(?:nothing|never|cannot)\\s+(?:(?:is|was|has|been|be|yet)\\s+){0,3}(?:built|implemented)\\b",
+    `\\b(?:to|will)\\s+be\\s+${BUILT_WORD_V1}\\b`,
+    "\\b(?:remains?|yet|still)\\s+to\\s+(?:write|build|implement)\\b",
+  ].join("|"),
+  "i"
+);
+/** "needs Step 5 built first": the word is about what the item waits for, not the item. */
+const PREREQUISITE_RE_V1 = new RegExp(
+  `\\b(?:needs?|requires?|until|once|after|depends?\\s+on|blocked\\s+(?:by|on)|wait(?:s|ing)?\\s+(?:for|on))\\b[^.;,:(—]*?\\b${BUILT_WORD_V1}\\b`,
+  "gi"
+);
+
+/**
+ * Whether a round's line says the item was built: `true`, `false`, or `undefined` when it does not say
+ * (such as "not reached").
+ */
+export function classifyRoundItemNoteV1(status: string, note: string): boolean | undefined {
+  const text = `${status} ${note}`;
+  const done = /^\W*done\b/i.test(status);
+  // A "done" line's evidence often names the wording it built ("no longer calls written work unbuilt").
+  if (NOT_BUILT_RE_V1.test(done ? text.replace(QUOTED_OR_UNBUILT_RE_V1, " ") : text)) {
+    return false;
+  }
+  if (done) {
+    return true;
+  }
+  if (STILL_TO_BUILD_RE_V1.test(text)) {
+    return false;
+  }
+  // An item the round never reached: a "built" in its note is about something else.
+  if (/^\W*not\s+reached\b/i.test(status)) {
+    return undefined;
+  }
+  if (/\[PROVISIONAL/i.test(text) || new RegExp(`\\b${BUILT_WORD_V1}\\b`, "i").test(text.replace(PREREQUISITE_RE_V1, ""))) {
+    return true;
+  }
+  return undefined;
+}
+
+/** A test report or an earlier step can be had on any machine. */
+const NOT_A_MACHINE_NEED_RE_V1 =
+  /^(?:(?:a|an|the|its|another)\s+)?(?:(?:passing|matching|new|counted)\s+)*test\s+(?:report|evidence)\b(?!\s+(?:from|on)\b)|^(?:steps?|parts?|items?)\s+\d/i;
+
+/** A need the machine cannot meet ("needs Windows"); waiting on a review, approval or decision does not count. */
+function statesMachineNeedV1(note: string): boolean {
+  return [...note.matchAll(/\b(?:needs?|requires?)\s+([^.;,]+)/gi)].some(
+    (match) => !/\b(?:review|approval|approve|decision)\b/i.test(match[1]!) && !NOT_A_MACHINE_NEED_RE_V1.test(match[1]!)
+  );
+}
 
 export interface MoveOnFactsV1 {
   readonly planOfRecord: string;
@@ -24,15 +89,18 @@ export interface MoveOnFactsV1 {
   readonly recommended: boolean;
   /** What supports moving on, as one sentence. */
   readonly why: string;
+  /** By normalized item text; absent when none of the task's round reports could be read. */
+  readonly roundNotes?: ReadonlyMap<string, RoundItemNoteV1>;
 }
 
 const MAX_NAMES_V1 = 5;
 const MAX_NAME_CHARS_V1 = 120;
+const MAX_NOTE_CHARS_V1 = 120;
 
-function names(items: readonly string[]): string {
+function names(items: readonly string[], maxChars: number): string {
   const shown = items
     .slice(0, MAX_NAMES_V1)
-    .map((item) => `"${item.length > MAX_NAME_CHARS_V1 ? `${item.slice(0, MAX_NAME_CHARS_V1)}…` : item}"`);
+    .map((item) => `"${item.length > maxChars ? `${item.slice(0, maxChars)}…` : item}"`);
   if (items.length > shown.length) shown.push(`and ${items.length - shown.length} more`);
   return shown.join("; ");
 }
@@ -73,8 +141,31 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
 
   // A built test item stays unticked until its report counts, so an unticked one is not known to be unbuilt.
   const unticked = listUnsettledPlanItemsV1(facts.planOfRecord).map((item) => item.text);
-  const unbuilt = unticked.filter((text) => !isTestDependentChecklistItemV1(text));
-  const untickedTests = unticked.filter((text) => isTestDependentChecklistItemV1(text));
+  const revision = getPlanRevisionV1(facts.planOfRecord);
+  const claimed = new Set(
+    (facts.itemEvidence ?? [])
+      .filter((record) => record.planRevision === revision && ((record as { claims?: unknown[] }).claims?.length ?? 0) > 0)
+      .map((record) => record.itemKey)
+  );
+  const unbuilt: string[] = [];
+  const untickedTests: string[] = [];
+  const unproven: string[] = [];
+  const needsMachine: string[] = [];
+  for (const text of unticked) {
+    const key = normalizeChecklistItemTextV1(text);
+    const note = facts.roundNotes?.get(key);
+    const sign = facts.roundNotes !== undefined && (note?.built ?? (claimed.has(key) || /\[PROVISIONAL/i.test(text)));
+    if (sign && note && statesMachineNeedV1(note.note)) {
+      const said = note.note.length > MAX_NOTE_CHARS_V1 ? `${note.note.slice(0, MAX_NOTE_CHARS_V1)}…` : note.note;
+      needsMachine.push(`${text.length > MAX_NAME_CHARS_V1 ? `${text.slice(0, MAX_NAME_CHARS_V1)}…` : text} [${said}]`);
+    } else if (isTestDependentChecklistItemV1(text)) {
+      untickedTests.push(text);
+    } else if (sign) {
+      unproven.push(text);
+    } else {
+      unbuilt.push(text);
+    }
+  }
   const provisional = listProvisionalTickedItemsV1(facts.planOfRecord, facts.itemEvidence ?? [], facts.ownerDecisions ?? []);
   const unchecked = provisional.filter((item) => !item.testDependent).map((item) => item.text);
   const awaitingTests = provisional.filter((item) => item.testDependent).map((item) => item.text);
@@ -86,6 +177,12 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
       untickedTests,
       "an Implementation round builds it or records a passing test report",
     ],
+    [
+      "Written, but needs something this machine doesn't have",
+      needsMachine,
+      "written items are proven where their tests can run",
+    ],
+    ["Not ticked: not built, or not yet proven", unproven, "a review or a passing test report proves what is written"],
     ["Built but not checked", unchecked, "the next review checks what is built"],
     ["Waiting for test evidence", awaitingTests, "a round with a passing test report supplies the evidence"],
     ["Owner hand-offs", handOffs, `you, after install: ${handOffs.length} ${handOffs.length === 1 ? "check" : "checks"}`],
@@ -97,7 +194,13 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
     lines.push(`The review ${partial}${facts.nextReader ? `; ${facts.nextReader} reads the code next` : ""}.`);
   }
   if (present.length > 0) {
-    lines.push("What is missing:", ...present.map(([kind, items]) => `- ${kind} (${items.length}): ${names(items)}`));
+    lines.push(
+      "What is missing:",
+      ...present.map(
+        ([kind, items]) =>
+          `- ${kind} (${items.length}): ${names(items, items === needsMachine ? Number.POSITIVE_INFINITY : MAX_NAME_CHARS_V1)}`
+      )
+    );
   }
   // One paragraph, so `stripMoveOnSummaryV1` can find where the summary ends.
   const why = facts.why.replace(/\s*\n\s*/g, " ");
@@ -108,6 +211,7 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
   const risks: string[] = [];
   if (unbuilt.length > 0) risks.push("part of the plan ships unbuilt");
   if (untickedTests.length > 0) risks.push("a test item may be missing or unproven");
+  if (needsMachine.length + unproven.length > 0) risks.push("something written may not work");
   if (unchecked.length + awaitingTests.length > 0) risks.push("something marked done may not work");
   if (handOffs.length > 0) risks.push("a hand-off check may fail after install");
   if (partial !== undefined) risks.push("a fault in an unread file goes unnoticed");

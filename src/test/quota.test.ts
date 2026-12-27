@@ -513,6 +513,40 @@ void describe("parseQuotaResetV1 — relative-duration shape", () => {
   });
 });
 
+void describe("parseQuotaResetV1 — a date with a time zone", () => {
+  const at = (text: string, now: string): string | undefined => parseQuotaResetV1(text, new Date(now));
+
+  void it("reads 'Dec 30, 5pm' as the next 30 December in the zone given", () => {
+    assert.strictEqual(
+      at("You've hit your weekly limit · resets Dec 30, 5pm (Asia/Jerusalem)", "2026-12-25T10:00:00.000Z"),
+      "2026-12-30T15:00:00.000Z"
+    );
+  });
+
+  void it("reads 'Jan 2' on 30 December as next year's", () => {
+    assert.strictEqual(at("resets Jan 2, 5pm (Asia/Jerusalem)", "2026-12-30T10:00:00.000Z"), "2027-01-02T15:00:00.000Z");
+  });
+
+  void it("reads the form with a year, and gives nothing for a year that has passed", () => {
+    assert.strictEqual(
+      at("resets Jan 2, 2027, 5pm (Asia/Jerusalem)", "2026-12-30T10:00:00.000Z"),
+      "2027-01-02T15:00:00.000Z"
+    );
+    assert.strictEqual(at("resets Jan 2, 2025, 5pm (Asia/Jerusalem)", "2026-12-30T10:00:00.000Z"), undefined);
+  });
+
+  void it("gives nothing for an impossible date or an unknown zone", () => {
+    for (const text of [
+      "resets Feb 30, 5pm (Asia/Jerusalem)",
+      "resets Dec 30, 5pm (Mars/Olympus)",
+      "resets December 30, 2027, 5pm (Mars/Olympus)",
+      "resets Dec 30, 5pm",
+    ]) {
+      assert.strictEqual(at(text, "2026-12-25T10:00:00.000Z"), undefined, text);
+    }
+  });
+});
+
 void describe("parseQuotaResetV1 — no match", () => {
   void it("returns undefined for a message with no recognizable reset phrasing", () => {
     const now = new Date("2026-01-01T00:00:00.000Z");

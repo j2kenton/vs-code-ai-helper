@@ -18,6 +18,8 @@
  * clears it.
  */
 import * as assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
 import { describe, it } from "node:test";
 
 import {
@@ -308,5 +310,69 @@ void describe("buildChecklistMergeDiagnosticsNoteV1", () => {
       latchSet: false,
     });
     assert.doesNotMatch(note, /Automatic checklist reconciliation/);
+  });
+});
+
+void describe("f6 item 7: evidence written below a part line", () => {
+  const fixture = (name: string): string =>
+    readFileSync(path.join(process.cwd(), "src", "test", "fixtures", "f6-2026-12-26", name), "utf8");
+
+  const PLAN = [
+    "<!-- ensemble:implementation-checklist -->",
+    "## Part 1 — first",
+    "- [ ] Add the reader.",
+    "- [ ] Add the writer.",
+    "## Part 2 — second",
+    "- [ ] Add the search box.",
+  ].join("\n");
+  const report = (...lines: string[]): string =>
+    ["## Files Changed", "", "- a.ts", "", "## Plan Item Checklist", "", ...lines].join("\n");
+
+  void it("ticks all 65 Part 1 and all 14 Part 2 items from chat2's report", () => {
+    const plan = fixture("chat2-plan-final.md").replace(/^(\s*[-*] )\[x\]/gm, "$1[ ]");
+    const summary = fixture("chat2-implementation-run.md").split("## Dispatch-time model chain")[0]!;
+    const result = mergeChecklistProgressV1(plan, summary);
+    assert.equal(result.kind, "merged");
+    if (result.kind !== "merged") return;
+    const tickedUnder = (from: string, to: string): [number, number] => {
+      const part = result.content.slice(result.content.indexOf(from), result.content.indexOf(to));
+      return [part.match(/^\s*[-*] \[x\]/gm)?.length ?? 0, part.match(/^\s*[-*] \[ \]/gm)?.length ?? 0];
+    };
+    assert.deepEqual(tickedUnder("\n## Part 1 ", "\n## Part 2 "), [65, 0]);
+    assert.deepEqual(tickedUnder("\n## Part 2 ", "\n## Assumptions"), [14, 0]);
+    assert.equal(result.rejectedPartClaims, undefined);
+  });
+
+  void it("ticks nothing when the following line is not indented, and the run log says why", () => {
+    const result = mergeChecklistProgressV1(
+      PLAN,
+      report("- Part 1 — done this round (2/2), evidence:", "- `a.ts:1` covers it.")
+    );
+    assert.notEqual(result.kind, "merged");
+    assert.deepEqual(result.rejectedPartClaims, [
+      { label: "Part 1", reason: "no evidence on its line or directly below it" },
+    ]);
+    const note = buildChecklistMergeDiagnosticsNoteV1({
+      mergeKind: result.kind,
+      rejectedPartClaims: result.rejectedPartClaims,
+      latchSet: false,
+    });
+    assert.match(note, /Part claims not accepted: Part 1 \(no evidence/);
+  });
+
+  void it("never uses the bullets under the next part line for the previous one", () => {
+    const result = mergeChecklistProgressV1(
+      PLAN,
+      report(
+        "- Part 1 — done this round (2/2), evidence:",
+        "  - Part 2 — done this round (1/1), evidence:",
+        "    - `b.ts:2` covers the search box."
+      )
+    );
+    assert.equal(result.kind, "merged");
+    if (result.kind !== "merged") return;
+    assert.match(result.content, /- \[ \] Add the reader\./);
+    assert.match(result.content, /- \[x\] Add the search box\./);
+    assert.deepEqual(result.rejectedPartClaims?.map((claim) => claim.label), ["Part 1"]);
   });
 });

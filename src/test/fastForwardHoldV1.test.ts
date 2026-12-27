@@ -9,6 +9,7 @@ import { describe, it } from "node:test";
 import type * as vscode from "vscode";
 import { improveReviewScore, type ReviewRoundOutcome } from "../utils/reviewScoreLoop";
 import {
+  countCardsWaitingOnOwnerV1,
   describeFastForwardHoldV1,
   findBlockingDecisionSinceRunStartV1,
   latestApplyReviewChangedNothingV1,
@@ -346,6 +347,22 @@ void describe("describeFastForwardHoldV1", () => {
       assert.ok(line.endsWith(next), line);
       assert.ok(line.includes(`"${"h".repeat(159)}…"`), line);
     }
+  });
+
+  void it("says how many cards are open when more than one waits on the owner", () => {
+    const hold = { kind: "pending-decision", detail: "x" } as const;
+    const one = describeFastForwardHoldV1(hold, "High-Level Code Review", 1, 1);
+    assert.match(one, /Answer or dismiss that card, /);
+    const several = describeFastForwardHoldV1(hold, "High-Level Code Review", 1, 8);
+    assert.match(several, /8 cards are open\. Answer or dismiss those cards, /);
+  });
+
+  void it("counts a card raised from a review along with the blocking ones", () => {
+    const card = (decisionKey: string) =>
+      ({ decisionKey, state: "pending" }) as unknown as Parameters<typeof countCardsWaitingOnOwnerV1>[0][number];
+    const pending = [card("ownerPlanDecision:plan-deviation-1"), card("ownerPlanDecision:my-review-block"), card("notice:x")];
+    assert.equal(countCardsWaitingOnOwnerV1(pending, () => false), 2);
+    assert.equal(countCardsWaitingOnOwnerV1(pending, () => true), 3);
   });
 });
 

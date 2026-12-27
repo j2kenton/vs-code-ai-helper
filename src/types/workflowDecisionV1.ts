@@ -309,7 +309,11 @@ export interface CreateWorkflowDecisionInputV1 {
   readonly suppressWhileAnswered?: {
     readonly conditionFingerprint: string;
     readonly answeredOptionIds: readonly string[];
+    /** Any answer to this decision key settles it, whatever the condition or options were then. */
+    readonly acceptAnyAnswer?: boolean;
   };
+  /** A refresh of a pending card keeps the time it was first raised. */
+  readonly keepCreatedAt?: boolean;
   /** In-process waiter ownership (bugs3 Step 13); set by `awaitWorkflowDecisionAnswerV1` only. */
   readonly awaited?: WorkflowDecisionAwaitedOriginV1;
   /** The live operation a running-only card refers to (bugs3 Step 19). */
@@ -335,8 +339,21 @@ export function normalizeWorkflowDecisionV1(record: WorkflowDecisionV1): Workflo
     changed = true;
     return { ...option, resumeKind: "unpause" as const };
   });
-  return changed ? { ...record, options } : record;
+  const recommendation = record.recommendation;
+  const unknown =
+    recommendation?.kind === "option" && !options.some((option) => option.optionId === recommendation.optionId);
+  if (!changed && !unknown) {
+    return record;
+  }
+  return {
+    ...record,
+    options,
+    ...(unknown ? { recommendation: { kind: "none" as const, reasoning: UNKNOWN_RECOMMENDED_OPTION_REASON_V1 } } : {}),
+  };
 }
+
+/** The reason recorded when a stored recommendation names no option of its card. */
+export const UNKNOWN_RECOMMENDED_OPTION_REASON_V1 = "The recommended choice is not one of this card's options.";
 
 /** Identity of a decision: its condition fingerprint plus the answers it currently offers. */
 export function workflowDecisionIdentityV1(

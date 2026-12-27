@@ -4,6 +4,7 @@ import {
   CreateWorkflowDecisionInputV1,
   createWorkflowDecisionV1,
   normalizeWorkflowDecisionV1,
+  UNKNOWN_RECOMMENDED_OPTION_REASON_V1,
   WorkflowDecisionCompletionReasonV1,
   WorkflowDecisionDeferredAnswerV1,
   WorkflowDecisionOptionV1,
@@ -29,6 +30,7 @@ import {
   RUN_IMPLEMENTATION_OPTION_ID_V1,
   viewEndedLiveReferenceV1,
 } from "../utils/liveReferenceCardV1";
+import type { TaskStage } from "../types/taskProgress";
 
 const STORAGE_KEY = "workflowDecisions";
 /** The Memento key holding every decision (hostDecisionMirrorV1.ts mirrors it into viewers). */
@@ -352,6 +354,7 @@ export class WorkflowDecisionStoreV1 {
       const updated: WorkflowDecisionV1 = {
         ...created.decision,
         decisionId: existing[keepIndex]!.decisionId,
+        ...(input.keepCreatedAt === true ? { createdAt: existing[keepIndex]!.createdAt } : {}),
         ...(carriedAnswer !== undefined ? { deferredAnswer: carriedAnswer } : {}),
       };
       const next = [...existing];
@@ -372,7 +375,20 @@ export class WorkflowDecisionStoreV1 {
         ...(carryOver !== undefined ? { deferredCarryOver: carryOver } : {}),
       };
     }
-    if (input.suppressWhileAnswered !== undefined && created.decision.identity !== undefined) {
+    if (input.suppressWhileAnswered?.acceptAnyAnswer === true) {
+      // Withdrawn and dismissed cards were never answered, so they are passed over.
+      const lastAnswered = [...existing]
+        .reverse()
+        .find(
+          (decision) =>
+            decision.state === "resolved" &&
+            decision.decisionKey === input.decisionKey &&
+            normalizePath(decision.taskCanonicalId) === canonicalId
+        );
+      if (lastAnswered !== undefined) {
+        return { ok: true, decision: lastAnswered, suppressed: true };
+      }
+    } else if (input.suppressWhileAnswered !== undefined && created.decision.identity !== undefined) {
       const lastSettled = [...existing]
         .reverse()
         .find(
@@ -540,7 +556,7 @@ export class WorkflowDecisionStoreV1 {
 
   /**
    * Change only a pending card's recommendation (a later review's advice); its id, options and
-   * `createdAt` stay.
+   * `createdAt` stay. A recommendation for an option the card does not have is stored as "none".
    */
   async setPendingRecommendation(
     decisionId: string,
@@ -552,7 +568,27 @@ export class WorkflowDecisionStoreV1 {
       if (index === -1 || next[index]!.state !== "pending") {
         return false;
       }
-      next[index] = { ...next[index]!, recommendation };
+      const known =
+        recommendation.kind !== "option" ||
+        next[index]!.options.some((option) => option.optionId === recommendation.optionId);
+      next[index] = {
+        ...next[index]!,
+        recommendation: known ? recommendation : { kind: "none", reasoning: UNKNOWN_RECOMMENDED_OPTION_REASON_V1 },
+      };
+      await this.saveAll(next);
+      return true;
+    });
+  }
+
+  /** Move a pending card to another stage; its id, options and `createdAt` stay. */
+  async setPendingStage(decisionId: string, stage: TaskStage): Promise<boolean> {
+    return serializeDecisionWriteV1(this.state, async () => {
+      const next = this.all();
+      const index = next.findIndex((decision) => decision.decisionId === decisionId);
+      if (index === -1 || next[index]!.state !== "pending" || next[index]!.stage === stage) {
+        return false;
+      }
+      next[index] = { ...next[index]!, stage };
       await this.saveAll(next);
       return true;
     });

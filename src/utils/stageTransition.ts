@@ -626,6 +626,8 @@ export interface StageEntryPostCommitPayloadV1 {
   readonly departedStage?: TaskStage;
   /** ISO instant the transition started; a decision raised after it is never retired. */
   readonly departedStageRetireBefore?: string;
+  /** The stage being entered. Open plan-deviation cards follow a task between the implementation stages. */
+  readonly enteredStage?: TaskStage;
 }
 
 /** The reason recorded on a decision retired because its stage was left. */
@@ -1178,7 +1180,7 @@ async function enterStageOnceV1(
     postCommit: options.postCommit,
     journalTransitionId,
     ...(sourceStage !== destinationStage
-      ? { departedStage: sourceStage, departedStageRetireBefore: transitionStartedAt }
+      ? { departedStage: sourceStage, departedStageRetireBefore: transitionStartedAt, enteredStage: destinationStage }
       : {}),
   };
 }
@@ -1241,7 +1243,7 @@ export async function runStageEntryPostCommitV1(
       await retirePendingWorkflowDecisionsForTaskV1(
         { taskFolderPath: taskFolderUri.fsPath, canonicalId: normalizePath(taskFolderUri.fsPath) },
         DEPARTED_STAGE_DECISION_RETIRED_REASON_V1,
-        { stage: result.departedStage, raisedAtOrBefore: result.departedStageRetireBefore }
+        { stage: result.departedStage, raisedAtOrBefore: result.departedStageRetireBefore, enteredStage: result.enteredStage }
       );
     } catch (retireError) {
       console.error("runStageEntryPostCommitV1: could not retire the departed stage's pending decisions", retireError);

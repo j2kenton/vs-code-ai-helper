@@ -13,8 +13,45 @@
 import * as path from "node:path";
 import { readFile } from "node:fs/promises";
 import { countOpenNestedChecklistItemsV1 } from "./implementationChecklist";
-import { PLAN_OF_RECORD_FILENAME_V1, staleReviewInputsV1, type StaleReviewInputV1 } from "./reviewInputsChangedV1";
+import {
+  PLAN_OF_RECORD_FILENAME_V1,
+  recordedAnswerCardsForPlanV1,
+  staleReviewInputsV1,
+  type StaleReviewInputV1,
+} from "./reviewInputsChangedV1";
+import { parseOwnerDecisionsNeededV1, parsePlanDeviationAdviceV1 } from "./reviewReadiness";
 import { STAGE_ARTIFACT_FILENAMES, type TaskStage } from "../types/taskProgress";
+
+/**
+ * `stale` without `plan-final.md` when its only changes since the review are owner answers Ensemble recorded on
+ * cards that review raised (a decision block or a deviation advice line, not a mention in passing).
+ */
+export async function withoutRecordedAnswerChangesV1(
+  taskFolderPath: string,
+  reviewArtifactPath: string,
+  stale: readonly StaleReviewInputV1[]
+): Promise<readonly StaleReviewInputV1[]> {
+  if (!stale.some((entry) => entry.name === PLAN_OF_RECORD_FILENAME_V1)) {
+    return stale;
+  }
+  const cards = await recordedAnswerCardsForPlanV1(taskFolderPath, reviewArtifactPath);
+  if (!cards) {
+    return stale;
+  }
+  let review: string;
+  try {
+    review = await readFile(reviewArtifactPath, "utf8");
+  } catch {
+    return stale;
+  }
+  const raised = new Set([
+    ...parseOwnerDecisionsNeededV1(review).map((block) => block.id),
+    ...parsePlanDeviationAdviceV1(review, cards).map((advice) => advice.id),
+  ]);
+  return cards.every((card) => raised.has(card))
+    ? stale.filter((entry) => entry.name !== PLAN_OF_RECORD_FILENAME_V1)
+    : stale;
+}
 
 /** Newest first: the code review closest to Publish is the verdict Publish relies on. */
 const PUBLISH_RELIED_ON_REVIEW_STAGES_V1: readonly TaskStage[] = ["impl-low-review", "impl-high-review"];
@@ -37,12 +74,14 @@ export async function findStalePublishVerdictV1(taskFolderPath: string): Promise
     if (!filename) {
       continue;
     }
-    const check = await staleReviewInputsV1(taskFolderPath, path.join(taskFolderPath, filename));
+    const reviewPath = path.join(taskFolderPath, filename);
+    const check = await staleReviewInputsV1(taskFolderPath, reviewPath);
     if (!check.recorded) {
       continue;
     }
+    const stale = await withoutRecordedAnswerChangesV1(taskFolderPath, reviewPath, check.stale);
     // The newest recorded review is the verdict in force; an older one is superseded by it.
-    if (check.stale.length === 0) {
+    if (stale.length === 0) {
       return undefined;
     }
     let openNestedItems = 0;
@@ -53,7 +92,7 @@ export async function findStalePublishVerdictV1(taskFolderPath: string): Promise
     } catch {
       openNestedItems = 0;
     }
-    return { reviewStage, stale: check.stale, nestedItemsAdded: check.nestedItemsAdded, openNestedItems };
+    return { reviewStage, stale, nestedItemsAdded: check.nestedItemsAdded, openNestedItems };
   }
   return undefined;
 }

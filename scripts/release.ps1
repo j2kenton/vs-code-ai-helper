@@ -124,9 +124,45 @@ function TryParse-SemVer {
 
 function Get-NewestReleaseTag {
     # Newest vMAJOR.MINOR.PATCH tag by version order (vsce tags every publish).
-    $tags = @(& git tag --list "v*" --sort=-v:refname) | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' }
+    # The array marks go round the filtered result: one match would otherwise be
+    # a plain string, and $tags[0] its first letter.
+    $tags = @(& git tag --list "v*" --sort=-v:refname | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' })
     if ($tags.Count -eq 0) { return $null }
     return [string]$tags[0]
+}
+
+function Assert-NotReleased {
+    # Stops when GitHub already has the version's tag or the Marketplace already
+    # lists it, so a release started again never reads as a failed new one.
+    param(
+        [Parameter(Mandatory = $true)][string]$Version,
+        [Parameter(Mandatory = $true)][string]$ExtensionId
+    )
+    $next = "This run did not publish it. If an earlier run published it and its push failed, run the commands that run printed."
+    $remoteTag = & git ls-remote --tags origin "refs/tags/v$Version"
+    if ($LASTEXITCODE -ne 0) {
+        # Not "nothing was published": in option 6 the promote may already be out.
+        throw "Could not reach origin to check for tag v$Version. $Version was not published."
+    }
+    if ($remoteTag) {
+        throw "Version $Version is already released: tag v$Version is on origin. $next"
+    }
+    $listed = $null
+    try {
+        $json = & pnpm exec vsce show $ExtensionId --json 2>$null
+        if ($json) {
+            $listed = @(($json | ConvertFrom-Json).versions | ForEach-Object { [string]$_.version } | Where-Object { $_ })
+        }
+    }
+    catch {
+        $listed = $null
+    }
+    if (-not $listed) {
+        Write-Host "Could not read the Marketplace's versions; continuing on the git tag alone." -ForegroundColor Yellow
+    }
+    elseif ($listed -contains $Version) {
+        throw "Version $Version is already released: the Marketplace lists it. $next"
+    }
 }
 
 function Remove-PromoteWorktree {
@@ -506,6 +542,7 @@ if ($promoteThenPreRelease -or $choice.Trim().ToLower() -match '^(5|promote)$') 
         if ($newCommits -eq 0) {
             throw "main has no commits since $newestTag, so there is nothing new to pre-release. Use option 5 alone."
         }
+        Assert-NotReleased -Version $preReleaseAfterPromote -ExtensionId "$($package.publisher).$($package.name)"
     }
     Invoke-PromotePreRelease -FromTag $newestTag -ToVersion $promoteTo -RepoRoot $repoRoot -ExtensionId "$($package.publisher).$($package.name)"
     if (-not $promoteThenPreRelease) {
@@ -556,6 +593,8 @@ if ($preRelease -ne (($targetMinor % 2) -eq 1)) {
 Write-Host ""
 Write-Host "Selected: $bump release -> $targetVersion" -ForegroundColor Green
 $channel = if ($preRelease) { "pre-release" } else { "stable" }
+# Before the result entry: an entry would make ship.ps1 say it was not published.
+Assert-NotReleased -Version $targetVersion -ExtensionId "$($package.publisher).$($package.name)"
 $entry = New-ReleaseEntry -Version $targetVersion -Channel $channel
 
 # --- Build/verify before publishing (same checks vscode:prepublish would run) ---

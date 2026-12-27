@@ -197,11 +197,35 @@ export function unproducibleTestEvidenceHoldV1(input: {
   return undefined;
 }
 
+/**
+ * The open cards that wait on the owner: every one that is blocking, plus every owner plan decision.
+ *
+ * @param isBlocking `isBlockingDecisionV1` (injected so this stays host-free).
+ */
+export function countCardsWaitingOnOwnerV1(
+  pending: readonly WorkflowDecisionV1[],
+  isBlocking: (decision: WorkflowDecisionV1) => boolean
+): number {
+  return pending.filter(
+    (decision) =>
+      decision.state === "pending" &&
+      (decision.decisionKey.startsWith("ownerPlanDecision:") || isBlocking(decision))
+  ).length;
+}
+
 /** The chat line for a Fast Forward that stopped on purpose, with the reason and the way on. */
-export function describeFastForwardHoldV1(hold: FastForwardHoldV1, stageName: string, attempts: number): string {
+export function describeFastForwardHoldV1(
+  hold: FastForwardHoldV1,
+  stageName: string,
+  attempts: number,
+  openCardCount = 1
+): string {
   const rounds = `${attempts} round${attempts === 1 ? "" : "s"} dispatched`;
   const headline = hold.detail.length > 160 ? `${hold.detail.slice(0, 159).trimEnd()}…` : hold.detail;
-  const nextStep = "Answer or dismiss that card, then click Fast Forward to continue if nothing starts by itself.";
+  const nextStep =
+    (openCardCount > 1
+      ? `${openCardCount} cards are open. Answer or dismiss those cards`
+      : "Answer or dismiss that card") + ", then click Fast Forward to continue if nothing starts by itself.";
   switch (hold.kind) {
     case "pending-decision":
       return (

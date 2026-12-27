@@ -1,10 +1,75 @@
 /** Reads the facts `buildMoveOnSummaryV1` needs for one task. Read-only and best-effort. */
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import type * as vscode from "vscode";
 
 import { readTaskProgressStrictV1 } from "../services/taskProgressReaderV1";
-import { isPlanReviewStage, type TaskStage } from "../types/taskProgress";
+import { IMPLEMENTATION_SUMMARY_FILENAME, isPlanReviewStage, type TaskStage } from "../types/taskProgress";
 import { readPlanOfRecordForDisplayV1 } from "./implementationArtifactResolver";
-import { buildMoveOnSummaryV1, type MoveOnFactsV1 } from "./moveOnSummaryV1";
+import {
+  collectPlanItemReasonsV1,
+  collectRetroactiveTickClaimsV1,
+  listUnsettledPlanItemsV1,
+  normalizeChecklistItemTextV1,
+} from "./implementationChecklist";
+import { buildMoveOnSummaryV1, classifyRoundItemNoteV1, type MoveOnFactsV1, type RoundItemNoteV1 } from "./moveOnSummaryV1";
+
+/** The last summary first, then the Implementation and Apply Review run logs, newest number first. */
+async function listRoundReportPathsV1(taskFolderPath: string): Promise<string[]> {
+  const runsDir = path.join(taskFolderPath, "runs");
+  const logs = await fs.readdir(runsDir).catch(() => [] as string[]);
+  const numberOf = (name: string): number => Number.parseInt(name, 10);
+  return [
+    path.join(taskFolderPath, IMPLEMENTATION_SUMMARY_FILENAME),
+    ...logs
+      .filter((name) => /^\d+-.*-impl\.md$/.test(name))
+      .sort((a, b) => numberOf(b) - numberOf(a))
+      .map((name) => path.join(runsDir, name)),
+  ];
+}
+
+/**
+ * For each open item, the newest note saying whether it was built. `undefined` when no report could be read, so
+ * the card stays as it was.
+ */
+async function loadRoundItemNotesV1(
+  taskFolderPath: string,
+  planOfRecord: string
+): Promise<ReadonlyMap<string, RoundItemNoteV1> | undefined> {
+  const open = new Set(listUnsettledPlanItemsV1(planOfRecord).map((item) => normalizeChecklistItemTextV1(item.text)));
+  const notes = new Map<string, RoundItemNoteV1>();
+  let readAny = false;
+  for (const file of await listRoundReportPathsV1(taskFolderPath)) {
+    if (notes.size >= open.size) {
+      break;
+    }
+    const report = await fs.readFile(file, "utf8").catch(() => undefined);
+    if (report === undefined) {
+      continue;
+    }
+    readAny = true;
+    const entries = [
+      ...collectRetroactiveTickClaimsV1(report, open).map((claim) => ({
+        itemText: claim.itemText,
+        status: "done",
+        note: claim.evidence,
+      })),
+      ...collectPlanItemReasonsV1(report, open).map((entry) => ({
+        itemText: entry.itemText,
+        status: entry.status,
+        note: entry.reason,
+      })),
+    ];
+    for (const entry of entries) {
+      const key = normalizeChecklistItemTextV1(entry.itemText);
+      const built = classifyRoundItemNoteV1(entry.status, entry.note);
+      if (built !== undefined && open.has(key) && !notes.has(key)) {
+        notes.set(key, { built, note: entry.note || entry.status });
+      }
+    }
+  }
+  return readAny ? notes : undefined;
+}
 
 /** What the last dispatched review of a task's stage could read: `"full"` or "read N of M changed files". */
 const readCoverageByTaskStage = new Map<string, string>();
@@ -31,7 +96,9 @@ export async function loadMoveOnSummaryV1(
     const plan = await readPlanOfRecordForDisplayV1(folderUri);
     if (!plan.hasChecklist || plan.text === undefined) return undefined;
     const coverage = stage ? readReviewReadCoverageV1(folderUri.fsPath, stage) : undefined;
+    const roundNotes = await loadRoundItemNotesV1(folderUri.fsPath, plan.text);
     return buildMoveOnSummaryV1({
+      ...(roundNotes ? { roundNotes } : {}),
       recommended: facts.recommended,
       why: facts.why,
       planOfRecord: plan.text,

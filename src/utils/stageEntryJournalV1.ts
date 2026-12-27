@@ -554,7 +554,7 @@ async function recoverAndReplayCommittedJournalV1(
     deferredPlanRevisionAdoption: deferredAdoption,
     journalTransitionId: transitionId,
     ...(departed && departed.from !== departed.to
-      ? { departedStage: departed.from, departedStageRetireBefore: departed.startedAt }
+      ? { departedStage: departed.from, departedStageRetireBefore: departed.startedAt, enteredStage: departed.to }
       : {}),
   });
 }

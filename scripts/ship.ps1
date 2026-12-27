@@ -96,6 +96,15 @@ function Wait-Live([string]$v) {
     }
 }
 
+function Format-StepsLeft([string]$v, [string[]]$Steps) {
+    # One command per line: joined on one line and pasted, they would carry on
+    # after one of them failed. The blank line after the heading makes GitHub's
+    # run summary show the commands as a code block.
+    @('', "$v is published; still to do:", '')
+    foreach ($step in $Steps) { "    $step" }
+    ''
+}
+
 function Stop-Ship([string[]]$Lines) {
     # The run's last lines, repeated in the GitHub run summary.
     Write-Host ""
@@ -247,12 +256,12 @@ foreach ($release in $published) {
         $steps += $rollout
     }
     if ($steps.Count -gt 0) {
-        $left += "$($release.version) is published; still to do: $($steps -join '; ')"
+        $left += Format-StepsLeft $release.version $steps
     }
 }
 # -Version rolls out a version this run did not publish.
 if ($Version -and $rollout.Count -gt 0) {
-    $left += "$target is published; still to do: $($rollout -join '; ')"
+    $left += Format-StepsLeft $target $rollout
 }
 if ($needsSignIn -and $env:GITHUB_ACTIONS -eq 'true') {
     $left = @("Run the git commands in a clone on the laptop or dev box with nothing uncommitted or unpushed, signed in with a token that has the Workflows permission.") + $left

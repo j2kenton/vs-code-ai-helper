@@ -655,7 +655,12 @@ function collectRetroactiveTickClaimsInternalV1(
   }
   for (let i = heading.line + 1; i < end; i++) {
     const line = lines[i];
-    if (!line || line.fenced || PART_CLAIM_LINE.test(line.text)) {
+    if (!line || line.fenced) {
+      continue;
+    }
+    if (PART_CLAIM_LINE.test(line.text)) {
+      // The bullets that are a part's evidence are not claims about single items.
+      i += EVIDENCE_BELOW_RE_V1.test(line.text) ? partEvidenceLineIndicesV1(lines, i, end).length : 0;
       continue;
     }
     const parsed = parsePlanItemChecklistLine(line.text, planItemKeys);
@@ -742,11 +747,53 @@ export function collectPartLevelTickClaimsV1(ownSummary: string): PartLevelTickC
       continue;
     }
     const parsed = parsePartLevelClaimLine(line.text);
-    if (parsed) {
-      claims.push(parsed);
+    if (!parsed) {
+      continue;
     }
+    if (!EVIDENCE_BELOW_RE_V1.test(line.text)) {
+      claims.push(parsed);
+      continue;
+    }
+    const below = partEvidenceLineIndicesV1(lines, i, end).map((index) =>
+      lines[index]!.text.trim().replace(/^[-*][ \t]+/, "")
+    );
+    claims.push({ partNumber: parsed.partNumber, evidence: below.join(" ") });
   }
   return claims;
+}
+
+/** A part line that ends at "evidence:", so its evidence is written below it. */
+const EVIDENCE_BELOW_RE_V1 = /evidence:[ \t]*\r?$/i;
+
+/**
+ * The lines holding the evidence of the part line at `partLine`: the more-indented bullets directly below it,
+ * with their wrapped lines. They stop at a blank line, a line that is not more indented, a heading, a code fence
+ * or another part line.
+ */
+function partEvidenceLineIndicesV1(
+  lines: ReadonlyArray<{ readonly text: string; readonly fenced: boolean } | undefined>,
+  partLine: number,
+  end: number
+): number[] {
+  const indentOf = (text: string): number => /^[ \t]*/.exec(text)![0].length;
+  const partIndent = indentOf(lines[partLine]!.text);
+  const indices: number[] = [];
+  for (let i = partLine + 1; i < end; i++) {
+    const line = lines[i];
+    if (
+      !line ||
+      line.fenced ||
+      line.text.trim().length === 0 ||
+      indentOf(line.text) <= partIndent ||
+      /^[ \t]*(?:#|```|~~~)/.test(line.text) ||
+      PART_CLAIM_LINE.test(line.text) ||
+      (indices.length === 0 && !/^[ \t]*[-*][ \t]+/.test(line.text))
+    ) {
+      break;
+    }
+    indices.push(i);
+  }
+  return indices;
 }
 
 /** One open plan item's reason, as the round itself reported it. RC2 #13. */
@@ -802,7 +849,11 @@ export function collectPlanItemReasonsV1(
   }
   for (let i = heading.line + 1; i < end; i++) {
     const line = lines[i];
-    if (!line || line.fenced || PART_CLAIM_LINE.test(line.text)) {
+    if (!line || line.fenced) {
+      continue;
+    }
+    if (PART_CLAIM_LINE.test(line.text)) {
+      i += EVIDENCE_BELOW_RE_V1.test(line.text) ? partEvidenceLineIndicesV1(lines, i, end).length : 0;
       continue;
     }
     const parsed = parsePlanItemChecklistLine(line.text, planItemKeys);
@@ -4279,7 +4330,18 @@ export function filterAlreadyCheckedPlanItemsV1(
  *    its verification evidence, so the caller can record them in the run log
  *    for audit rather than treating every tick as identical.
  */
-export type MergeChecklistProgressResultV1 =
+/** A whole-Part claim that ticked nothing, and why. */
+export interface RejectedPartClaimV1 {
+  readonly label: string;
+  readonly reason: string;
+}
+
+export type MergeChecklistProgressResultV1 = {
+  /** Part claims that were not accepted, on every result kind. */
+  readonly rejectedPartClaims?: readonly RejectedPartClaimV1[];
+} & MergeChecklistOutcomeV1;
+
+type MergeChecklistOutcomeV1 =
   | { readonly kind: "unchanged"; readonly alreadyRecorded?: readonly string[] }
   | { readonly kind: "no-report"; readonly alreadyRecorded?: readonly string[] }
   | {
@@ -4402,15 +4464,20 @@ export function mergeChecklistProgressV1(
   // part's one evidence string. A part naming no matching heading, or
   // carrying no evidence, contributes nothing to `reported` but is still
   // named in `missingEvidenceSamples` so it surfaces rather than vanishing.
+  const rejectedPartClaims: RejectedPartClaimV1[] = [];
+  const withRejected = <T extends MergeChecklistOutcomeV1>(result: T): MergeChecklistProgressResultV1 =>
+    rejectedPartClaims.length > 0 ? { ...result, rejectedPartClaims } : result;
   for (const partClaim of collectPartLevelTickClaimsV1(own)) {
     const label = `Part ${partClaim.partNumber}`;
     if (partClaim.evidence.length === 0) {
       missingEvidenceSamples.push(label);
+      rejectedPartClaims.push({ label, reason: "no evidence on its line or directly below it" });
       continue;
     }
     const itemTexts = collectPlanItemsUnderPartHeadingV1(planOfRecord, partClaim.partNumber);
     if (itemTexts.length === 0) {
       missingEvidenceSamples.push(`${label} (no matching "## Part ${partClaim.partNumber}" heading in the plan)`);
+      rejectedPartClaims.push({ label, reason: "no such part in the plan" });
       continue;
     }
     for (const itemText of itemTexts) {
@@ -4527,21 +4594,21 @@ export function mergeChecklistProgressV1(
 
   if (reported.size === 0) {
     if (unverifiedTestItems.length > 0) {
-      return {
+      return withRejected({
         kind: "unverified-test-evidence",
         unverifiedSample: unverifiedTestItems.slice(0, 2),
         unverifiedAll: unverifiedTestItems,
-      };
+      });
     }
     if (missingEvidenceSamples.length > 0) {
-      return {
+      return withRejected({
         kind: "no-match",
         unmatchedSample: missingEvidenceSamples.slice(0, 2),
         unmatchedAll: missingEvidenceSamples,
         ...(alreadyRecorded.length > 0 ? { alreadyRecorded } : {}),
-      };
+      });
     }
-    return alreadyRecorded.length > 0 ? { kind: "no-report", alreadyRecorded } : { kind: "no-report" };
+    return withRejected(alreadyRecorded.length > 0 ? { kind: "no-report", alreadyRecorded } : { kind: "no-report" });
   }
 
   const { prefix, region } = scopeToLatestChecklistV1(planOfRecord);
@@ -4593,13 +4660,13 @@ export function mergeChecklistProgressV1(
     .join("");
 
   if (changed) {
-    return {
+    return withRejected({
       kind: "merged",
       ...(alreadyRecorded.length > 0 ? { alreadyRecorded } : {}),
       content: `${prefix}${mergedRegion}`,
       ...(retroactiveTicks.length > 0 ? { retroactiveTicks } : {}),
       ...(unverifiedTestItems.length > 0 ? { unverifiedTestItems } : {}),
-    };
+    });
   }
 
   // The round reported ticks, but the merge loop above never matched one to a
@@ -4615,14 +4682,14 @@ export function mergeChecklistProgressV1(
     }
   }
   if (unmatchedAll.length > 0) {
-    return {
+    return withRejected({
       kind: "no-match",
       unmatchedSample: unmatchedAll.slice(0, 2),
       unmatchedAll,
       ...(alreadyRecorded.length > 0 ? { alreadyRecorded } : {}),
-    };
+    });
   }
-  return alreadyRecorded.length > 0 ? { kind: "unchanged", alreadyRecorded } : { kind: "unchanged" };
+  return withRejected(alreadyRecorded.length > 0 ? { kind: "unchanged", alreadyRecorded } : { kind: "unchanged" });
 }
 
 /**

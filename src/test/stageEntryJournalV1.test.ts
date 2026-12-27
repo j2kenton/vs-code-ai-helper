@@ -27,6 +27,8 @@ import {
   writeStageEntryJournalV1,
   type StageEntryJournalV1,
 } from "../utils/stageEntryJournalV1";
+import { WorkflowDecisionStoreV1 } from "../state/workflowDecisionStoreV1";
+import { __extensionContextV1TestOnly } from "../utils/extensionContextV1";
 import type { TaskProgress } from "../types/taskProgress";
 import { getCanonicalImplementationUri, getPlanRevisionJournalUri } from "../utils/implementationArtifactResolver";
 import { previousVersionUri } from "../utils/artifactBackups";
@@ -330,6 +332,83 @@ void describe("recoverStageEntryJournalV1 (Phase A: decide + rollback)", () => {
 
       assert.equal(outcome.kind, "committed");
       assert.equal(await readStageEntryJournalV1(folderUri), undefined, "a committed journal always rolls forward and is cleaned up");
+    });
+  });
+
+  void it("the replay moves an open deviation card to the entered stage, once", async () => {
+    await withHarness(async () => {
+      const { folderPath, folderUri } = makeTaskFolder({ currentStage: "impl-high-review" });
+      const backing = new Map<string, unknown>();
+      const memento = {
+        keys: (): readonly string[] => [...backing.keys()],
+        get: <T>(key: string, fallback?: T): T | undefined => (backing.has(key) ? (backing.get(key) as T) : fallback),
+        update: (key: string, value: unknown): Thenable<void> => {
+          backing.set(key, value);
+          return Promise.resolve();
+        },
+      };
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const chatStore = require("../utils/chatHistoryStore") as Record<string, unknown>;
+      const originalAppend = chatStore["appendChatMessageV1"];
+      const messages: Array<{ stage: string; decisionId?: string }> = [];
+      chatStore["appendChatMessageV1"] = (_folder: string, message: (typeof messages)[number]) => {
+        messages.push(message);
+        return Promise.resolve();
+      };
+      __extensionContextV1TestOnly.set({
+        subscriptions: [],
+        extensionUri: vscode.Uri.file(REAL_ROOT),
+        workspaceState: memento,
+        globalState: memento,
+      } as unknown as vscode.ExtensionContext);
+      try {
+        const store = new WorkflowDecisionStoreV1(memento as unknown as vscode.Memento);
+        const createdAt = "2026-01-01T00:00:00.000Z";
+        await store.post({
+          decisionId: "replayed-card",
+          decisionKey: "ownerPlanDecision:plan-deviation-11112222",
+          taskCanonicalId: folderPath,
+          stage: "impl",
+          whatHappened: "Kept quotes.",
+          whyUserNeeded: "Automation cannot decide this alone.",
+          options: [
+            {
+              optionId: "doNothing",
+              label: "Do nothing",
+              consequence: "Nothing.",
+              resumeKind: "unpause",
+              effect: { kind: "doNothing" },
+            },
+          ],
+          recommendation: { kind: "option", optionId: "doNothing", reasoning: "Only option." },
+          gating: { holdsTaskPaused: false, unblocksProgress: false, detail: "Nothing is gated." },
+          createdAt,
+        });
+        const journal = baseJournal({
+          from: "impl",
+          to: "impl-high-review",
+          startedAt: new Date(Date.now() + 1000).toISOString(),
+          phase: "committed",
+        });
+
+        // Twice: a second replay of the same transition must add no second line.
+        for (let replay = 0; replay < 2; replay += 1) {
+          await beginStageEntryJournalV1(folderUri, journal);
+          await recoverStageEntryJournalV1(folderUri);
+        }
+
+        const card = store.get("replayed-card");
+        assert.equal(card?.state, "pending");
+        assert.equal(card?.stage, "impl-high-review");
+        assert.equal(card?.createdAt, createdAt);
+        assert.deepEqual(
+          messages.filter((message) => message.decisionId === "replayed-card").map((message) => message.stage),
+          ["impl-high-review"]
+        );
+      } finally {
+        __extensionContextV1TestOnly.reset();
+        chatStore["appendChatMessageV1"] = originalAppend;
+      }
     });
   });
 

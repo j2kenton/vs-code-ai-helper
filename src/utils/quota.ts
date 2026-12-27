@@ -30,13 +30,13 @@ const QUOTA_MARKERS = ["quota", "rate limit", "ratelimit", "credits", "credit li
 /** Claude's limit sentence as the whole failure text, after Ensemble's own lead-ins only. */
 const CLAUDE_USAGE_LIMIT_FAILURE_V1 = new RegExp(
   "^(?:invoked, but (?:(?! - ).)+ - )?(?:cliExit\\.\\d+: )?(?:Claude Code CLI failed: )?" +
-    "You(?:'|’)ve hit your [A-Za-z0-9-]+(?: [A-Za-z0-9-]+){0,2} limit" +
+    "You(?:'|’)ve hit your (?:[A-Za-z0-9-]+(?: [A-Za-z0-9-]+){0,2} )?limit" +
     "(?:\\s*·\\s*resets\\s+" +
     // optional date, then a time, then an optional zone
     "(?:[A-Z][a-z]{2,8} \\d{1,2}(?:st|nd|rd|th)?(?:,? \\d{4})?(?:,| at)? )?" +
     "(?:\\d{1,2}(?::\\d{2})?\\s*[AaPp]\\.?[Mm]\\.?|\\d{1,2}:\\d{2})" +
     "(?:\\s*\\([A-Za-z0-9_+/-]+\\))?" +
-    ")?\\.?$"
+    ")?(?:\\s*·\\s*progress saved)?\\.?$"
 );
 /**
  * True when `message` is nothing but Claude Code's "You've hit your … limit", so a
@@ -186,15 +186,20 @@ export function explicitProviderUsageLimitLineV1(text: string | undefined): stri
   return undefined;
 }
 
-const CLAUDE_USAGE_LIMIT_LINE_V1 = /^You(?:'|’)ve hit your ([A-Za-z0-9][A-Za-z0-9 -]{0,30}?) limit(?:\s*·\s*resets\s+(.+))?$/;
+/** Group 1 is the window name, when Claude gave one; group 2 is the reset text. */
+const CLAUDE_USAGE_LIMIT_LINE_V1 =
+  /^You(?:'|’)ve hit your (?:([A-Za-z0-9][A-Za-z0-9 -]{0,30}?) )?limit(?:\s*·\s*resets\s+(.+?))?(?:\s*·\s*progress saved\.?)?$/;
 
 /**
  * Claude Code's "You've hit your 5-hour limit · resets 1pm (…)", only when it
- * is the whole of the last non-empty line of `text`.
+ * is the whole of the last non-empty line of `text`. Without a window name the
+ * words are too ordinary for that, so they must be the only line.
  */
 export function claudeUsageLimitLineV1(text: string | undefined): string | undefined {
-  const last = (text ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean).pop();
-  return last !== undefined && CLAUDE_USAGE_LIMIT_LINE_V1.test(last) ? last : undefined;
+  const lines = (text ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const last = lines.at(-1);
+  const match = last === undefined ? null : CLAUDE_USAGE_LIMIT_LINE_V1.exec(last);
+  return match && (match[1] !== undefined || lines.length === 1) ? last : undefined;
 }
 
 /**
@@ -206,7 +211,8 @@ export function describeExplicitUsageLimitV1(providerLabel: string, limitLine: s
   const claude = CLAUDE_USAGE_LIMIT_LINE_V1.exec(limitLine);
   if (claude) {
     const resetsAt = claude[2] ? `it resets ${claude[2]}` : "check the provider for when it resets";
-    return `${providerLabel}'s ${claude[1]} usage limit is used up; ${resetsAt}.`;
+    const subject = claude[1] ? `${providerLabel}'s ${claude[1]}` : "Claude Code CLI's";
+    return `${subject} usage limit is used up; ${resetsAt}.`;
   }
   const windowMatch = /(\d+)[\s-]*(hour|minute|day|week)/i.exec(limitLine);
   const windowWord = windowMatch ? `${windowMatch[1]}-${windowMatch[2]!.toLowerCase()} ` : "";
@@ -330,13 +336,48 @@ function parseClockTimeReset(message: string, now: Date): string | undefined {
   }
 
   try {
-    const dateParts = (date: Date): { year: number; month: number; day: number } => {
-      const parts = new Intl.DateTimeFormat("en-US", {
-        timeZone, year: "numeric", month: "2-digit", day: "2-digit",
-      }).formatToParts(date);
-      const get = (type: string): number => Number(parts.find((p) => p.type === type)?.value);
-      return { year: get("year"), month: get("month"), day: get("day") };
-    };
+    let { year, month, day } = datePartsInZoneV1(now, timeZone);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const candidate = resolveWallTimeInZoneV1(year, month, day, hour24, minute, timeZone);
+      if (candidate === "ambiguous") {
+        return undefined;
+      }
+      if (candidate !== undefined && candidate > now.getTime()) {
+        return new Date(candidate).toISOString();
+      }
+      const next = new Date(Date.UTC(year, month - 1, day + 1));
+      year = next.getUTCFullYear();
+      month = next.getUTCMonth() + 1;
+      day = next.getUTCDate();
+    }
+    return undefined;
+  } catch {
+    // Unknown/invalid IANA zone name — Intl throws RangeError.
+    return undefined;
+  }
+}
+
+/** The calendar date of `date` in `timeZone`. Throws on an unknown zone. */
+function datePartsInZoneV1(date: Date, timeZone: string): { year: number; month: number; day: number } {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(date);
+  const get = (type: string): number => Number(parts.find((p) => p.type === type)?.value);
+  return { year: get("year"), month: get("month"), day: get("day") };
+}
+
+/**
+ * The instant of a wall-clock time in `timeZone`: `undefined` when a clock change skips it, `"ambiguous"` when
+ * one repeats it. Throws on an unknown zone.
+ */
+function resolveWallTimeInZoneV1(
+  year: number,
+  month: number,
+  day: number,
+  hour24: number,
+  minute: number,
+  timeZone: string
+): number | undefined | "ambiguous" {
     const offsetMinutesAt = (utcGuessMs: number): number | undefined => {
       const parts = new Intl.DateTimeFormat("en-US", {
         timeZone, timeZoneName: "longOffset", hour: "2-digit",
@@ -364,55 +405,85 @@ function parseClockTimeReset(message: string, now: Date): string | undefined {
       const gotMinute = Number(check.find((p) => p.type === "minute")?.value);
       return gotHour === hour24 && gotMinute === minute;
     };
-    const resolveCandidate = (year: number, month: number, day: number): number | undefined | "ambiguous" => {
-      const naiveUtcMs = Date.UTC(year, month - 1, day, hour24, minute, 0);
-      const offsetMinutes = offsetMinutesAt(naiveUtcMs);
-      if (offsetMinutes === undefined) {
-        return undefined;
-      }
-      const targetUtcMs = naiveUtcMs - offsetMinutes * 60_000;
-      if (!reproducesWallTime(targetUtcMs)) {
-        return undefined;
-      }
-      // A DST fall-back fold repeats one local hour on the transition day:
-      // two distinct UTC instants (the pre- and post-transition offsets)
-      // both reproduce the requested wall-clock time. Probe the offsets well
-      // outside the transition window (+/-12h) and, if they differ, check
-      // whether the other offset also yields a valid, distinct candidate.
-      const offsetBefore = offsetMinutesAt(targetUtcMs - 12 * 3_600_000);
-      const offsetAfter = offsetMinutesAt(targetUtcMs + 12 * 3_600_000);
-      if (offsetBefore !== undefined && offsetAfter !== undefined && offsetBefore !== offsetAfter) {
-        for (const altOffset of [offsetBefore, offsetAfter]) {
-          if (altOffset === offsetMinutes) {
-            continue;
-          }
-          const altUtcMs = naiveUtcMs - altOffset * 60_000;
-          if (altUtcMs !== targetUtcMs && reproducesWallTime(altUtcMs)) {
-            return "ambiguous";
-          }
+    const naiveUtcMs = Date.UTC(year, month - 1, day, hour24, minute, 0);
+    const offsetMinutes = offsetMinutesAt(naiveUtcMs);
+    if (offsetMinutes === undefined) {
+      return undefined;
+    }
+    const targetUtcMs = naiveUtcMs - offsetMinutes * 60_000;
+    if (!reproducesWallTime(targetUtcMs)) {
+      return undefined;
+    }
+    // A DST fall-back fold repeats one local hour on the transition day:
+    // two distinct UTC instants (the pre- and post-transition offsets)
+    // both reproduce the requested wall-clock time. Probe the offsets well
+    // outside the transition window (+/-12h) and, if they differ, check
+    // whether the other offset also yields a valid, distinct candidate.
+    const offsetBefore = offsetMinutesAt(targetUtcMs - 12 * 3_600_000);
+    const offsetAfter = offsetMinutesAt(targetUtcMs + 12 * 3_600_000);
+    if (offsetBefore !== undefined && offsetAfter !== undefined && offsetBefore !== offsetAfter) {
+      for (const altOffset of [offsetBefore, offsetAfter]) {
+        if (altOffset === offsetMinutes) {
+          continue;
+        }
+        const altUtcMs = naiveUtcMs - altOffset * 60_000;
+        if (altUtcMs !== targetUtcMs && reproducesWallTime(altUtcMs)) {
+          return "ambiguous";
         }
       }
-      return targetUtcMs;
-    };
-
-    let { year, month, day } = dateParts(now);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const candidate = resolveCandidate(year, month, day);
-      if (candidate === "ambiguous") {
-        return undefined;
-      }
-      if (candidate !== undefined && candidate > now.getTime()) {
-        return new Date(candidate).toISOString();
-      }
-      const next = new Date(Date.UTC(year, month - 1, day + 1));
-      year = next.getUTCFullYear();
-      month = next.getUTCMonth() + 1;
-      day = next.getUTCDate();
     }
+    return targetUtcMs;
+}
+
+const SHORT_OR_FULL_MONTHS_V1 = [
+  "january", "february", "march", "april", "may", "june",
+  "july", "august", "september", "october", "november", "december",
+];
+
+/**
+ * "resets Dec 30, 5pm (Asia/Jerusalem)", with a year only when it differs ("Jan 2, 2027, 5pm (…)"). Without a
+ * year it is the next time that date occurs in the zone. `null` when the message has this form but names no
+ * real future instant, so no other parser may read its date without the zone.
+ */
+function parseDatedZonedReset(message: string, now: Date): string | null | undefined {
+  const match =
+    /\bresets?\s+([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?(?:,|\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?\s*\(([^)]*)\)/i.exec(
+      message
+    );
+  if (!match) {
     return undefined;
+  }
+  const name = match[1]!.toLowerCase();
+  const month = SHORT_OR_FULL_MONTHS_V1.findIndex(
+    (full) => full === name || full.slice(0, 3) === name || (name === "sept" && full === "september")
+  ) + 1;
+  const day = Number(match[2]);
+  const hour = Number(match[4]);
+  const minute = match[5] === undefined ? 0 : Number(match[5]);
+  const timeZone = match[7]!.trim();
+  if (month === 0 || hour < 1 || hour > 12 || minute > 59 || timeZone.length === 0) {
+    return null;
+  }
+  const hour24 = (hour % 12) + (match[6]!.toLowerCase() === "p" ? 12 : 0);
+  try {
+    const first = match[3] === undefined ? datePartsInZoneV1(now, timeZone).year : Number(match[3]);
+    // Without a year, 29 February may be several years away.
+    const last = match[3] === undefined ? first + 8 : first;
+    for (let year = first; year <= last; year++) {
+      if (new Date(Date.UTC(year, month - 1, day)).getUTCDate() !== day) {
+        continue;
+      }
+      const instant = resolveWallTimeInZoneV1(year, month, day, hour24, minute, timeZone);
+      if (instant === undefined || instant === "ambiguous") {
+        return null;
+      }
+      if (instant > now.getTime()) {
+        return new Date(instant).toISOString();
+      }
+    }
+    return null;
   } catch {
-    // Unknown/invalid IANA zone name — Intl throws RangeError.
-    return undefined;
+    return null;
   }
 }
 
@@ -542,12 +613,15 @@ function parseAbsoluteDateReset(message: string, now: Date): string | undefined 
  */
 export function parseQuotaResetV1(message: string | undefined, now: Date): string | undefined {
   const value = message ?? "";
-  return (
-    parseClockTimeReset(value, now) ??
-    parseRelativeDurationReset(value, now) ??
-    parseAbsoluteDateReset(value, now) ??
-    parseTryAgainAtReset(value, now)
-  );
+  const soon = parseClockTimeReset(value, now) ?? parseRelativeDurationReset(value, now);
+  if (soon !== undefined) {
+    return soon;
+  }
+  const dated = parseDatedZonedReset(value, now);
+  if (dated !== undefined) {
+    return dated ?? undefined;
+  }
+  return parseAbsoluteDateReset(value, now) ?? parseTryAgainAtReset(value, now);
 }
 
 /** Byte-for-byte the tail every quota-parked remedy message used before a

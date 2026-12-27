@@ -19,6 +19,7 @@ import {
   recordRaisedNoticeV1,
 } from "../utils/notificationTaskContextV1";
 import { runFastForwardPublishChecksV1 } from "../utils/fastForwardPublishChecksV1";
+import { buildStalePublishTextV1 } from "../utils/publishStaleVerdictV1";
 import { terminalEntryFor } from "../utils/operationNotificationBridge";
 import {
   recordStageActionTerminalOutcomeV1,
@@ -83,6 +84,36 @@ void describe("Fast Forward Publish Checks refusal (RC7 item 5)", () => {
     ]);
     assert.doesNotMatch(PUBLISH_CHECKS_NO_REASON_V1, /without saying why/);
     assert.match(PUBLISH_CHECKS_NO_REASON_V1, /could not be established/);
+  });
+
+  void it("the out-of-date card's text is the closing line's reason, naming the changed file", async () => {
+    const { calls, op } = fakeOp();
+    const notice = buildStalePublishTextV1({
+      reviewStageName: "Low-Level Code Review",
+      stale: [{ name: "plan-final.md" }],
+      nestedItemsAdded: 0,
+      openNestedItems: 0,
+    }).notice;
+    await runFastForwardPublishChecksV1({
+      taskFolderPath: TASK,
+      runChecks: () => {
+        recordRaisedNoticeV1(notice);
+        return Promise.resolve(false);
+      },
+      isFreshAfterChecks: () => Promise.resolve(false),
+      op,
+    });
+    assert.deepEqual(calls, [`settleAs:refused:${notice}`, `report:${notice}`]);
+    assert.match(notice, /plan-final\.md/);
+    assert.doesNotMatch(calls.join("\n"), /neither a notice nor a recorded outcome|declined to start/);
+  });
+
+  void it("the out-of-date branch of runPublishChecks records the notice after posting the card", () => {
+    const checks = fs.readFileSync(path.join(__dirname, "..", "..", "src", "commands", "runPublishChecks.ts"), "utf8");
+    assert.match(
+      checks,
+      /noticeText: staleText\.notice,[\s\S]{0,400}recordRaisedNoticeV1\(staleText\.notice\);[\s\S]{0,200}settleAs\("refused", staleText\.notice\)/
+    );
   });
 
   void it("executes the branch: a fresh result continues without settling", async () => {

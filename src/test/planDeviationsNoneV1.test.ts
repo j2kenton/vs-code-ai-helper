@@ -3,6 +3,8 @@
  * a plan-deviation card with "Approve plan deviation" recommended.
  */
 import * as assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
 import { describe, it } from "node:test";
 import { isNoDeviationStatementV1, parsePlanDeviationsV1 } from "../utils/reviewReadiness";
 
@@ -167,6 +169,155 @@ void describe("plan deviations that say 'None' (1.19.8 item 11)", () => {
     ]) {
       assert.equal(parsePlanDeviationsV1(withDeviations(body)).length, 1, body);
     }
+  });
+});
+
+const fixture = (name: string): string =>
+  readFileSync(path.join(process.cwd(), "src", "test", "fixtures", "f6-2026-12-26", name), "utf8");
+
+void describe("item 1: plan deviations are read by their indentation", () => {
+  void it("v1f5's section gives six deviations and none for the introducing line", () => {
+    const deviations = parsePlanDeviationsV1(fixture("v1f5-apply-review-summary.md"));
+    assert.equal(deviations.length, 6);
+    assert.ok(!deviations.some((d) => d.problem.startsWith("Earlier rounds")));
+    assert.equal(deviations.filter((d) => d.carriedOver).length, 4);
+  });
+
+  void it("chat2's 'Carried from the last round:' section gives seven", () => {
+    const deviations = parsePlanDeviationsV1(fixture("chat2-apply-review-run.md"));
+    assert.equal(deviations.length, 7);
+    assert.equal(deviations.filter((d) => d.carriedOver).length, 4);
+  });
+
+  void it("keeps a real deviation and its detail sub-bullets together", () => {
+    const deviations = parsePlanDeviationsV1(
+      withDeviations("- The retry limit is 5 instead of 3.\n  - The API allows 5.\n  - The test says 5.")
+    );
+    assert.equal(deviations.length, 1);
+    assert.match(deviations[0]!.problem, /retry limit is 5[\s\S]*API allows 5[\s\S]*test says 5/);
+  });
+
+  void it("keeps a title-only parent with its details as one deviation", () => {
+    for (const title of ["**Extra row break:**", "Retry handling differs:"]) {
+      const deviations = parsePlanDeviationsV1(
+        withDeviations(`- ${title}\n  - A new row starts.\n  - The plan has no such rule.`)
+      );
+      assert.equal(deviations.length, 1, title);
+      assert.ok(deviations[0]!.problem.startsWith(title), title);
+      assert.match(deviations[0]!.problem, /A new row starts[\s\S]*no such rule/);
+    }
+  });
+
+  void it("does not read a statement ending in a colon as carried over", () => {
+    const deviations = parsePlanDeviationsV1(
+      withDeviations("- The id is unchanged but the label differs:\n  - The label says Accept.\n  - The id says approve.")
+    );
+    assert.equal(deviations.length, 1);
+    assert.equal(deviations[0]!.carriedOver, undefined);
+  });
+
+  void it("reads each sub-bullet under 'Other deviations:' as its own deviation", () => {
+    const deviations = parsePlanDeviationsV1(
+      withDeviations("- Other deviations:\n  - The cache was removed.\n  - The log was added.")
+    );
+    assert.deepEqual(
+      deviations.map((d) => d.problem),
+      ["The cache was removed.", "The log was added."]
+    );
+    assert.ok(deviations.every((d) => !d.carriedOver));
+  });
+
+  void it("never lets a 'none new' lead-in hide the deviations listed under it", () => {
+    const listed = "  - `ship.ps1` says to check the Marketplace.\n  - The limit matcher accepts three words.";
+    for (const leadIn of [
+      "No new deviations. Earlier rounds' deviations are unchanged:",
+      "None this round. Carried from the last round:",
+      "None. Earlier rounds' deviations, unchanged:",
+      "**No new deviations.** Earlier rounds' deviations, unchanged:",
+      "None — carried over from earlier rounds:",
+    ]) {
+      const deviations = parsePlanDeviationsV1(withDeviations(`- ${leadIn}\n${listed}`));
+      assert.equal(deviations.length, 2, leadIn);
+      assert.ok(deviations.every((d) => d.carriedOver), leadIn);
+    }
+  });
+
+  void it("keeps the bullets when a plain introduction lists earlier rounds' deviations", () => {
+    const listed = "- `ship.ps1` says to check the Marketplace.\n- The limit matcher accepts three words.";
+    for (const introduction of [
+      "No new deviations. Earlier rounds' deviations are unchanged:",
+      "None this round.\n\nEarlier rounds' deviations, unchanged:",
+      "Carried from the last round:",
+    ]) {
+      const deviations = parsePlanDeviationsV1(withDeviations(`${introduction}\n\n${listed}`));
+      assert.equal(deviations.length, 2, introduction);
+      assert.ok(deviations.every((d) => d.carriedOver), introduction);
+    }
+  });
+
+  void it("only the sentence directly above the bullets makes them earlier rounds' ones", () => {
+    const notes = "- A counts line that quotes a phrase with a space is refused.\n- An older failing run is refused.";
+    const body = [
+      "No new deviations. Earlier rounds' deviations, unchanged: both cards are still open.",
+      "",
+      "Two side effects to know about:",
+      "",
+      notes,
+    ].join("\n");
+    assert.deepEqual(parsePlanDeviationsV1(withDeviations(body)), []);
+
+    const deviations = parsePlanDeviationsV1(
+      withDeviations(`Earlier rounds' deviations, unchanged: both cards are still open.\n\n${notes}`)
+    );
+    assert.deepEqual(deviations.map((d) => d.carriedOver), [undefined, undefined]);
+  });
+
+  void it("stops marking bullets as carried over when a later line introduces another list", () => {
+    const earlier = "- The retry limit is 5 instead of the planned 3.";
+    const added = "- The retry limit is 10 instead of the planned 3.";
+    for (const between of ["\n\nNew this round:\n\n", "\nNew this round:\n", "\n\nAlso changed.\n\n"]) {
+      const deviations = parsePlanDeviationsV1(
+        withDeviations(`Earlier rounds' deviations, unchanged:\n\n${earlier}${between}${added}`)
+      );
+      assert.deepEqual(deviations.map((d) => d.carriedOver), [true, undefined], JSON.stringify(between));
+    }
+  });
+
+  void it("after 'no new deviations', a later list of notes raises no card", () => {
+    const body = [
+      "No new deviations. Earlier rounds' deviations, unchanged:",
+      "",
+      "- The limit matcher accepts three words.",
+      "",
+      "Two side effects to know about:",
+      "",
+      "- An older failing run is refused.",
+    ].join("\n");
+    assert.deepEqual(
+      parsePlanDeviationsV1(withDeviations(body)).map((d) => [d.problem, d.carriedOver]),
+      [["The limit matcher accepts three words.", true]]
+    );
+  });
+
+  void it("reads the sub-bullets of any other 'none' bullet, without marking them as carried over", () => {
+    const deviations = parsePlanDeviationsV1(withDeviations("- None.\n  - The cache was removed."));
+    assert.deepEqual(deviations.map((d) => [d.problem, d.carriedOver]), [["The cache was removed.", undefined]]);
+  });
+
+  void it("reads a 'none new' lead-in nested under another lead-in the same way", () => {
+    const deviations = parsePlanDeviationsV1(
+      withDeviations("- Other deviations:\n  - No new deviations. Carried from the last round:\n    - The log was added.")
+    );
+    assert.deepEqual(deviations.map((d) => [d.problem, d.carriedOver]), [["The log was added.", true]]);
+  });
+
+  void it("keeps a carried-over deviation with its own sub-bullets as one", () => {
+    const deviations = parsePlanDeviationsV1(
+      withDeviations("- Carried from the last round:\n  - The cache was removed.\n    - It was never read.")
+    );
+    assert.equal(deviations.length, 1);
+    assert.equal(deviations[0]!.carriedOver, true);
+    assert.match(deviations[0]!.problem, /cache was removed[\s\S]*never read/);
   });
 });
 

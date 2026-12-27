@@ -289,6 +289,7 @@ import {
   normalizeChecklistItemTextV1,
   parseDeclinedBlockersV1,
   truncateChecklistItemTextV1,
+  type RejectedPartClaimV1,
 } from "../utils/implementationChecklist";
 import { formatAllowedTestCommandGuidanceV1, resolveAllowedTargetedTestCommandV1 } from "../utils/allowedTestCommandV1";
 import type { VerifiedCompleteReviewOutcomeV1 } from "../utils/latchAutoClearV1";
@@ -433,6 +434,7 @@ import { describeResumeNotSettledV1 } from "../utils/storedAnswerResumeV1";
 import { WorkflowUnavailableCodeV1 } from "../types/workflowAvailabilityV1";
 import { ChatInteractionRefV1, ChatInteractionResumeResultV1, ChatTarget, ChatViewProvider, isBlockingDecisionV1 } from "../views/chatView";
 import {
+  countCardsWaitingOnOwnerV1,
   describeFastForwardHoldV1,
   findBlockingDecisionSinceRunStartV1,
   latestApplyReviewChangedNothingV1,
@@ -646,6 +648,7 @@ import {
   reviewWorkspaceChangedSinceV1,
   staleReviewInputsV1,
 } from "../utils/reviewInputsChangedV1";
+import { withoutRecordedAnswerChangesV1 } from "../utils/publishStaleVerdictV1";
 import { formatReviewScopeLogV1, lastAcceptedReviewTimesV1, reviewRequestChangedV1 } from "../utils/reviewRequestChangedV1";
 import { buildStaleReviewVerdictTextV1 } from "../utils/staleReviewVerdictV1";
 import { latchingClaimsForRecordV1 } from "../utils/latchingClaimsFromRunLogV1";
@@ -3162,6 +3165,8 @@ export function buildChecklistMergeDiagnosticsNoteV1(input: {
   readonly unmatchedTotal?: number;
   /** Claims that restated items already ticked or excluded in the plan (bugs4 item 14). */
   readonly alreadyRecorded?: readonly string[];
+  /** Whole-Part claims that ticked nothing, named whatever the merge kind. */
+  readonly rejectedPartClaims?: readonly RejectedPartClaimV1[];
   readonly latchSet: boolean;
   readonly automaticChecklistReconciliation?: AutomaticChecklistReconciliationOutcomeV1;
 }): string {
@@ -3202,7 +3207,12 @@ export function buildChecklistMergeDiagnosticsNoteV1(input: {
   return (
     "\n\n## Checklist merge diagnostics\n\n" +
     `Merge kind: \`${input.mergeKind}\`.${unmatchedNote} Latch (\`checklistProgressUnreliable\`) after this round: ` +
-    `${input.latchSet ? "set" : "not set"}.${autoReconcileNote}`
+    `${input.latchSet ? "set" : "not set"}.` +
+    // After the latch sentence, so the claim lists above read as they always have.
+    (input.rejectedPartClaims && input.rejectedPartClaims.length > 0
+      ? ` Part claims not accepted: ${input.rejectedPartClaims.map((c) => `${c.label} (${c.reason})`).join("; ")}.`
+      : "") +
+    autoReconcileNote
   );
 }
 
@@ -4928,7 +4938,11 @@ export async function handleReviewRoutingOutcome(options: {
     const carriedGateBlockers = await readCarriedGateBlockersV1(folderUri, targetStage, blockers);
     const ownerDecisionBlocks = parseOwnerDecisionsNeededV1(content);
     if (ownerDecisionBlocks.length > 0) {
-      await raiseOwnerDecisionCardsFromReviewV1(folderUri.fsPath, targetStage, content).catch(() => []);
+      await raiseOwnerDecisionCardsFromReviewV1(folderUri.fsPath, targetStage, content, {
+        announceRejected: true,
+      }).catch(() => []);
+      // Raising a block replaced its card's recommendation; the review's deviation advice goes on top again.
+      await applyPlanDeviationAdviceV1(folderUri.fsPath, content).catch(() => undefined);
     }
     const allBlockersNeedOwnerDecision =
       blockers.length > 0 &&
@@ -11961,6 +11975,7 @@ export async function fastForwardReviewWithAI(
   if (initialAllNeedOwner) {
     if (initialOwnerBlocks.length > 0) {
       await raiseOwnerDecisionCardsFromReviewV1(resolved.folderUri.fsPath, targetStage, initialContent).catch(() => []);
+      await applyPlanDeviationAdviceV1(resolved.folderUri.fsPath, initialContent).catch(() => undefined);
     } else {
       // No plain-language decision block to raise a card from: raise one card naming the blockers, and say
       // the same in chat so the stop is explained.
@@ -12531,7 +12546,11 @@ export async function fastForwardReviewWithAI(
     const heldReason = describeFastForwardHoldV1(
       outcome.held,
       STAGE_DISPLAY_NAMES[targetStage] ?? targetStage,
-      outcome.attempts
+      outcome.attempts,
+      countCardsWaitingOnOwnerV1(
+        listPendingWorkflowDecisionsForTaskV1(normalizePath(resolved.folderUri.fsPath)),
+        isBlockingDecisionV1
+      )
     );
     recordOperationTerminalOutcomeV1(op.id, { state: "stopped", reason: heldReason });
     if (outcome.held.kind === "pending-decision" || outcome.held.kind === "no-change-decision") {
@@ -13939,9 +13958,12 @@ export async function nextStage(
   // gate) asks it too: overriding a blocker is not having seen that the plan changed.
   if (IMPL_REVIEW_STAGES.includes(resolved.progress.currentStage)) {
     const reviewFilename = STAGE_ARTIFACT_FILENAMES[resolved.progress.currentStage];
-    const staleCheck = reviewFilename
-      ? await staleReviewInputsV1(resolved.folderUri.fsPath, path.join(resolved.folderUri.fsPath, reviewFilename))
-      : undefined;
+    const reviewPath = reviewFilename ? path.join(resolved.folderUri.fsPath, reviewFilename) : undefined;
+    const checked = reviewPath ? await staleReviewInputsV1(resolved.folderUri.fsPath, reviewPath) : undefined;
+    const staleCheck =
+      checked && reviewPath
+        ? { ...checked, stale: await withoutRecordedAnswerChangesV1(resolved.folderUri.fsPath, reviewPath, checked.stale) }
+        : undefined;
     const advanceDestination = computeNextStage(
       resolved.progress.currentStage,
       await resolveConfiguredReviewStages(resolved.folderUri)
@@ -18114,6 +18136,9 @@ async function executeImplementationRun(
               checklistMergeResult?.kind === "unverified-test-evidence" ? checklistMergeResult.unverifiedSample : undefined,
           ...(checklistMergeResult?.kind === "no-match" ? { unmatchedTotal: checklistMergeResult.unmatchedAll.length } : {}),
           latchSet: persistedAfterRun?.checklistProgressUnreliable === true,
+          ...(checklistMergeResult?.rejectedPartClaims !== undefined
+            ? { rejectedPartClaims: checklistMergeResult.rejectedPartClaims }
+            : {}),
           // bugs4 item 14: claims that restated already-ticked or excluded items are
           // their own category, never "unmatched".
           ...(checklistMergeResult !== undefined &&

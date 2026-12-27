@@ -51,6 +51,7 @@ import {
 } from "../utils/activeFastForwardRunsV1";
 import { withdrawWorkflowDecisionsByKeyV1 } from "../utils/workflowDecisionDispatchV1";
 import { ReviewBlocker } from "../utils/reviewReadiness";
+import { normalizePath } from "../utils/taskRoot";
 import { safeRemoveDir } from "./testFsUtils";
 
 void describe("post-install owner-check move-on eligibility", () => {
@@ -3236,6 +3237,72 @@ void describe("postEnvironmentalAdvanceNoticeV1 — B4's advance-with-note notic
   // under the user before, or instead of, an answer ever being given. The
   // text now only makes that claim when auto-advance genuinely cannot
   // preempt it (auto-advance off, or no next stage to preempt into).
+  const DEVIATION_BLOCKERS: ReviewBlocker[] = ["plan-deviation-72dbbfad", "plan-deviation-152185bb"].map((id) => ({
+    category: "completion",
+    resolver: "environmental",
+    description: `Unapproved plan deviation ${id} needs an owner decision: extra row`,
+  }));
+
+  async function plateauCardWithOpenDeviationCards(name: string, blockers: ReviewBlocker[], plan: string) {
+    const store = new Map<string, string>();
+    installMemStore(store);
+    initNotificationRouter(new RecordingSurface());
+    const context = makeExtensionContext();
+    __extensionContextV1TestOnly.set(context);
+    const folderUri = makeTaskFolderUri(name);
+    seedProgress(store, folderUri, baseProgress({ status: "active", currentStage: "impl-low-review", reviewAttemptId: "a" }));
+    store.set(vscode.Uri.joinPath(folderUri, "plan-final.md").toString(), plan);
+    verifyTickedPlanItems(store, folderUri);
+    const decisions = new WorkflowDecisionStoreV1(context.workspaceState);
+    const canonicalId = normalizePath(folderUri.fsPath);
+    for (const id of ["plan-deviation-72dbbfad", "plan-deviation-152185bb"]) {
+      await decisions.post({
+        decisionId: `${name}-${id}`,
+        decisionKey: `ownerPlanDecision:${id}`,
+        taskCanonicalId: canonicalId,
+        stage: "impl-low-review",
+        whatHappened: "A deviation.",
+        whyUserNeeded: "Yours to approve.",
+        options: [{ optionId: "keep", label: "Keep the plan", consequence: "Keeps it.", resumeKind: "unpause", effect: { kind: "doNothing" } }],
+        recommendation: { kind: "none", reasoning: "Your call." },
+        createdAt: new Date().toISOString(),
+      });
+    }
+    try {
+      await escalateReviewToHuman(folderUri, "impl-low-review", "plateau", "stuck", "a", undefined, false, undefined, {
+        content: "Readiness: 7/10\n",
+        blockers,
+        taskFixableCount: 0,
+      });
+      return decisions.listPending().find((d) => d.decisionKey === "reviewPlateauEscalation")!;
+    } finally {
+      deactivateNotificationRouter();
+      __extensionContextV1TestOnly.reset();
+    }
+  }
+
+  const BUILT_PLAN = "<!-- ensemble:implementation-checklist -->\n- [x] item 1\n- [x] item 2";
+
+  void it("says to answer the open deviation cards first when they are all that holds the stage", async () => {
+    const card = await plateauCardWithOpenDeviationCards("cards-first", DEVIATION_BLOCKERS, BUILT_PLAN);
+    assert.match(card.whatHappened, /Answer the 2 open decision cards first; they settle these blockers\./);
+    assert.equal(card.recommendation.kind, "none");
+  });
+
+  void it("keeps today's stop card with one extra blocker or one open plan item", async () => {
+    const extra: ReviewBlocker[] = [
+      ...DEVIATION_BLOCKERS,
+      { category: "completion", resolver: "environmental", description: "The staging run was never checked" },
+    ];
+    for (const card of [
+      await plateauCardWithOpenDeviationCards("cards-extra", extra, BUILT_PLAN),
+      await plateauCardWithOpenDeviationCards("cards-open-item", DEVIATION_BLOCKERS, `${BUILT_PLAN}\n- [ ] item 3`),
+    ]) {
+      assert.doesNotMatch(card.whatHappened, /open decision cards first/);
+      assert.doesNotMatch(card.recommendation.reasoning, /open decision cards first/);
+    }
+  });
+
   void it("only claims the task stays on its stage until you choose when auto-advance cannot preempt it", async () => {
     const context = makeExtensionContext();
     __extensionContextV1TestOnly.set(context);

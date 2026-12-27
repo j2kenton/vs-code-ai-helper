@@ -57,7 +57,7 @@ import {
 } from "../utils/taskOperations";
 import { resolveHeadCommitSha } from "../utils/gitRepoInfo";
 import { normalizePath, resolveTaskRootCandidates } from "../utils/taskRoot";
-import { notificationTaskDisplayNameV1 } from "../utils/notificationTaskContextV1";
+import { notificationTaskDisplayNameV1, recordRaisedNoticeV1 } from "../utils/notificationTaskContextV1";
 import {
   clearStageActionTerminalOutcomeV1,
   recordStageActionTerminalOutcomeV1,
@@ -683,6 +683,8 @@ export async function runPublishChecks(
               recommend: { target: "action", reasoning: staleText.recommendationReasoning },
               alternatives: [...(staleText.offerBuildNewItems ? [rerunReview] : []), runAnyway],
             });
+            // No pop-up: the card says it. Fast Forward's last line quotes this as the reason.
+            recordRaisedNoticeV1(staleText.notice);
             operation.settleAs("refused", staleText.notice);
             return false;
           }

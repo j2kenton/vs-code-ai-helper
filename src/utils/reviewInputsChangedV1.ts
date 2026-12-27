@@ -69,9 +69,76 @@ interface ReviewInputsRecordEntryV1 {
   readonly workspace?: ReviewWorkspaceIdentityV1;
   /** Nested plan items at dispatch (bugs4 item 39); absent on records that predate it. */
   readonly nestedItemCount?: number;
+  /**
+   * Owner answers Ensemble wrote into the plan of record since the dispatch, in order. The chain starts at the
+   * recorded plan digest; each link holds the card answered and the plan's digest after the write.
+   */
+  readonly recordedAnswers?: readonly RecordedOwnerAnswerV1[];
+}
+
+export interface RecordedOwnerAnswerV1 {
+  readonly cardId: string;
+  readonly planDigest: string;
 }
 
 type ReviewInputsRecordV1 = Readonly<Record<string, ReviewInputsRecordEntryV1>>;
+
+function planTextDigestV1(text: string): string {
+  return crypto.createHash("sha256").update(normalizePlanOfRecordForDigestV1(text)).digest("hex");
+}
+
+function chainEndV1(entry: ReviewInputsRecordEntryV1): string | undefined {
+  return entry.recordedAnswers?.at(-1)?.planDigest ?? entry.digests?.[PLAN_OF_RECORD_FILENAME_V1];
+}
+
+/**
+ * Adds an owner answer to every review record whose chain ends at the plan text the answer was written over, and
+ * to no other: an edit made by anyone else breaks the chain for good. Best-effort, never blocks the answer.
+ */
+export async function recordOwnerAnswerInReviewInputsV1(
+  taskFolderPath: string,
+  cardId: string,
+  planBefore: string,
+  planAfter: string
+): Promise<void> {
+  try {
+    const record = await readRecordV1(taskFolderPath);
+    const before = planTextDigestV1(planBefore);
+    const link: RecordedOwnerAnswerV1 = { cardId, planDigest: planTextDigestV1(planAfter) };
+    let changed = false;
+    const next = Object.fromEntries(
+      Object.entries(record).map(([name, entry]) => {
+        if (chainEndV1(entry) !== before) {
+          return [name, entry];
+        }
+        changed = true;
+        return [name, { ...entry, recordedAnswers: [...(entry.recordedAnswers ?? []), link] }];
+      })
+    );
+    if (changed) {
+      await fs.writeFile(path.join(taskFolderPath, REVIEW_INPUTS_RECORD_FILENAME_V1), JSON.stringify(next, null, 2), "utf8");
+    }
+  } catch {
+    // Without the link the out-of-date card is shown, which is the safe direction.
+  }
+}
+
+/**
+ * The cards whose recorded answers account for everything that changed in the plan of record since the review of
+ * `reviewArtifactPath` was dispatched, or `undefined` when something else changed it.
+ */
+export async function recordedAnswerCardsForPlanV1(
+  taskFolderPath: string,
+  reviewArtifactPath: string
+): Promise<readonly string[] | undefined> {
+  const entry = (await readRecordV1(taskFolderPath))[path.basename(reviewArtifactPath)];
+  const answers = entry?.recordedAnswers;
+  if (!entry || !answers || answers.length === 0) {
+    return undefined;
+  }
+  const now = await digestInputV1(taskFolderPath, PLAN_OF_RECORD_FILENAME_V1);
+  return chainEndV1(entry) === now ? answers.map((answer) => answer.cardId) : undefined;
+}
 
 async function digestInputV1(taskFolderPath: string, name: string): Promise<string> {
   try {

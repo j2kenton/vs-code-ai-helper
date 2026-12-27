@@ -21,8 +21,10 @@ import {
   formatOpenPlanDeviationCardsV1,
   postOwnerOnlyBlockersCardV1,
   postOwnerPlanDecisionCardV1,
+  raiseOwnerDecisionCardsFromReviewV1,
   RECORD_OWNER_PLAN_DECISION_COMMAND_V1,
 } from "../commands/ownerPlanDecisionCommandV1";
+import { decodeMirroredDecisionV1 } from "../services/hostDecisionMirrorV1";
 import { buildEscalationDecisionV1, classifyEnvironmentalBlockerV1, isOwnerDecisionBlockerV1 } from "../utils/reviewEscalation";
 import { decideReviewRoute } from "../utils/reviewRouting";
 import { WorkflowDecisionStoreV1 } from "../state/workflowDecisionStoreV1";
@@ -396,7 +398,11 @@ void describe("bugs5 Step 23: the owner-decision command records the answer with
     assert.strictEqual(plan.match(/## Owner Decisions/g)?.length, 1);
     assert.strictEqual(plan.match(/plan-deviation-ab12cd34/g)?.length, 1, "the same note is not written twice");
     assert.ok(plan.includes("- [ ] Final verification"), "the checklist is untouched");
-    assert.strictEqual(readProgress(folder).blockerSupersessions?.length, 1);
+    // A plan deviation is answered for both code reviews, whichever one its card sits on.
+    assert.deepStrictEqual(
+      readProgress(folder).blockerSupersessions?.map((s) => s.stage).sort(),
+      ["impl-high-review", "impl-low-review"]
+    );
   });
 
   void it("a rejecting option notes the decision but neither excludes items nor sets the blocker aside", async () => {
@@ -525,7 +531,8 @@ void describe("an open deviation card follows the latest review's advice (v1f4 i
     const context = makeExtensionContext();
     __extensionContextV1TestOnly.set(context);
     const folder = makeTask(`advice-${Math.random().toString(36).slice(2)}`, "# Plan\n- [ ] One");
-    const post = () => postOwnerPlanDecisionCardV1({ taskFolderPath: folder, stage: "impl", block: block! });
+    const post = (route?: "round" | "review") =>
+      postOwnerPlanDecisionCardV1({ taskFolderPath: folder, stage: "impl", block: block!, ...(route ? { route } : {}) });
     await post();
     const read = () => new WorkflowDecisionStoreV1(context.workspaceState).listPending(normalizePath(folder))[0]!;
     return { folder, post, read };
@@ -576,7 +583,7 @@ void describe("an open deviation card follows the latest review's advice (v1f4 i
     const { folder, post, read } = await postedCard();
     await applyPlanDeviationAdviceV1(folder, reviewSaying(`- ${block!.id}: advise against - no`));
     const before = read();
-    await post();
+    await post("round");
     assert.deepEqual(read().recommendation, before.recommendation);
     assert.equal(read().decisionId, before.decisionId);
   });
@@ -785,6 +792,307 @@ void describe("bugs5 Step 24: Agent-gatherable evidence routing", () => {
   });
 });
 
+const f6Fixture = (name: string): string =>
+  nodeFs.readFileSync(nodePath.join(process.cwd(), "src", "test", "fixtures", "f6-2026-12-26", name), "utf8");
+
+const deviationSummary = (...lines: string[]): string => `## Plan deviations\n\n${lines.join("\n")}\n`;
+
+function deviationHarness(name: string) {
+  const context = makeExtensionContext();
+  __extensionContextV1TestOnly.set(context);
+  const folder = makeTask(`${name}-${Math.random().toString(36).slice(2)}`, "# Plan\n- [x] One");
+  const store = new WorkflowDecisionStoreV1(context.workspaceState);
+  return {
+    folder,
+    store,
+    open: () => store.listPending(normalizePath(folder)),
+    raise: (summary: string, stage: "impl" | "impl-high-review" = "impl") =>
+      raisePlanDeviationCardsV1(folder, stage, summary),
+    review: (content: string, announceRejected = false) =>
+      raiseOwnerDecisionCardsFromReviewV1(folder, "impl-low-review", content, { announceRejected }),
+    answer: async (optionId: string) => {
+      const card = store.listPending(normalizePath(folder))[0]!;
+      assert.equal((await store.resolve(card.decisionId, optionId)).kind, "resolved");
+    },
+  };
+}
+
+const reviewBlock = (id: string, options: string[], recommendation?: string): string =>
+  [
+    "## Owner decisions needed",
+    "",
+    `### ${id}`,
+    "Plan purpose: A row should say how it ended.",
+    "Problem: The round did something else.",
+    "Options:",
+    ...options.map((option) => `- ${option}`),
+    ...(recommendation ? [`Recommendation: ${recommendation}`] : []),
+  ].join("\n");
+
+const KEEP_OR_APPROVE = ["Keep the plan — build it as written.", "Approve the deviation — accept it."];
+const QUOTED_LINE = "- Kept the quoted-text choice in the parser module.";
+
+async function captureChat(run: () => Promise<unknown>): Promise<string[]> {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const chatStore = require("../utils/chatHistoryStore") as Record<string, unknown>;
+  const original = chatStore["appendChatMessageV1"];
+  const messages: string[] = [];
+  chatStore["appendChatMessageV1"] = (_folder: string, message: { text: string }) => {
+    messages.push(message.text);
+    return Promise.resolve();
+  };
+  try {
+    await run();
+  } finally {
+    chatStore["appendChatMessageV1"] = original;
+  }
+  return messages;
+}
+
+void describe("f6 item 1: one card per deviation, whoever repeats it", () => {
+  afterEach(() => __extensionContextV1TestOnly.reset());
+
+  void it("links all eight recorded rewordings to their originals", async () => {
+    for (const [originals, rewordings, total] of [
+      ["v1f5-implementation-run.md", "v1f5-apply-review-summary.md", 6],
+      ["chat2-implementation-run.md", "chat2-apply-review-run.md", 7],
+    ] as const) {
+      const h = deviationHarness("rewordings");
+      const first = await h.raise(f6Fixture(originals));
+      const second = await h.raise(f6Fixture(rewordings), "impl-high-review");
+      const carried = second.filter((result) => result.deviation.carriedOver);
+      assert.equal(carried.length, 4, rewordings);
+      assert.deepEqual(carried.map((result) => result.repeat), ["open", "open", "open", "open"], rewordings);
+      const originalIds = new Set(first.map((result) => result.decision!.decisionId));
+      assert.ok(carried.every((result) => originalIds.has(result.decision!.decisionId)));
+      assert.equal(new Set(carried.map((result) => result.decision!.decisionId)).size, 4);
+      assert.equal(second.length, total);
+      assert.equal(h.open().length, first.length + total - 4);
+    }
+  });
+
+  void it("raises a card for an unrelated or too-short carried-over line", async () => {
+    const h = deviationHarness("unrelated");
+    await h.raise(deviationSummary(QUOTED_LINE));
+    await h.raise(
+      deviationSummary("- Carried from the last round:", "  - The export button now downloads a spreadsheet.")
+    );
+    assert.equal(h.open().length, 2);
+    await h.raise(deviationSummary("- Carried from the last round:", "  - Kept quoted text."));
+    assert.equal(h.open().length, 3);
+  });
+
+  void it("raises none for a reworded repeat of an answered card", async () => {
+    const h = deviationHarness("reworded-answered");
+    await h.raise(deviationSummary(QUOTED_LINE));
+    await h.answer("approve-deviation");
+    const results = await h.raise(
+      deviationSummary("- Carried from the last round:", "  - The parser module kept the quoted-text choice.")
+    );
+    assert.equal(h.open().length, 0);
+    assert.equal(results[0]!.repeat, "answered");
+  });
+
+  void it("keeps one card, with its first createdAt, when a moved deviation is repeated by an Apply Review", async () => {
+    const h = deviationHarness("moved");
+    await h.raise(deviationSummary(QUOTED_LINE));
+    const first = h.open()[0]!;
+    await h.store.setPendingStage(first.decisionId, "impl-high-review");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const results = await h.raise(deviationSummary(QUOTED_LINE), "impl-high-review");
+    assert.deepEqual(h.open().map((c) => [c.decisionId, c.createdAt]), [[first.decisionId, first.createdAt]]);
+    assert.deepEqual(describePlanDeviationRoundEndV1("Apply Review", results), [
+      { text: "Apply Review completed · 1 decision from earlier rounds still open", kind: "outcome" },
+    ]);
+  });
+
+  void it("updates the open card in place with the review's options, saying nothing new", async () => {
+    const h = deviationHarness("review-repeat");
+    await h.raise(deviationSummary(QUOTED_LINE));
+    const first = h.open()[0]!;
+    const id = first.decisionKey.slice("ownerPlanDecision:".length);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const chat = await captureChat(() => h.review(reviewBlock(id, KEEP_OR_APPROVE)));
+    assert.deepEqual(chat, []);
+    assert.equal(h.open().length, 1);
+    const card = h.open()[0]!;
+    assert.equal(card.decisionId, first.decisionId);
+    assert.equal(card.createdAt, first.createdAt);
+    assert.equal(card.stage, "impl-low-review");
+    assert.deepEqual(card.options.map((o) => o.optionId).sort(), ["approve-the-deviation", "keep-the-plan"]);
+  });
+
+  void it("raises no card for a round repeat of a deviation approved on the review's form", async () => {
+    const h = deviationHarness("approved-on-review-form");
+    await h.raise(deviationSummary(QUOTED_LINE));
+    const id = h.open()[0]!.decisionKey.slice("ownerPlanDecision:".length);
+    await h.review(reviewBlock(id, KEEP_OR_APPROVE));
+    await h.answer("approve-the-deviation");
+    await h.raise(deviationSummary(QUOTED_LINE));
+    assert.equal(h.open().length, 0);
+  });
+
+  void it("raises no card for a review repeat of a deviation answered on the round's form", async () => {
+    const h = deviationHarness("answered-on-round-form");
+    await h.raise(deviationSummary(QUOTED_LINE));
+    const id = h.open()[0]!.decisionKey.slice("ownerPlanDecision:".length);
+    await h.answer("approve-deviation");
+    await h.review(reviewBlock(id, KEEP_OR_APPROVE));
+    assert.equal(h.open().length, 0);
+  });
+
+  void it("raises a card for a repeat of one withdrawn unanswered", async () => {
+    const h = deviationHarness("withdrawn");
+    await h.raise(deviationSummary(QUOTED_LINE));
+    await h.store.withdraw(h.open()[0]!.decisionId, "retired by the task moving on, not answered");
+    await h.raise(deviationSummary(QUOTED_LINE));
+    assert.equal(h.open().length, 1);
+  });
+
+  void it("names a rejected deviation that is still reported, and raises no card", async () => {
+    const h = deviationHarness("rejected");
+    await h.raise(deviationSummary(QUOTED_LINE));
+    const id = h.open()[0]!.decisionKey.slice("ownerPlanDecision:".length);
+    await h.review(reviewBlock(id, KEEP_OR_APPROVE));
+    await h.answer("keep-the-plan");
+    const results = await h.raise(deviationSummary(QUOTED_LINE));
+    assert.equal(h.open().length, 0);
+    const lines = describePlanDeviationRoundEndV1("Apply Review", results).map((line) => line.text);
+    assert.ok(lines.some((line) => /you rejected is still reported: "Kept the quoted-text choice/.test(line)), lines.join("\n"));
+    const chat = await captureChat(() => h.review(reviewBlock(id, KEEP_OR_APPROVE), true));
+    assert.equal(chat.filter((line) => line.includes("you rejected is still reported")).length, 1);
+    assert.equal(h.open().length, 0);
+  });
+});
+
+void describe("f6 item 4: 'None beyond the open card' raises no card", () => {
+  const SENTENCE = "None beyond the open deviation card.";
+  const section = (body: string): string => `## Owner decisions needed\n\n${body}\n`;
+  const block = "Id: pick-a-store\nProblem: Two stores fit.\nOptions:\n- Use one — simple\n- Use two — safer";
+
+  void it("raises nothing for the sentence alone", () => {
+    assert.deepEqual(parseOwnerDecisionsNeededV1(section(SENTENCE)), []);
+    for (const body of ["None.", "No new ones.", "No owner decisions.", "Nothing new."]) {
+      assert.deepEqual(parseOwnerDecisionsNeededV1(section(body)), [], body);
+    }
+  });
+
+  void it("raises one card for a real block after the sentence, with or without a heading", () => {
+    for (const body of [`${SENTENCE}\n\n### pick-a-store\n${block}`, `${SENTENCE}\n\n${block}`]) {
+      assert.deepEqual(parseOwnerDecisionsNeededV1(section(body)).map((b) => b.id), ["pick-a-store"], body);
+    }
+  });
+
+  void it("still raises a card when the sentence goes on to ask for one", () => {
+    for (const body of ["None, but decide whether to keep the cache.", "None of the above are settled.", "None so far?"]) {
+      assert.equal(parseOwnerDecisionsNeededV1(section(body)).length, 1, body);
+    }
+  });
+
+  void it("raises a card when 'No decision' opens a sentence that asks for one", () => {
+    const asks = "No decision is recorded for narrowing step 6, so you must choose whether to keep it.";
+    assert.equal(parseOwnerDecisionsNeededV1(section(asks)).length, 1);
+    for (const body of ["No decision needed.", "No owner decisions are needed.", "No new decisions this round.", "**No owner decisions**."]) {
+      assert.deepEqual(parseOwnerDecisionsNeededV1(section(body)), [], body);
+    }
+  });
+
+  void it("raises nothing for 'No owner decisions' or 'No new decisions', however the sentence goes on", () => {
+    for (const body of [
+      "No owner decisions remain.",
+      "No owner decisions are open.",
+      "No owner decisions at this stage.",
+      "No owner decisions for this round.",
+      "No new owner decisions arise from this review.",
+      "No new decisions were raised.",
+      "Nothing is needed from you.",
+    ]) {
+      assert.deepEqual(parseOwnerDecisionsNeededV1(section(body)), [], body);
+    }
+    for (const body of [
+      "No owner decisions remain, but choose a store.",
+      "No owner decisions are open. However, pick a store.",
+      "Nothing is needed for the cache, so say whether to remove it.",
+    ]) {
+      assert.equal(parseOwnerDecisionsNeededV1(section(body)).length, 1, body);
+    }
+  });
+});
+
+void describe("f6 item 8: a card only recommends a button it has", () => {
+  afterEach(() => __extensionContextV1TestOnly.reset());
+  const BUILT_IN = "Reject and require implementation as planned";
+
+  void it("recommends 'Approve the deviation' on chat2's two open cards, and a viewer can decode both", async () => {
+    const h = deviationHarness("chat2-1833");
+    const review = f6Fixture("chat2-low-review-1833.md");
+    await h.review(review);
+    await applyPlanDeviationAdviceV1(h.folder, review);
+    assert.equal(h.open().length, 2);
+    for (const card of h.open()) {
+      assert.equal(card.recommendation.kind === "option" && card.recommendation.optionId, "approve-the-deviation");
+      assert.ok(decodeMirroredDecisionV1(card));
+    }
+  });
+
+  void it("keeps 'Approve plan deviation' recommended on a card from a round's summary", async () => {
+    const h = deviationHarness("round-card");
+    await h.raise(deviationSummary(QUOTED_LINE));
+    const id = h.open()[0]!.decisionKey.slice("ownerPlanDecision:".length);
+    await applyPlanDeviationAdviceV1(h.folder, `## Plan deviation advice\n\n- ${id}: approve - fine\n`);
+    const recommendation = h.open()[0]!.recommendation;
+    assert.equal(recommendation.kind === "option" && recommendation.optionId, "approve-deviation");
+  });
+
+  void it("reads 'Approve the deviation, because X' and marks nothing for an unknown or conditional name", () => {
+    const read = (recommendation: string) =>
+      parseOwnerDecisionsNeededV1(reviewBlock("x", KEEP_OR_APPROVE, recommendation))[0]!;
+    assert.equal(read("Approve the deviation, because X").recommendation?.optionId, "approve-the-deviation");
+    assert.equal(read("Approve the deviation; it is small.").recommendation?.optionId, "approve-the-deviation");
+    for (const text of ["something else", "Approve the deviation, but only after the tests pass."]) {
+      assert.equal(read(text).recommendation, undefined, text);
+      assert.equal(read(text).unmatchedRecommendation, text);
+    }
+  });
+
+  void it("marks no button when 'approve' advice has no clearly approving option", async () => {
+    const h = deviationHarness("no-approving");
+    await h.review(reviewBlock("plan-deviation-0000aaaa", ["Undo the change — back", "Keep the plan — as written"]));
+    assert.equal(h.open()[0]!.recommendation.kind, "none");
+    await applyPlanDeviationAdviceV1(h.folder, "## Plan deviation advice\n\n- plan-deviation-0000aaaa: approve - ok\n");
+    const recommendation = h.open()[0]!.recommendation;
+    assert.equal(recommendation.kind, "none");
+    assert.match(recommendation.reasoning, /advises approving/);
+  });
+
+  void it("records no supersession for the built-in reject option, marked or not", async () => {
+    const h = deviationHarness("built-in-reject");
+    await h.review("## Owner decisions needed\n\n### pick\nProblem: Two ways.\n");
+    const option = h.open()[0]!.options.find((o) => o.optionId === "reject")!;
+    const args = (option.effect.kind === "command" ? option.effect.args![0] : undefined) as Parameters<
+      typeof executeOwnerPlanDecisionLockedV1
+    >[0];
+    assert.equal(args.rejects, true);
+    const { rejects: _rejects, ...old } = args;
+    for (const arg of [args, { ...old, optionLabel: BUILT_IN }]) {
+      await executeOwnerPlanDecisionLockedV1(arg);
+      assert.equal(readProgress(h.folder).blockerSupersessions, undefined);
+    }
+  });
+
+  void it("the owner-only stop card says to answer the open cards first", async () => {
+    const h = deviationHarness("owner-only-first");
+    await h.review(reviewBlock("plan-deviation-72dbbfad", KEEP_OR_APPROVE));
+    const card = await postOwnerOnlyBlockersCardV1({
+      taskFolderPath: h.folder,
+      stage: "impl-low-review",
+      blockerDescriptions: ["Unapproved plan deviation plan-deviation-72dbbfad needs an owner decision"],
+    });
+    assert.match(card!.whatHappened, /^Answer the open decision card first; it settles these blockers\./);
+    assert.equal(card!.recommendation.kind, "none");
+  });
+});
+
 void describe("chat2 Step 3: the round-end line after plan deviations", () => {
   afterEach(() => __extensionContextV1TestOnly.reset());
 
@@ -825,7 +1133,7 @@ void describe("chat2 Step 3: the round-end line after plan deviations", () => {
     await run();
     await resolveFirstPending(context);
     assert.deepEqual(describePlanDeviationRoundEndV1("Implementation", await run()), [
-      { text: "Implementation completed · 1 decision below", kind: "outcome" },
+      { text: "Implementation completed · 1 decision from earlier rounds still open", kind: "outcome" },
     ]);
     await resolveFirstPending(context);
     assert.deepEqual(describePlanDeviationRoundEndV1("Implementation", await run()), [

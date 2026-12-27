@@ -74,7 +74,12 @@ import {
 import { KEEP_ITERATING_SEQUENCE_NOTE_V1 } from "./plateauFixCycleV1";
 import { normalizeReviewEvidenceV1 } from "./reviewEvidenceNormalizerV1";
 import { effectiveReviewProgressV1, readDisplayPlanChecklistProgressV1 } from "./effectiveReviewProgress";
-import { PostWorkflowDecisionInputV1, postWorkflowDecisionV1 } from "./workflowDecisionDispatchV1";
+import {
+  listPendingWorkflowDecisionsForTaskV1,
+  PostWorkflowDecisionInputV1,
+  postWorkflowDecisionV1,
+} from "./workflowDecisionDispatchV1";
+import { countOpenCardsSettlingBlockersV1, describeAnswerCardsFirstV1 } from "./openCardsSettlingBlockersV1";
 import { withMoveOnSummaryV1 } from "./moveOnSummaryLoaderV1";
 import {
   WorkflowDecisionOptionEffectV1,
@@ -2592,8 +2597,27 @@ async function postReviewPlateauDecisionV1(
   // `buildEscalationDecisionV1` (review blocker, 2026-08-30) — this function's
   // remaining job is exactly the async evidence-gathering above, which the
   // synchronous builder cannot do itself (it has no `folderUri`).
+  // Open decision cards that are all that holds the stage come first: the stop card then recommends nothing.
+  const settlingCards =
+    evidence.taskFixableCount === 0 && planItemsOpen === 0
+      ? countOpenCardsSettlingBlockersV1(
+          normalized.blockers.map((b) => b.description),
+          listPendingWorkflowDecisionsForTaskV1(target.canonicalId).map((d) => d.decisionKey)
+        )
+      : 0;
+  const answerCardsFirst = (input: PostWorkflowDecisionInputV1): PostWorkflowDecisionInputV1 => {
+    if (settlingCards === 0) {
+      return input;
+    }
+    const sentence = describeAnswerCardsFirstV1(settlingCards);
+    return {
+      ...input,
+      whatHappened: `${sentence}\n\n${input.whatHappened}`,
+      recommendation: { kind: "none", reasoning: sentence },
+    };
+  };
   const decision = await postWorkflowDecisionV1(
-    await withMoveOnSummaryV1(folderUri, stage, buildEscalationDecisionV1("plateau", stage, reason, target, {
+    await withMoveOnSummaryV1(folderUri, stage, answerCardsFirst(buildEscalationDecisionV1("plateau", stage, reason, target, {
       blockersCount: normalized.blockers.length,
       primaryBlockerDescription: primaryBlocker?.description,
       allBlockerDescriptions: normalized.blockers.map((b) => b.description),
@@ -2619,7 +2643,7 @@ async function postReviewPlateauDecisionV1(
       unbuiltWorkReferences,
       ownerChecksOwed,
       ...(narrowing ? { narrowing } : {}),
-    })),
+    }))),
     target
   );
   return decision !== undefined;
