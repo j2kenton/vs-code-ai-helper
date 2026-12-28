@@ -4487,17 +4487,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       // and never leaves another task's transcript on screen.
       const failedTarget = this.target;
       const syncNotice = (await this.readSyncNoticeV1(failedTarget)) ?? null;
-      // Another chat was opened during that read: it paints itself.
-      if (!sameRenderTarget(failedTarget, this.target)) return;
-      this.lastSyncNoticeV1 = JSON.stringify(syncNotice);
-      await this.view?.webview.postMessage({
-        type: "renderFailed",
-        target: this.target,
-        syncNotice,
-        label: this.target && this.target.kind !== "global" ? this.target.taskName ?? "Chat" : "Chat",
-        errorMessage: message,
-        unpaintedMessage: `This conversation could not be shown. (${reason}) Check the Notifications view for details.`,
-      });
+      // When another chat was opened during that read, it paints itself; the failure is still reported below.
+      if (sameRenderTarget(failedTarget, this.target)) {
+        this.lastSyncNoticeV1 = JSON.stringify(syncNotice);
+        await this.view?.webview.postMessage({
+          type: "renderFailed",
+          target: this.target,
+          syncNotice,
+          label: this.target && this.target.kind !== "global" ? this.target.taskName ?? "Chat" : "Chat",
+          errorMessage: message,
+          unpaintedMessage: `This conversation could not be shown. (${reason}) Check the Notifications view for details.`,
+        });
+      }
       // "Check the Notifications view" was a lie while the only record of the
       // failure was console.error. Post it there, at most once every five
       // minutes per distinct reason, because render runs on a timer.
@@ -6418,11 +6419,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         const switchedChat=nextKey!==currentKey;
         if(switchedChat){ keepDrafts(); }
         const drafts=switchedChat?leftDrafts[nextKey]:captureDrafts();
-        setSyncNotice(s.syncNotice);
         if(s.paneFilter){ paneFilter=s.paneFilter; }
         if(switchedChat){ scrollBeforeFilter=null; }
         const narrowed=isNarrowed();
         const stick=!switchedChat&&!narrowed&&isNearBottom();
+        // After the measure above: a headline that comes up makes the page taller.
+        setSyncNotice(s.syncNotice);
         rows=[]; searchOpened=[];
         c.textContent=s.label??'No chat available yet.';
         sn.style.display=(s.target&&s.target.kind!=='global')?'block':'none';

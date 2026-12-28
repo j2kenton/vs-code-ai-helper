@@ -78,6 +78,8 @@ const scrollLog: string[] = [];
 const focusLog: string[] = [];
 /** Where the panel scrolled the page to (reset likewise). The page itself stays at 120. */
 const windowScrollLog: number[] = [];
+/** The headline is taller than the 60 px within which the panel counts as being at its end. */
+const SYNC_NOTICE_HEIGHT = 72;
 
 function makeElement(tagName: string, id = ""): FakeElement {
   const attributes = new Map<string, string>();
@@ -162,6 +164,8 @@ interface PanelHarness {
   readonly clipboardWrites: string[];
   /** The CSS variables the panel set on the page. */
   readonly rootStyle: ReadonlyMap<string, string>;
+  /** How tall the page is, without the headline, which adds its own height. */
+  readonly page: { height: number };
 }
 
 /** Run every inline script of the panel over a DOM stub. */
@@ -202,6 +206,7 @@ function runPanel(): PanelHarness {
   elements.get("filter-empty")!.hidden = true;
   elements.get("sync-notice")!.hidden = true;
   const rootStyle = new Map<string, string>();
+  const page = { height: 1000 };
   const windowListeners = new Map<string, ((event: unknown) => void)[]>();
   const outbound: unknown[] = [];
   const clipboardWrites: string[] = [];
@@ -230,7 +235,9 @@ function runPanel(): PanelHarness {
     document: {
       documentElement: {
         ...documentElement,
-        scrollHeight: 1000,
+        get scrollHeight(): number {
+          return page.height + (elements.get("sync-notice")!.hidden ? 0 : SYNC_NOTICE_HEIGHT);
+        },
         clientHeight: 500,
         style: { setProperty: (name: string, value: string) => void rootStyle.set(name, value) },
       },
@@ -285,6 +292,7 @@ function runPanel(): PanelHarness {
     outbound,
     clipboardWrites,
     rootStyle,
+    page,
   };
 }
 
@@ -1382,6 +1390,16 @@ void describe("the chat panel's \"Not in sync\" headline", () => {
     panel.post({ type: "syncNotice", syncNotice: null });
     assert.equal(panel.byId("sync-notice").hidden, true);
     assert.equal(panel.rootStyle.get("--ensemble-sync-height"), "0px");
+  });
+
+  void it("keeps a chat that is scrolled to its end there when the headline comes up with a repaint", () => {
+    const panel = runPanel();
+    // 500 of 640 shown from 120 down: 20 from the end.
+    panel.page.height = 640;
+    panel.post(chat("/w/t1"));
+    windowScrollLog.length = 0;
+    panel.post(chat("/w/t1", { syncNotice: notice }));
+    assert.deepEqual(windowScrollLog, [640 + SYNC_NOTICE_HEIGHT]);
   });
 
   void it("asks the extension to open the current chat, and keeps what is typed in the message box", () => {
