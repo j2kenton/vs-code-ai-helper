@@ -7,13 +7,13 @@
  * that it cannot pull the owner out of a conversation they are in. After moving on to another task the
  * old task's chat therefore stays up, and this headline is the way out of it. Nothing is deleted.
  *
- * "Current" is what the status bar and the Tasks pane mean by it: the persisted current task, at the
- * stage its own progress says. A completed or archived task is not a place to jump to (its chat is
+ * "Current" is the task that the status bar shows and that "current task" actions act on, at the stage
+ * its own progress says. A completed or archived task is not a place to jump to (its chat is
  * hidden), and the Global Assistant belongs to no task, so neither gives a headline.
  */
 import * as vscode from "vscode";
 import { readTaskProgressStrictV1 } from "../services/taskProgressReaderV1";
-import type { TaskInventory } from "../state/taskInventory";
+import type { TaskInventory, TaskWithProgress } from "../state/taskInventory";
 import { STAGE_DISPLAY_NAMES, TaskStage, TaskStatus } from "../types/taskProgress";
 import type { CurrentTaskStore } from "../utils/currentTaskStore";
 import { formatNotificationTaskLabelV1 } from "../utils/notificationTaskContextV1";
@@ -71,18 +71,32 @@ export function buildChatSyncNoticeV1(
 }
 
 /**
+ * The current task as the actions that act on "the current task" resolve it (resolveTaskContext.ts):
+ * the stored one, and, when that is missing or paused, the only active task. The second half matters
+ * after a window reload, which can lose the stored one.
+ */
+function resolveCurrentTaskV1(
+  currentId: string | undefined,
+  inventory: Pick<TaskInventory, "getTaskById" | "getTasks">
+): TaskWithProgress | undefined {
+  const stored = currentId === undefined ? undefined : inventory.getTaskById(currentId);
+  if (stored && stored.progress.status !== "paused") return stored;
+  const active = inventory.getTasks().filter((task) => task.progress.status === "active");
+  return active.length === 1 ? active[0] : stored;
+}
+
+/**
  * The shared current task, read the way the panel's own paint reads its task: the stage comes from the
  * progress file, because the inventory catches up only a moment after a stage change and the headline
  * would flash up in between.
  */
 export function createCurrentChatPlaceSourceV1(
   store: Pick<CurrentTaskStore, "get" | "onDidChange">,
-  inventory: Pick<TaskInventory, "getTaskById" | "onDidChange">
+  inventory: Pick<TaskInventory, "getTaskById" | "getTasks" | "onDidChange">
 ): CurrentChatPlaceSourceV1 {
   return {
     read: async () => {
-      const currentId = store.get();
-      const task = currentId === undefined ? undefined : inventory.getTaskById(currentId);
+      const task = resolveCurrentTaskV1(store.get(), inventory);
       if (!task) return undefined;
       const fresh = await readTaskProgressStrictV1(vscode.Uri.file(task.taskFolderPath)).catch(() => undefined);
       const progress = fresh?.ok ? fresh.decoded.progress : task.progress;

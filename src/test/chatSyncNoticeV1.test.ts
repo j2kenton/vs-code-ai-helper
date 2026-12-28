@@ -89,7 +89,11 @@ void describe("the current place the headline compares with", () => {
     };
     const source = createCurrentChatPlaceSourceV1(
       { get: () => currentId, onDidChange: on(storeListeners) } as never,
-      { getTaskById: (id: string) => (id === task.canonicalId ? task : undefined), onDidChange: on(inventoryListeners) } as never
+      {
+        getTaskById: (id: string) => (id === task.canonicalId ? task : undefined),
+        getTasks: () => [],
+        onDidChange: on(inventoryListeners),
+      } as never
     );
     assert.equal(await source.read(), undefined);
     currentId = "/w/none/gone";
@@ -109,6 +113,27 @@ void describe("the current place the headline compares with", () => {
     assert.equal(changes, 2);
     sub.dispose();
     assert.equal(storeListeners.size + inventoryListeners.size, 0);
+  });
+
+  void it("is the only active task when the stored one is lost (a window reload) or paused, and never a guess", async () => {
+    const task = (id: string, status: TaskStatus): unknown => ({
+      canonicalId: id,
+      taskFolderPath: id,
+      progress: { currentStage: "impl", displayName: id, status },
+    });
+    const currentOf = async (stored: string | undefined, tasks: Record<string, TaskStatus>): Promise<string | undefined> => {
+      const all = new Map(Object.entries(tasks).map(([id, status]) => [id, task(id, status)]));
+      const source = createCurrentChatPlaceSourceV1(
+        { get: () => stored } as never,
+        { getTaskById: (id: string) => all.get(id), getTasks: () => [...all.values()] } as never
+      );
+      return (await source.read())?.canonicalId;
+    };
+    assert.equal(await currentOf(undefined, { "/w/none/a": "paused", "/w/none/b": "active" }), "/w/none/b");
+    assert.equal(await currentOf("/w/none/a", { "/w/none/a": "paused", "/w/none/b": "active" }), "/w/none/b");
+    assert.equal(await currentOf(undefined, { "/w/none/a": "active", "/w/none/b": "active" }), undefined);
+    assert.equal(await currentOf("/w/none/a", { "/w/none/a": "paused", "/w/none/b": "paused" }), "/w/none/a");
+    assert.equal(await currentOf("/w/none/a", { "/w/none/a": "active", "/w/none/b": "active" }), "/w/none/a");
   });
 });
 
