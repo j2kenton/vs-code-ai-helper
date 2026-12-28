@@ -34,7 +34,6 @@ import {
   CHAT_ROW_KINDS_V1,
   chatPaneFilterPayloadV1,
   countChatRowsV1,
-  isChatRowFilterActiveV1,
   normalizeChatRowFilterV1,
   type ChatRowKindV1,
 } from "./chatPaneFilterV1";
@@ -1422,8 +1421,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     await this.applyPaneFilterV1();
   }
 
-  /** The title bar's clear icon: everything shows again. Nothing in the chat is deleted. */
-  async clearChatSearchAndFilter(): Promise<void> {
+  /** The title bar's clear icon, shown only while a search is on: it clears the search, as in Notifications. */
+  async clearChatSearch(): Promise<void> {
+    this.searchQueryV1 = "";
+    await this.applyPaneFilterV1();
+  }
+
+  /** "Show everything", which the page offers when nothing matches. */
+  private async clearChatSearchAndFilter(): Promise<void> {
     this.searchQueryV1 = "";
     await this.setRowFilterV1([]);
     await this.applyPaneFilterV1();
@@ -1512,10 +1517,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       type: "paneFilter",
       paneFilter: chatPaneFilterPayloadV1(this.searchQueryV1, this.rowFilterV1),
     });
-    const active = this.searchQueryV1.length > 0 || isChatRowFilterActiveV1(this.rowFilterV1);
+    const active = this.searchQueryV1.length > 0;
     if (active === this.clearIconShownV1) return;
     this.clearIconShownV1 = active;
-    await vscode.commands.executeCommand("setContext", "vs-code-ai-helper.chatSearchOrFilterActive", active);
+    await vscode.commands.executeCommand("setContext", "vs-code-ai-helper.chatSearchActive", active);
   }
 
   dispose(): void {
@@ -1861,8 +1866,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         void this.render();
       }
     });
-    // A remembered filter is on from the first paint, so its clear icon must be too.
-    void this.applyPaneFilterV1();
     void this.render();
   }
 
@@ -2007,6 +2010,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     forceOpen = false,
     notify: { blocking?: boolean; blockedReason?: string } | false = {}
   ): Promise<void> {
+    if (forceOpen) await this.showRowKindV1("openCard");
     if (forceOpen || !this.target || sameIdentity(this.target, question)) {
       await this.open(question);
     }
@@ -2032,6 +2036,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     forceOpen = false,
     notify: { blocking?: boolean; blockedReason?: string } | false = {}
   ): Promise<void> {
+    if (forceOpen) await this.showRowKindV1("openCard");
     if (forceOpen || !this.target || sameIdentity(this.target, question)) {
       await this.open(question);
     }
@@ -5561,7 +5566,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       let currentKey;
       function targetKey(t){ if(!t) return ''; return t.kind==='global' ? 'global' : (t.canonicalId+':'+t.stage); }
       function isNearBottom(){ return (document.documentElement.scrollHeight-window.scrollY-window.innerHeight)<60; }
-      function persistScroll(){ if(currentKey===undefined||isNarrowed()) return; scrollPositions[currentKey]=window.scrollY; v.setState({scrollPositions:scrollPositions}); }
+      function persistScroll(){ if(currentKey===undefined||isSearching()) return; scrollPositions[currentKey]=window.scrollY; v.setState({scrollPositions:scrollPositions}); }
       // The "Not in sync" headline (chatSyncNoticeV1.ts). Its height moves the filter line, and the rows
       // that scroll into view, below it; a narrow side bar wraps it to two lines, so it is measured.
       const syn=document.getElementById('sync-notice'), synText=document.getElementById('sync-text'), synJump=document.getElementById('sync-jump');
@@ -5685,7 +5690,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       // The title bar's search and filter (chatPaneFilterV1.ts): the extension says what to show, and this
       // hides the other rows. Nothing here is saved: a match opens what hides it only while the search is on.
       var filterLine=document.getElementById('filter-line'), filterEmpty=document.getElementById('filter-empty');
-      var rows=[], searchOpened=[], paneFilter={query:'',words:[],kinds:null,kindLabels:''}, scrollBeforeFilter=null;
+      var rows=[], searchOpened=[], paneFilter={query:'',words:[],kinds:null,kindLabels:''}, scrollBeforeSearch=null;
       function textOf(node){
         let t=(node&&node.textContent)||'';
         for(const kid of Array.from((node&&node.children)||[])){ t+=' '+textOf(kid); }
@@ -5701,11 +5706,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         searchOpened=[];
       }
       function hasWords(text){ const low=text.toLowerCase(); return paneFilter.words.every(w=>low.indexOf(w)>=0); }
-      function isNarrowed(){ return paneFilter.words.length>0||paneFilter.kinds!==null; }
+      function isSearching(){ return paneFilter.words.length>0; }
+      function isNarrowed(){ return isSearching()||paneFilter.kinds!==null; }
       function rowKind(r){ return r.card?(r.card.cv.state==='open'?'openCard':'closedCard'):(r.lines?'status':'message'); }
       function applyRowFilter(){
         closeSearchOpened();
-        const searching=paneFilter.words.length>0;
+        const searching=isSearching();
         const shownEls=new Set();
         let total=0, hiddenOpen=0;
         for(const r of rows){
@@ -5736,17 +5742,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         filterLine.hidden=!isNarrowed();
         filterEmpty.hidden=!isNarrowed()||shownEls.size>0||rows.length===0;
       }
-      // The owner changed the search or filter: the results start at the top, and clearing goes back to
-      // where the chat was.
+      // The owner changed the search or filter. Search results start at the top, and clearing the search goes
+      // back to where the chat was. A filter is a lasting choice, so a chat at its newest entry stays there.
       function setPaneFilter(next){
-        const was=isNarrowed();
+        const was=isSearching(), atEnd=isNearBottom();
         const changed=JSON.stringify(next)!==JSON.stringify(paneFilter);
-        if(!was){ scrollBeforeFilter=window.scrollY; }
+        if(!was){ scrollBeforeSearch=window.scrollY; }
         paneFilter=next;
         applyRowFilter();
         if(!changed){ return; }
-        if(isNarrowed()){ window.scrollTo(0,0); }
-        else if(was){ window.scrollTo(0,scrollBeforeFilter===null?document.documentElement.scrollHeight:scrollBeforeFilter); }
+        const end=document.documentElement.scrollHeight;
+        if(isSearching()){ window.scrollTo(0,0); }
+        else if(was){ window.scrollTo(0,scrollBeforeSearch===null?end:scrollBeforeSearch); }
+        else if(atEnd){ window.scrollTo(0,end); }
       }
       document.getElementById('filter-show-all').addEventListener('click',()=>v.postMessage({type:'clearChatSearchAndFilter'}));
       // chat2: one collapsed button per run of status lines, and one per line that is longer than its summary.
@@ -6420,9 +6428,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         if(switchedChat){ keepDrafts(); }
         const drafts=switchedChat?leftDrafts[nextKey]:captureDrafts();
         if(s.paneFilter){ paneFilter=s.paneFilter; }
-        if(switchedChat){ scrollBeforeFilter=null; }
-        const narrowed=isNarrowed();
-        const stick=!switchedChat&&!narrowed&&isNearBottom();
+        if(switchedChat){ scrollBeforeSearch=null; }
+        const searching=isSearching();
+        const stick=!switchedChat&&!searching&&isNearBottom();
         // After the measure above: a headline that comes up makes the page taller.
         setSyncNotice(s.syncNotice);
         rows=[]; searchOpened=[];
@@ -6522,7 +6530,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           if(stick){window.scrollTo(0,document.documentElement.scrollHeight);}
           else if(switchedChat&&Object.prototype.hasOwnProperty.call(scrollPositions,nextKey)){window.scrollTo(0,scrollPositions[nextKey]);}
           else if(switchedChat){window.scrollTo(0,document.documentElement.scrollHeight);}
-          noteNewCards(nextKey,narrowed);
+          noteNewCards(nextKey,searching);
         });
       });
       f.addEventListener('submit',e=>{e.preventDefault();if(sb.disabled){return;}v.postMessage({type:'send',text:i.value});i.value='';});

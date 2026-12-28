@@ -286,7 +286,7 @@
       },
       {
         "command": "vs-code-ai-helper.clearChatSearch",
-        "title": "Clear Chat Search and Filter",
+        "title": "Clear Chat Search",
         "category": "Ensemble",
         "icon": "$(close)"
       },
@@ -747,7 +747,7 @@
         },
         {
           "command": "vs-code-ai-helper.clearChatSearch",
-          "when": "view == vs-code-ai-helper.chatView && vs-code-ai-helper.chatSearchOrFilterActive",
+          "when": "view == vs-code-ai-helper.chatView && vs-code-ai-helper.chatSearchActive",
           "group": "navigation@4"
         }
       ],
