@@ -112,6 +112,9 @@ export const WORK_ADMISSION_ROUTE_INVENTORY_V1: Readonly<Record<string, WorkAdmi
   clearTasksSearch: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
   searchNotifications: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
   clearNotificationsSearch: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
+  searchChat: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
+  filterChat: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
+  clearChatSearch: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
   clearNotifications: { kind: "notWatchdogSusceptible", reason: "UI state only" },
   cancelOperation: { kind: "notWatchdogSusceptible", reason: "cancels in-flight work; never starts a provider round itself" },
   runNotificationAction: {

@@ -30,6 +30,15 @@ import { isConversationEntryV1 } from "./chatTranscriptFilterV1";
 import { buildStatusGroupsV1 } from "./chatStatusGroupsV1";
 import { readStatusExpandedIdsV1, saveStatusExpandChoiceV1 } from "./chatStatusExpandStateV1";
 import {
+  CHAT_ROW_FILTER_KEY_V1,
+  CHAT_ROW_KINDS_V1,
+  chatPaneFilterPayloadV1,
+  countChatRowsV1,
+  isChatRowFilterActiveV1,
+  normalizeChatRowFilterV1,
+  type ChatRowKindV1,
+} from "./chatPaneFilterV1";
+import {
   cardViewFromDecisionV1,
   cardViewFromSettlementV1,
   formSettlementV1,
@@ -1025,10 +1034,6 @@ export function notifyPendingWorkflowDecision(postedDecision: WorkflowDecisionV1
  * Global Assistant across window reloads. */
 const LAST_CHAT_TARGET_KEY = "vs-code-ai-helper.chatView.lastTarget";
 
-/** VS Code's own `$(search)` icon (@vscode/codicons), as an SVG because this panel's CSP loads no fonts. */
-const SEARCH_ICON_SVG =
-  '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M10.0195 10.7266C9.06578 11.5217 7.83875 12 6.5 12C3.46243 12 1 9.53757 1 6.5C1 3.46243 3.46243 1 6.5 1C9.53757 1 12 3.46243 12 6.5C12 7.83875 11.5217 9.06578 10.7266 10.0195L13.8535 13.1464C14.0488 13.3417 14.0488 13.6583 13.8535 13.8536C13.6583 14.0488 13.3417 14.0488 13.1464 13.8536L10.0195 10.7266ZM11 6.5C11 4.01472 8.98528 2 6.5 2C4.01472 2 2 4.01472 2 6.5C2 8.98528 4.01472 11 6.5 11C8.98528 11 11 8.98528 11 6.5Z"/></svg>';
-
 /** A workspace-scoped, persistent conversation surface for the active task.
  * Transcripts are persisted to `chat-v1.json` inside each task folder (see
  * chatHistoryStore.ts) so they travel with the task, with a lazy one-time
@@ -1290,7 +1295,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     this.runStripPostTimerV1.unref?.();
   }
 
+  /** The search (session-only, one chat) and the filter (remembered, every chat); see chatPaneFilterV1.ts. */
+  private searchQueryV1 = "";
+  private rowFilterV1: ReadonlySet<ChatRowKindV1>;
+  private clearIconShownV1 = false;
+  /** How many rows of each kind the last paint held, for the filter list. */
+  private rowCountsV1: Readonly<Record<ChatRowKindV1, number>> | undefined;
+
   constructor(private readonly state: vscode.Memento) {
+    this.rowFilterV1 = normalizeChatRowFilterV1(state.get<unknown>(CHAT_ROW_FILTER_KEY_V1));
     setChatRevealHandlerV1((decisionId) => this.revealForOwnerCardV1(decisionId));
     this.workflowDecisionStore = new WorkflowDecisionStoreV1(state);
     this.schedulingIntentStore = new SchedulingIntentStoreV1(state);
@@ -1370,6 +1383,76 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       await vscode.commands.executeCommand(`${ChatViewProvider.viewType}.open`);
     }
     void this.view?.webview.postMessage({ type: "scrollToDecision", decisionId });
+  }
+
+  /** The title bar's search icon: the same input box as the Tasks and Notifications search. */
+  async searchChat(): Promise<void> {
+    const query = await vscode.window.showInputBox({
+      title: "Search chat",
+      prompt: "Show only messages and cards containing every word. Leave empty to clear.",
+      value: this.searchQueryV1,
+    });
+    // Esc leaves the current query untouched; an empty submit clears it.
+    if (query === undefined) return;
+    this.searchQueryV1 = query.trim();
+    await this.applyPaneFilterV1();
+  }
+
+  /** The title bar's filter icon: the same checkbox list as the Notifications filter. */
+  async chooseChatFilter(): Promise<void> {
+    const counts = this.rowCountsV1;
+    const picked = await vscode.window.showQuickPick(
+      CHAT_ROW_KINDS_V1.map(({ kind, label, detail }) => ({
+        label,
+        description: counts ? `${counts[kind]} here, ${detail}` : detail,
+        picked: this.rowFilterV1.has(kind),
+        kind,
+      })),
+      { canPickMany: true, title: "Filter chat by type", placeHolder: "Select what to show in the chat" }
+    );
+    if (!picked) return;
+    await this.setRowFilterV1(picked.map((item) => item.kind));
+    await this.applyPaneFilterV1();
+  }
+
+  /** The title bar's clear icon: everything shows again. Nothing in the chat is deleted. */
+  async clearChatSearchAndFilter(): Promise<void> {
+    this.searchQueryV1 = "";
+    await this.setRowFilterV1([]);
+    await this.applyPaneFilterV1();
+  }
+
+  /**
+   * The owner is about to look at a row of this kind, so nothing may hide it: drop the search, and a
+   * filter that leaves the kind out.
+   */
+  async showRowKindV1(kind: ChatRowKindV1): Promise<void> {
+    const filterHidesIt = !this.rowFilterV1.has(kind);
+    if (this.searchQueryV1.length === 0 && !filterHidesIt) return;
+    this.searchQueryV1 = "";
+    if (filterHidesIt) await this.setRowFilterV1([]);
+    await this.applyPaneFilterV1();
+  }
+
+  private async setRowFilterV1(kinds: readonly ChatRowKindV1[]): Promise<void> {
+    this.rowFilterV1 = normalizeChatRowFilterV1(kinds);
+    try {
+      await this.state.update(CHAT_ROW_FILTER_KEY_V1, [...this.rowFilterV1]);
+    } catch {
+      // The filter still applies now; only remembering it across a reload is lost.
+    }
+  }
+
+  /** Tell the page what to show, and show or hide the title bar's clear icon. */
+  private async applyPaneFilterV1(): Promise<void> {
+    void this.view?.webview.postMessage({
+      type: "paneFilter",
+      paneFilter: chatPaneFilterPayloadV1(this.searchQueryV1, this.rowFilterV1),
+    });
+    const active = this.searchQueryV1.length > 0 || isChatRowFilterActiveV1(this.rowFilterV1);
+    if (active === this.clearIconShownV1) return;
+    this.clearIconShownV1 = active;
+    await vscode.commands.executeCommand("setContext", "vs-code-ai-helper.chatSearchOrFilterActive", active);
   }
 
   dispose(): void {
@@ -1500,6 +1583,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         }
         return;
       }
+      // The "Show everything" button the page shows when the search and filter leave nothing.
+      if (message && typeof message === "object" && (message as { type?: unknown }).type === "clearChatSearchAndFilter") {
+        await this.clearChatSearchAndFilter();
+        return;
+      }
       // The stage arrows under the composer (chatStageNavV1.ts): open the neighbouring stage's chat
       // of the same task. Only a real stage of a stage chat; the global assistant has no stages.
       if (
@@ -1625,6 +1713,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       const target = this.target;
       const text = message.text.trim();
       if (!text) return;
+      // What the owner just sent, and its reply, must be visible.
+      await this.showRowKindV1("message");
       if (target.kind !== "global") {
         // Concrete webview route of the Chat Send action family (plan §1.3):
         // consult the gate BEFORE appending the user message, so a disabled
@@ -1702,10 +1792,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         void this.render();
       }
     });
+    // A remembered filter is on from the first paint, so its clear icon must be too.
+    void this.applyPaneFilterV1();
     void this.render();
   }
 
   async open(target: ChatTarget): Promise<void> {
+    // A search belongs to the chat it was typed in.
+    if (this.searchQueryV1.length > 0 && !sameRenderTarget(this.target, target)) {
+      this.searchQueryV1 = "";
+      await this.applyPaneFilterV1();
+    }
     this.target = target;
     // A fresh target's first operationsSub event must compare against ITS
     // OWN current signature, not the previous target's (or `undefined`,
@@ -4993,6 +5090,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     if (!sameRenderTarget(target, this.target)) {
       return;
     }
+    this.rowCountsV1 = countChatRowsV1({
+      timeline: conversationTimeline,
+      interactions: displayInteractions,
+      forms: displayOpenPlanItemsForms,
+    });
     const runStrip = this.currentRunStripV1();
     this.lastRunStripV1 = runStrip;
     this.lastRunStripPostAtV1 = Date.now();
@@ -5014,6 +5116,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       waitingForUserSource,
       errorMessage,
       emptyNotice,
+      paneFilter: chatPaneFilterPayloadV1(this.searchQueryV1, this.rowFilterV1),
     });
   }
 
@@ -5337,23 +5440,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         #stage-nav .stage-nav-next { margin-left: auto; }
         /* The Tasks pane's "needs you" yellow (charts.yellow), so the two read as one signal. */
         #stage-nav button.stage-nav-attention { color: var(--vscode-charts-yellow); border-color: var(--vscode-charts-yellow); font-weight: bold; }
-        /* chat2: the Open cards (left) and search (right) row stays at the top while the chat scrolls. */
-        :root { --ensemble-tools-height: 34px; }
-        #chat-tools { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: var(--ensemble-space-1); height: var(--ensemble-tools-height); margin-bottom: var(--ensemble-space-2); background-color: var(--vscode-editor-background); }
-        #chat-search-tools { flex: 1; display: flex; align-items: center; justify-content: flex-end; gap: var(--ensemble-space-1); }
-        #search-controls { flex: 1; display: flex; align-items: center; gap: var(--ensemble-space-1); }
-        #chat-search { flex: 1; width: 0; min-width: 0; font-family: inherit; font-size: inherit; background-color: var(--vscode-input-background, var(--vscode-editor-background)); color: var(--vscode-input-foreground, var(--vscode-foreground)); border: var(--ensemble-border-width) solid var(--vscode-input-border, var(--vscode-widget-border)); border-radius: var(--ensemble-radius); padding: var(--ensemble-space-1); }
-        #search-count { font-size: 0.85em; color: var(--ensemble-muted-foreground); white-space: nowrap; }
-        #chat-tools button { background-color: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: var(--ensemble-border-width) solid transparent; border-radius: var(--ensemble-radius); padding: var(--ensemble-space-1) var(--ensemble-space-2); cursor: pointer; white-space: nowrap; }
-        #chat-tools #search-controls button { flex: none; padding: var(--ensemble-space-1); }
-        /* A narrow pane has no room for both, so Open cards steps aside while the search is open. */
-        @media (max-width: 340px) { #chat-tools:has(#search-controls:not([hidden])) #open-cards { display: none; } }
-        /* Looks like the search icon in the Tasks and Notifications title bars. */
-        #chat-tools #search-toggle { display: inline-flex; flex: none; background-color: transparent; color: var(--vscode-icon-foreground, var(--vscode-foreground)); padding: var(--ensemble-space-1); }
-        #chat-tools #search-toggle:hover, #chat-tools #search-toggle[aria-expanded="true"] { background-color: var(--vscode-toolbar-hoverBackground); }
-        #chat-tools button:disabled { color: var(--ensemble-disabled-foreground); cursor: default; }
-        #chat-tools button[aria-pressed="true"] { border-color: var(--vscode-focusBorder); }
-        #chat-tools button:focus-visible, #chat-search:focus { outline: var(--ensemble-focus-width) solid var(--vscode-focusBorder); outline-offset: var(--ensemble-border-width); }
+        /* What the title bar's search and filter leave on; it stays at the top while the chat scrolls. */
+        :root { --ensemble-tools-height: 28px; }
+        #filter-line { position: sticky; top: 0; z-index: 2; margin-bottom: var(--ensemble-space-2); padding: var(--ensemble-space-1) 0; color: var(--ensemble-muted-foreground); background-color: var(--vscode-editor-background); overflow-wrap: anywhere; }
+        #filter-empty button { padding: 0; border: none; background: none; color: var(--vscode-textLink-foreground); font: inherit; cursor: pointer; text-decoration: underline; }
+        #filter-empty button:focus-visible { outline: var(--ensemble-focus-width) solid var(--vscode-focusBorder); outline-offset: var(--ensemble-border-width); }
         .msg-row, .decision-card, .interaction-card, .interaction-question, .status-group, .status-line { scroll-margin-top: var(--ensemble-tools-height); }
         [hidden] { display: none !important; }
         /* chat2: one muted row per run of Ensemble's own status lines. */
@@ -5367,7 +5458,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       </style>
       </head><body>
       <div id="context" role="status">Loading chat…</div>
-      <div id="chat-tools"><button type="button" id="open-cards" aria-pressed="false" title="Show only the cards still waiting for your answer">Open cards (0)</button><div id="chat-search-tools" role="search"><div id="search-controls" hidden><input id="chat-search" type="text" aria-label="Search this chat" placeholder="Search this chat"><span id="search-count" role="status"></span><button type="button" id="search-prev" aria-label="Previous match" title="Previous match (Shift+Enter)">▲</button><button type="button" id="search-next" aria-label="Next match" title="Next match (Enter)">▼</button></div><button type="button" id="search-toggle" aria-label="Search this chat" aria-expanded="false" aria-controls="search-controls" title="Search this chat">${SEARCH_ICON_SVG}</button></div></div>
+      <div id="filter-line" role="status" hidden></div>
+      <div id="filter-empty" hidden>Nothing in this chat matches. <button type="button" id="filter-show-all">Show everything</button></div>
       <div id="messages" role="log" aria-live="polite" aria-label="Conversation"></div>
       <div id="interaction" role="form" aria-label="Question from the AI"></div>
       <div id="decisions" role="list" aria-label="Pending workflow decisions"></div>
@@ -5383,7 +5475,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       let currentKey;
       function targetKey(t){ if(!t) return ''; return t.kind==='global' ? 'global' : (t.canonicalId+':'+t.stage); }
       function isNearBottom(){ return (document.documentElement.scrollHeight-window.scrollY-window.innerHeight)<60; }
-      function persistScroll(){ if(currentKey===undefined) return; scrollPositions[currentKey]=window.scrollY; v.setState({scrollPositions:scrollPositions}); }
+      function persistScroll(){ if(currentKey===undefined||isNarrowed()) return; scrollPositions[currentKey]=window.scrollY; v.setState({scrollPositions:scrollPositions}); }
       // The stage arrows (chatStageNavV1.ts): previous on the left, next on the right; yellow with a
       // count when something there needs the owner.
       function renderStageNav(nav,forTarget){
@@ -5483,10 +5575,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       var cardSeq=0;
       var renderedCards=[];
       var seenCardIds={};
-      // chat2: search and the Open cards filter. Nothing here is saved: a match opens what hides it only
-      // while the search is on. The tool row is outside the repainted areas, so its text and focus stay.
-      var searchBox=document.getElementById('chat-search'), searchCount=document.getElementById('search-count'), searchPrev=document.getElementById('search-prev'), searchNext=document.getElementById('search-next'), openCardsBtn=document.getElementById('open-cards'), searchControls=document.getElementById('search-controls'), searchToggle=document.getElementById('search-toggle');
-      var searchables=[], matches=[], matchIndex=-1, searchOpened=[], openOnly=false;
+      // The title bar's search and filter (chatPaneFilterV1.ts): the extension says what to show, and this
+      // hides the other rows. Nothing here is saved: a match opens what hides it only while the search is on.
+      var filterLine=document.getElementById('filter-line'), filterEmpty=document.getElementById('filter-empty');
+      var rows=[], searchOpened=[], paneFilter={query:'',words:[],kinds:null,kindLabels:''}, scrollBeforeFilter=null;
       function textOf(node){
         let t=(node&&node.textContent)||'';
         for(const kid of Array.from((node&&node.children)||[])){ t+=' '+textOf(kid); }
@@ -5501,56 +5593,55 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         for(const head of searchOpened){ head.setOpen(false); }
         searchOpened=[];
       }
-      function findMatches(){
-        const q=searchBox.value.toLowerCase();
-        matches=q?searchables.filter(r=>(!openOnly||(r.card&&r.card.cv.state==='open'))&&r.text().toLowerCase().indexOf(q)>=0):[];
-      }
-      function showMatch(scroll){
+      function hasWords(text){ const low=text.toLowerCase(); return paneFilter.words.every(w=>low.indexOf(w)>=0); }
+      function isNarrowed(){ return paneFilter.words.length>0||paneFilter.kinds!==null; }
+      function rowKind(r){ return r.card?(r.card.cv.state==='open'?'openCard':'closedCard'):(r.lines?'status':'message'); }
+      function applyRowFilter(){
         closeSearchOpened();
-        const found=matches[matchIndex];
-        if(found){
-          if(found.open){ found.open(); }
-          if(scroll&&found.el.scrollIntoView){ found.el.scrollIntoView({block:'start'}); }
+        const searching=paneFilter.words.length>0;
+        const shownEls=new Set();
+        let total=0, hiddenOpen=0;
+        for(const r of rows){
+          const kindOk=paneFilter.kinds===null||paneFilter.kinds.indexOf(rowKind(r))>=0;
+          if(kindOk){ total+=1; }
+          const headMatches=!searching||hasWords(r.head());
+          const lines=r.lines||[];
+          for(const line of lines){ line.el.hidden=!headMatches&&!hasWords(line.text()); }
+          const matches=headMatches||(r.lines?lines.some(line=>!line.el.hidden):hasWords(r.text()));
+          if(kindOk&&matches){
+            shownEls.add(r.el);
+            if(!headMatches){
+              openForSearch(r.toggle);
+              for(const line of lines){ if(!line.el.hidden&&!hasWords(line.head())){ openForSearch(line.toggle); } }
+            }
+          }else if(rowKind(r)==='openCard'){ hiddenOpen+=1; }
         }
-        searchCount.textContent=!searchBox.value?'':(matches.length?(matchIndex+1)+' of '+matches.length:'No matches');
-        searchPrev.disabled=matches.length===0; searchNext.disabled=matches.length===0;
-      }
-      function restartSearch(){ findMatches(); matchIndex=matches.length?0:-1; showMatch(true); }
-      function stepMatch(by){
-        if(!matches.length){ return; }
-        matchIndex=(matchIndex+by+matches.length)%matches.length;
-        showMatch(true);
-      }
-      function applyOpenFilter(){
-        const openEls=new Set(renderedCards.filter(x=>x.cv.state==='open').map(x=>x.el));
-        if(openEls.size===0){ openOnly=false; }
-        openCardsBtn.textContent='Open cards ('+openEls.size+')';
-        openCardsBtn.disabled=openEls.size===0;
-        openCardsBtn.setAttribute('aria-pressed',openOnly?'true':'false');
         for(const top of [...Array.from(m.children),...Array.from(ic.children)]){
-          top.hidden=openOnly&&!(openEls.has(top)||Array.from(top.children).some(kid=>openEls.has(kid)));
+          top.hidden=isNarrowed()&&!(shownEls.has(top)||Array.from(top.children).some(kid=>shownEls.has(kid)));
         }
-        // The question box has its own border, so it goes too when nothing in it is open.
-        ic.hidden=openOnly&&Array.from(ic.children).every(kid=>kid.hidden);
+        // The question box has its own border, so it goes too when nothing in it is shown.
+        ic.hidden=isNarrowed()&&Array.from(ic.children).every(kid=>kid.hidden);
+        const tally=' — '+shownEls.size+' of '+(searching?total:rows.length)+' items';
+        const on=searching?"Search: '"+paneFilter.query+"'"+(paneFilter.kinds?' in '+paneFilter.kindLabels:''):'Showing: '+paneFilter.kindLabels;
+        const line=isNarrowed()?on+tally+(hiddenOpen?' · '+hiddenOpen+' open card'+(hiddenOpen===1?'':'s')+' hidden':''):'';
+        // Set only when it changes, so a repaint is not announced again.
+        if(filterLine.textContent!==line){ filterLine.textContent=line; }
+        filterLine.hidden=!isNarrowed();
+        filterEmpty.hidden=!isNarrowed()||shownEls.size>0||rows.length===0;
       }
-      // The search icon opens and closes the search. Closing clears it, so no search stays on unseen.
-      function setSearchOpen(open){
-        searchControls.hidden=!open;
-        searchToggle.setAttribute('aria-expanded',open?'true':'false');
-        if(open){ searchBox.focus(); }
-        else { searchBox.value=''; restartSearch(); searchToggle.focus(); }
+      // The owner changed the search or filter: the results start at the top, and clearing goes back to
+      // where the chat was.
+      function setPaneFilter(next){
+        const was=isNarrowed();
+        const changed=JSON.stringify(next)!==JSON.stringify(paneFilter);
+        if(!was){ scrollBeforeFilter=window.scrollY; }
+        paneFilter=next;
+        applyRowFilter();
+        if(!changed){ return; }
+        if(isNarrowed()){ window.scrollTo(0,0); }
+        else if(was){ window.scrollTo(0,scrollBeforeFilter===null?document.documentElement.scrollHeight:scrollBeforeFilter); }
       }
-      searchToggle.addEventListener('click',()=>setSearchOpen(searchControls.hidden));
-      searchBox.addEventListener('input',restartSearch);
-      searchBox.addEventListener('keydown',ev=>{
-        if(ev.key==='Enter'){ ev.preventDefault(); stepMatch(ev.shiftKey?-1:1); }
-      });
-      for(const control of [searchBox,searchPrev,searchNext]){
-        control.addEventListener('keydown',ev=>{ if(ev.key==='Escape'){ ev.preventDefault(); setSearchOpen(false); } });
-      }
-      searchPrev.addEventListener('click',()=>stepMatch(-1));
-      searchNext.addEventListener('click',()=>stepMatch(1));
-      openCardsBtn.addEventListener('click',()=>{ openOnly=!openOnly; applyOpenFilter(); restartSearch(); });
+      document.getElementById('filter-show-all').addEventListener('click',()=>v.postMessage({type:'clearChatSearchAndFilter'}));
       // chat2: one collapsed button per run of status lines, and one per line that is longer than its summary.
       function statusToggle(id,className,label,body,expanded){
         const head=document.createElement('button'); head.type='button'; head.className=className;
@@ -5574,17 +5665,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         const head=statusToggle(g.id,'status-row',g.summary,body,g.expanded);
         if(g.reason){ head.title=g.reason; }
         wrap.appendChild(head); wrap.appendChild(body);
-        searchables.push({el:wrap,text:()=>g.summary+' '+(g.reason||'')});
+        const lines=[];
+        rows.push({el:wrap,toggle:head,head:()=>g.summary+' '+(g.reason||''),lines:lines});
         for(const line of g.lines){
           const item=document.createElement('div'); item.className='status-line';
           const full=document.createElement('div'); full.className='status-full'; full.id='status-full-'+(++cardSeq);
           const text=document.createElement('div'); text.className='status-text'; text.textContent=line.text;
           full.appendChild(text); full.appendChild(buildMsgMeta(line.text,line.atLabel,line.atTitle));
-          let lineHead;
+          let lineHead=null;
           if(line.expandable){ lineHead=statusToggle(line.id,'status-line-summary',line.summary,full,line.expanded); item.appendChild(lineHead); }
           item.appendChild(full);
           body.appendChild(item);
-          searchables.push({el:item,text:()=>line.summary+' '+line.text,open:()=>{ openForSearch(head); openForSearch(lineHead); }});
+          lines.push({el:item,toggle:lineHead,head:()=>line.summary,text:()=>line.summary+' '+line.text});
         }
         return wrap;
       }
@@ -5624,7 +5716,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         card.replaceChildren(head,body);
         const entry={el:card,cv:cv,controls:card.cardControls||[],body:body,err:parts.find(p=>p.className==='interaction-error')||null};
         renderedCards.push(entry);
-        searchables.push({el:card,card:entry,text:()=>textOf(card)+' '+cv.title+' '+(copyText||''),open:()=>openForSearch(head)});
+        rows.push({el:card,card:entry,toggle:head,head:()=>cv.title+' '+cv.outcome,text:()=>textOf(card)+' '+cv.title+' '+(copyText||'')});
       }
       // A card's builder lists the controls its Dismiss disables in card.cardControls, so a failed
       // Dismiss can enable them again and say why inside the card.
@@ -6200,7 +6292,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
             // have been answering task B while reading task A
             // (verification review, 2026-09-18).
             m.replaceChildren();dc.replaceChildren();dc.style.display='none';renderInteractions([]);renderStageNav(undefined);
-            renderedCards=[];searchables=[];searchOpened=[];openOnly=false;searchBox.value='';applyOpenFilter();restartSearch();
+            renderedCards=[];rows=[];searchOpened=[];applyRowFilter();
             en.textContent='';en.style.display='none';
             renderStrip(null,false,undefined);
             c.textContent=s.label??'Chat';
@@ -6211,14 +6303,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           }
           e.style.display=e.textContent?'block':'none';return;
         }
+        if(s.type==='paneFilter'){ setPaneFilter(s.paneFilter); return; }
         if(s.type!=='state')return;
         const nextKey=targetKey(s.target);
         const switchedChat=nextKey!==currentKey;
         const drafts=switchedChat?null:captureDrafts();
-        if(switchedChat){ searchBox.value=''; openOnly=false; }
-        const searching=searchBox.value!=='';
-        const stick=!switchedChat&&!searching&&isNearBottom();
-        searchables=[]; searchOpened=[];
+        if(s.paneFilter){ paneFilter=s.paneFilter; }
+        if(switchedChat){ scrollBeforeFilter=null; }
+        const narrowed=isNarrowed();
+        const stick=!switchedChat&&!narrowed&&isNearBottom();
+        rows=[]; searchOpened=[];
         c.textContent=s.label??'No chat available yet.';
         sn.style.display=(s.target&&s.target.kind!=='global')?'block':'none';
         renderStageNav(s.stageNav,s.target);
@@ -6275,7 +6369,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           }
           // chat1 Step 12: an open question and a finished one share the card header.
           if(x.card){ applyCardChrome(row,x.card,x.text); }
-          else { searchables.push({el:row,text:()=>textOf(row)}); }
+          else { rows.push({el:row,toggle:null,head:()=>textOf(row),text:()=>textOf(row)}); }
           return row;
         }
         m.replaceChildren();
@@ -6295,9 +6389,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         renderInteractions(s.interactions);
         renderOpenPlanItemsForms(s.openPlanItemsForms);
         if(drafts){ restoreDrafts(drafts); }
-        applyOpenFilter();
-        // A repaint keeps the search and its place without scrolling.
-        findMatches(); matchIndex=matches.length?Math.min(Math.max(matchIndex,0),matches.length-1):-1; showMatch(false);
+        // A repaint keeps the search and the filter, without scrolling.
+        applyRowFilter();
         en.textContent=s.emptyNotice??'';en.style.display=s.emptyNotice?'block':'none';
         e.textContent=s.errorMessage??'';e.style.display=s.errorMessage?'block':'none';
         renderStrip(s.runStrip||null,!!s.waitingForUser,s.waitingForUserSource);
@@ -6316,7 +6409,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           if(stick){window.scrollTo(0,document.documentElement.scrollHeight);}
           else if(switchedChat&&Object.prototype.hasOwnProperty.call(scrollPositions,nextKey)){window.scrollTo(0,scrollPositions[nextKey]);}
           else if(switchedChat){window.scrollTo(0,document.documentElement.scrollHeight);}
-          noteNewCards(nextKey,searching);
+          noteNewCards(nextKey,narrowed);
         });
       });
       f.addEventListener('submit',e=>{e.preventDefault();if(sb.disabled){return;}v.postMessage({type:'send',text:i.value});i.value='';});

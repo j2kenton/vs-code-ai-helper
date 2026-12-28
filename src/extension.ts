@@ -1663,15 +1663,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       chatViewProvider.resetHistoryForCurrentTarget()
     )
   );
+  context.subscriptions.push(
+    vscode.commands.registerCommand("vs-code-ai-helper.searchChat", () => chatViewProvider.searchChat()),
+    vscode.commands.registerCommand("vs-code-ai-helper.filterChat", () => chatViewProvider.chooseChatFilter()),
+    vscode.commands.registerCommand("vs-code-ai-helper.clearChatSearch", () => chatViewProvider.clearChatSearchAndFilter())
+  );
   // The single "Review decision in Chat" action a pending WorkflowDecisionV1's
   // announcing notification (notifyPendingWorkflowDecision) and a task-tree
   // pending-decision affordance both route through: open Chat With AI on the
   // decision's task/stage, where the explained choice itself renders. Never
   // the decision surface itself — see chatView.ts's module header.
   context.subscriptions.push(
-    vscode.commands.registerCommand("vs-code-ai-helper.openWorkflowDecision", (target: ChatTarget) =>
-      chatViewProvider.open(target)
-    )
+    vscode.commands.registerCommand("vs-code-ai-helper.openWorkflowDecision", async (target: ChatTarget) => {
+      await chatViewProvider.showRowKindV1("openCard");
+      await chatViewProvider.open(target);
+    })
   );
   // The task-tree "Review Pending Decision" affordance (taskTreeProvider.ts
   // PART 3): VS Code invokes a view/item/context command with the TreeItem
