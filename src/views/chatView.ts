@@ -1733,11 +1733,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
    * another one: someone still in that chat is taken to the reply.
    */
   async showReplyV1(target: ChatTarget, askedAtStage: TaskStage = target.stage): Promise<void> {
-    if (
-      !this.target ||
-      sameRenderTarget(this.target, target) ||
-      sameRenderTarget(this.target, { ...target, stage: askedAtStage })
-    ) {
+    const shown = this.target;
+    // By folder, not by the exact strings: a card's own target can spell the same task's path differently.
+    const isStillThere =
+      !shown ||
+      ((shown.kind ?? "stage") === (target.kind ?? "stage") &&
+        normalizePath(shown.taskFolderPath) === normalizePath(target.taskFolderPath) &&
+        (shown.stage === target.stage || shown.stage === askedAtStage));
+    if (isStillThere) {
       await this.open(target);
       return;
     }

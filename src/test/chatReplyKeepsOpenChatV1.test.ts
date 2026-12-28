@@ -282,6 +282,14 @@ void describe("a chat reply that finishes after the owner opened another chat", 
     assert.equal(arrived().length, 0);
   });
 
+  void it("knows its own chat when that was opened with another spelling of the task's folder", async () => {
+    const spelled = `${path.dirname(first.folder)}/x/../${path.basename(first.folder)}`;
+    await provider.open({ ...target(first), taskFolderPath: spelled });
+    await provider.showReplyV1(target(first));
+    assert.equal(shown()?.taskFolderPath, first.folder);
+    assert.equal(arrived().length, 0);
+  });
+
   void it("the notice's Open Chat, and opening a chat on purpose, still go there", async () => {
     await provider.open(target(first));
     const sending = send(first);
