@@ -1406,12 +1406,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         label,
         description: counts ? `${counts[kind]} here, ${detail}` : detail,
         picked: this.rowFilterV1.has(kind),
-        kind,
+        rowKind: kind,
       })),
       { canPickMany: true, title: "Filter chat by type", placeHolder: "Select what to show in the chat" }
     );
     if (!picked) return;
-    await this.setRowFilterV1(picked.map((item) => item.kind));
+    await this.setRowFilterV1(picked.map((item) => item.rowKind));
     await this.applyPaneFilterV1();
   }
 

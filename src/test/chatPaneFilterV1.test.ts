@@ -80,7 +80,7 @@ void describe("the chat's title-bar search, filter and clear", () => {
     return made;
   }
   const last = (): { query: string; kinds: string[] | null } => posted.at(-1)!.paneFilter!;
-  const pick = (...kinds: string[]): void => windowStub._queueQuickPickResult(kinds.map((kind) => ({ kind })));
+  const pick = (...kinds: string[]): void => windowStub._queueQuickPickResult(kinds.map((rowKind) => ({ rowKind })));
   const target = (stage: string): ChatTarget =>
     ({ canonicalId: "/w/t1", taskFolderPath: "/w/t1", stage, taskName: "T" }) as unknown as ChatTarget;
 
