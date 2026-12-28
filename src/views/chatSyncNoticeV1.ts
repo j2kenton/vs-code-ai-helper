@@ -55,12 +55,18 @@ export function buildChatSyncNoticeV1(
   shown: ShownChatV1 | undefined,
   current: CurrentChatPlaceV1 | undefined
 ): ChatSyncNoticeV1 | undefined {
-  if (!shown || shown.kind === "global" || !current) return undefined;
-  if (current.status === "completed" || current.status === "archived") return undefined;
+  if (!shown || shown.kind === "global" || !current) {
+    return undefined;
+  }
+  if (current.status === "completed" || current.status === "archived") {
+    return undefined;
+  }
   const sameTask =
     shown.canonicalId === current.canonicalId ||
     normalizePath(shown.taskFolderPath) === normalizePath(current.taskFolderPath);
-  if (sameTask && shown.stage === current.stage) return undefined;
+  if (sameTask && shown.stage === current.stage) {
+    return undefined;
+  }
   const kind = sameTask ? "stage" : "task";
   return {
     kind,
@@ -80,7 +86,9 @@ function resolveCurrentTaskV1(
   inventory: Pick<TaskInventory, "getTaskById" | "getTasks">
 ): TaskWithProgress | undefined {
   const stored = currentId === undefined ? undefined : inventory.getTaskById(currentId);
-  if (stored && stored.progress.status !== "paused") return stored;
+  if (stored && stored.progress.status !== "paused") {
+    return stored;
+  }
   const active = inventory.getTasks().filter((task) => task.progress.status === "active");
   return active.length === 1 ? active[0] : stored;
 }
@@ -95,9 +103,11 @@ export function createCurrentChatPlaceSourceV1(
   inventory: Pick<TaskInventory, "getTaskById" | "getTasks" | "onDidChange">
 ): CurrentChatPlaceSourceV1 {
   return {
-    read: async () => {
+    read: async (): Promise<CurrentChatPlaceV1 | undefined> => {
       const task = resolveCurrentTaskV1(store.get(), inventory);
-      if (!task) return undefined;
+      if (!task) {
+        return undefined;
+      }
       const fresh = await readTaskProgressStrictV1(vscode.Uri.file(task.taskFolderPath)).catch(() => undefined);
       const progress = fresh?.ok ? fresh.decoded.progress : task.progress;
       return {
@@ -108,9 +118,15 @@ export function createCurrentChatPlaceSourceV1(
         status: progress.status,
       };
     },
-    onDidChange: (listener) => {
+    onDidChange: (listener): vscode.Disposable => {
       const subs = [store.onDidChange(() => listener()), inventory.onDidChange(() => listener())];
-      return { dispose: () => subs.forEach((sub) => sub.dispose()) };
+      return {
+        dispose: (): void => {
+          for (const sub of subs) {
+            sub.dispose();
+          }
+        },
+      };
     },
   };
 }
