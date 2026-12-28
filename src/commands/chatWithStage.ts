@@ -1697,6 +1697,9 @@ export function registerChatWithStageCommand(context: vscode.ExtensionContext, i
     // This command IS the notification's own "Open Chat" action — the user
     // already saw the "waiting for feedback" notification that led them
     // here, so re-invoking ask() must not raise another one.
-    (question: import("../views/chatView").StageChatQuestion) => chatViewProvider.ask(question, false, false)
+    async (question: import("../views/chatView").StageChatQuestion) => {
+      await chatViewProvider.showRowKindV1("openCard");
+      await chatViewProvider.ask(question, false, false);
+    }
   ));
 }

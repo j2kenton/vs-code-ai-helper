@@ -76,7 +76,7 @@ interface FakeElement {
 /** Which elements the panel scrolled into view or focused (reset by the tests that read them). */
 const scrollLog: string[] = [];
 const focusLog: string[] = [];
-/** Where the panel scrolled the page to (reset likewise). The page itself stays at 120. */
+/** Where the panel scrolled the page to (reset likewise). The page itself never moves. */
 const windowScrollLog: number[] = [];
 
 function makeElement(tagName: string, id = ""): FakeElement {
@@ -163,7 +163,7 @@ interface PanelHarness {
 }
 
 /** Run every inline script of the panel over a DOM stub. */
-function runPanel(): PanelHarness {
+function runPanel(options: { readonly scrollY?: number } = {}): PanelHarness {
   const elements = new Map<string, FakeElement>();
   for (const id of [
     "context",
@@ -251,7 +251,7 @@ function runPanel(): PanelHarness {
     },
     removeEventListener: () => undefined,
     scrollTo: (_x: number, y: number) => void windowScrollLog.push(y),
-    scrollY: 120,
+    scrollY: options.scrollY ?? 120,
     innerHeight: 500,
   };
   (context as { window?: unknown }).window = fakeWindow;
@@ -869,6 +869,16 @@ void describe("the chat panel's interaction and decision cards", () => {
     assert.deepEqual(windowScrollLog, [0, 0], "posting the same search again does not scroll");
     narrow(panel, "");
     assert.deepEqual(windowScrollLog, [0, 0, 120]);
+  });
+
+  void it("keeps a filtered chat at its newest entry, as an unfiltered one", () => {
+    const panel = runPanel({ scrollY: 480 });
+    panel.post(stateMessage({ timeline: messages(7) }));
+    windowScrollLog.length = 0;
+    narrow(panel, "", ["message"]);
+    assert.deepEqual(windowScrollLog, [1000], "choosing a filter stays at the end");
+    panel.post(stateMessage({ timeline: messages(8), paneFilter: paneFilter("", ["message"]) }));
+    assert.deepEqual(windowScrollLog, [1000, 1000], "a new reply is still scrolled to");
   });
 
   void it("keeps the search across a repaint without scrolling or saving, and keeps unconfirmed choices", () => {

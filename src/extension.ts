@@ -1666,7 +1666,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(
     vscode.commands.registerCommand("vs-code-ai-helper.searchChat", () => chatViewProvider.searchChat()),
     vscode.commands.registerCommand("vs-code-ai-helper.filterChat", () => chatViewProvider.chooseChatFilter()),
-    vscode.commands.registerCommand("vs-code-ai-helper.clearChatSearch", () => chatViewProvider.clearChatSearchAndFilter())
+    vscode.commands.registerCommand("vs-code-ai-helper.clearChatSearch", () => chatViewProvider.clearChatSearch())
   );
   // The single "Review decision in Chat" action a pending WorkflowDecisionV1's
   // announcing notification (notifyPendingWorkflowDecision) and a task-tree
@@ -1686,7 +1686,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // decision (`TaskNode.pendingDecision`) — routed to that decision's own
   // stage, since decisions render stage-scoped in Chat With AI.
   context.subscriptions.push(
-    vscode.commands.registerCommand("vs-code-ai-helper.viewPendingTaskDecision", (node?: TaskNode) => {
+    vscode.commands.registerCommand("vs-code-ai-helper.viewPendingTaskDecision", async (node?: TaskNode) => {
       const decision = node?.pendingDecision;
       if (!node || !decision) return;
       const target: ChatTarget = {
@@ -1695,7 +1695,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         stage: decision.stage,
         taskName: node.task.progress.displayName,
       };
-      return chatViewProvider.open(target);
+      await chatViewProvider.showRowKindV1("openCard");
+      await chatViewProvider.open(target);
     })
   );
 

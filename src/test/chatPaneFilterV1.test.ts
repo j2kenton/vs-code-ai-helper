@@ -89,7 +89,7 @@ void describe("the chat's title-bar search, filter and clear", () => {
     saved = new Map();
     posted = [];
     commandsStub._executeCommandOverride = (id, key, value): Promise<unknown> => {
-      if (id === "setContext" && key === "vs-code-ai-helper.chatSearchOrFilterActive") contextKey = value;
+      if (id === "setContext" && key === "vs-code-ai-helper.chatSearchActive") contextKey = value;
       return Promise.resolve(undefined);
     };
     provider = makeProvider();
@@ -120,7 +120,7 @@ void describe("the chat's title-bar search, filter and clear", () => {
     await provider.chooseChatFilter();
     assert.deepEqual(last().kinds, ["openCard"]);
     assert.deepEqual(saved.get(CHAT_ROW_FILTER_KEY_V1), ["openCard"]);
-    assert.equal(contextKey, true);
+    assert.equal(contextKey, undefined, "the clear icon is for a search only, as in Notifications");
 
     provider.dispose();
     provider = makeProvider();
@@ -133,13 +133,16 @@ void describe("the chat's title-bar search, filter and clear", () => {
     assert.equal(last().kinds, null);
   });
 
-  void it("clears the search and the filter together", async () => {
+  void it("clears the search from the title bar and leaves the filter on; Show everything clears both", async () => {
     pick("message");
     await provider.chooseChatFilter();
     windowStub._queueInputBoxResult("quota");
     await provider.searchChat();
-    await provider.clearChatSearchAndFilter();
-    assert.deepEqual([last().query, last().kinds, contextKey], ["", null, false]);
+    assert.equal(contextKey, true);
+    await provider.clearChatSearch();
+    assert.deepEqual([last().query, last().kinds, contextKey], ["", ["message"], false]);
+    await (provider as unknown as { clearChatSearchAndFilter(): Promise<void> }).clearChatSearchAndFilter();
+    assert.equal(last().kinds, null);
   });
 
   void it("drops the search, but keeps the filter, when another stage's chat opens", async () => {
@@ -151,7 +154,7 @@ void describe("the chat's title-bar search, filter and clear", () => {
     await provider.open(target("impl"));
     assert.equal(last().query, "quota", "opening the same chat keeps it");
     await provider.open(target("publish"));
-    assert.deepEqual([last().query, last().kinds, contextKey], ["", ["openCard"], true]);
+    assert.deepEqual([last().query, last().kinds, contextKey], ["", ["openCard"], false]);
   });
 
   void it("never hides what the owner is about to look at: an open card, or a message just sent", async () => {
@@ -198,6 +201,6 @@ void describe("chat search and filter — package.json manifest", () => {
       assert.equal(title(chat)?.group, title(notifications)?.group);
       assert.ok(title(chat)?.when?.startsWith("view == vs-code-ai-helper.chatView"));
     }
-    assert.match(title("clearChatSearch")!.when!, /&& vs-code-ai-helper\.chatSearchOrFilterActive$/);
+    assert.match(title("clearChatSearch")!.when!, /&& vs-code-ai-helper\.chatSearchActive$/);
   });
 });

@@ -31,7 +31,7 @@ export function normalizeChatRowFilterV1(raw: unknown): ReadonlySet<ChatRowKindV
   return new Set(kinds.length > 0 ? kinds : ALL_KINDS_V1);
 }
 
-export function isChatRowFilterActiveV1(kinds: ReadonlySet<ChatRowKindV1>): boolean {
+function isChatRowFilterActiveV1(kinds: ReadonlySet<ChatRowKindV1>): boolean {
   return kinds.size < ALL_KINDS_V1.length;
 }
 
