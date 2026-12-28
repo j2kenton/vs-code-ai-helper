@@ -78,6 +78,8 @@ const scrollLog: string[] = [];
 const focusLog: string[] = [];
 /** Where the panel scrolled the page to (reset likewise). The page itself never moves. */
 const windowScrollLog: number[] = [];
+/** The headline is taller than the 60 px within which the panel counts as being at its end. */
+const SYNC_NOTICE_HEIGHT = 72;
 
 function makeElement(tagName: string, id = ""): FakeElement {
   const attributes = new Map<string, string>();
@@ -160,6 +162,10 @@ interface PanelHarness {
   readonly outbound: unknown[];
   /** Every string the panel wrote to `navigator.clipboard`. */
   readonly clipboardWrites: string[];
+  /** The CSS variables the panel set on the page. */
+  readonly rootStyle: ReadonlyMap<string, string>;
+  /** How tall the page is, without the headline, which adds its own height. */
+  readonly page: { height: number };
 }
 
 /** Run every inline script of the panel over a DOM stub. */
@@ -185,6 +191,9 @@ function runPanel(options: { readonly scrollY?: number } = {}): PanelHarness {
     "filter-line",
     "filter-empty",
     "filter-show-all",
+    "sync-notice",
+    "sync-text",
+    "sync-jump",
   ]) {
     elements.set(id, makeElement("div", id));
   }
@@ -195,6 +204,9 @@ function runPanel(options: { readonly scrollY?: number } = {}): PanelHarness {
   // Likewise nothing is searched or filtered at first.
   elements.get("filter-line")!.hidden = true;
   elements.get("filter-empty")!.hidden = true;
+  elements.get("sync-notice")!.hidden = true;
+  const rootStyle = new Map<string, string>();
+  const page = { height: 1000 };
   const windowListeners = new Map<string, ((event: unknown) => void)[]>();
   const outbound: unknown[] = [];
   const clipboardWrites: string[] = [];
@@ -221,7 +233,14 @@ function runPanel(options: { readonly scrollY?: number } = {}): PanelHarness {
       },
     },
     document: {
-      documentElement: { ...documentElement, scrollHeight: 1000, clientHeight: 500 },
+      documentElement: {
+        ...documentElement,
+        get scrollHeight(): number {
+          return page.height + (elements.get("sync-notice")!.hidden ? 0 : SYNC_NOTICE_HEIGHT);
+        },
+        clientHeight: 500,
+        style: { setProperty: (name: string, value: string) => void rootStyle.set(name, value) },
+      },
       body: makeElement("body"),
       getElementById: (id: string) => elements.get(id) ?? null,
       createElement: (tag: string) => makeElement(tag),
@@ -272,6 +291,8 @@ function runPanel(options: { readonly scrollY?: number } = {}): PanelHarness {
     },
     outbound,
     clipboardWrites,
+    rootStyle,
+    page,
   };
 }
 
@@ -1341,6 +1362,87 @@ void describe("the chat panel's inline script", () => {
       false,
       "no empty transcript may travel with it"
     );
+  });
+});
+
+void describe("the chat panel's \"Not in sync\" headline", () => {
+  const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
+  const notice = {
+    kind: "task",
+    text: "Not in sync with current task",
+    button: "Jump to current task",
+    tooltip: "Open the Implementation chat of \"Next\". Nothing here is deleted.",
+  };
+  const chat = (id: string, overrides: Record<string, unknown> = {}): Record<string, unknown> =>
+    stateMessage({ target: { canonicalId: id, taskFolderPath: id, stage: "impl" }, ...overrides });
+
+  void it("shows the words and the button, and hides both when the chat is in sync", () => {
+    const panel = runPanel();
+    panel.post(chat("/w/t1", { syncNotice: notice }));
+    assert.equal(panel.byId("sync-notice").hidden, false);
+    assert.equal(panel.byId("sync-text").textContent, "Not in sync with current task");
+    assert.equal(panel.byId("sync-jump").textContent, "Jump to current task");
+    assert.equal(panel.byId("sync-jump").title, notice.tooltip);
+    panel.post(chat("/w/t2", { syncNotice: null }));
+    assert.equal(panel.byId("sync-notice").hidden, true);
+    assert.equal(panel.byId("sync-text").textContent, "", "a hidden headline must not stay in the status region");
+  });
+
+  void it("appears and goes while the chat stays open, without repainting the conversation", () => {
+    const panel = runPanel();
+    panel.post(chat("/w/t1"));
+    const row = panel.byId("messages").children[0];
+    (panel.byId("sync-notice") as unknown as { offsetHeight: number }).offsetHeight = 41;
+    panel.post({ type: "syncNotice", syncNotice: notice });
+    assert.equal(panel.byId("sync-notice").hidden, false);
+    assert.equal(panel.byId("messages").children[0], row);
+    assert.equal(panel.rootStyle.get("--ensemble-sync-height"), "41px", "the filter line sticks below the headline");
+    panel.post({ type: "syncNotice", syncNotice: null });
+    assert.equal(panel.byId("sync-notice").hidden, true);
+    assert.equal(panel.rootStyle.get("--ensemble-sync-height"), "0px");
+  });
+
+  void it("keeps a chat that is scrolled to its end there when the headline comes up with a repaint", () => {
+    const panel = runPanel();
+    // 500 of 640 shown from 120 down: 20 from the end.
+    panel.page.height = 640;
+    panel.post(chat("/w/t1"));
+    windowScrollLog.length = 0;
+    panel.post(chat("/w/t1", { syncNotice: notice }));
+    assert.deepEqual(windowScrollLog, [640 + SYNC_NOTICE_HEIGHT]);
+  });
+
+  void it("asks the extension to open the current chat, and keeps what is typed in the message box", () => {
+    const panel = runPanel();
+    panel.post(chat("/w/t1", { syncNotice: notice }));
+    panel.byId("message").value = "half a thought";
+    const before = panel.outbound.length;
+    panel.byId("sync-jump").listeners.get("click")![0]!({});
+    assert.deepEqual(plain(panel.outbound.slice(before)), [{ type: "openCurrentPlace" }]);
+    panel.post(chat("/w/t2", { syncNotice: null }));
+    assert.equal(panel.byId("message").value, "half a thought");
+  });
+
+  void it("keeps a reply typed into a question card until its chat is open again, and shows it nowhere else", () => {
+    const panel = runPanel();
+    const question = { id: "q1", role: "question", text: "Which way?", awaitingAnswer: true, atLabel: "10:00" };
+    const reply = (): FakeElement => panel.byId("messages").querySelectorAll()[0]!;
+    panel.post(chat("/w/t1", { entries: [question], syncNotice: notice }));
+    reply().value = "left, bec";
+    panel.post(chat("/w/t2", { entries: [question] }));
+    assert.equal(reply().value, "", "another chat's card must not get it, even with the same words");
+    panel.post(chat("/w/t1", { entries: [question] }));
+    assert.equal(reply().value, "left, bec");
+  });
+
+  void it("is right for the chat it stands over when that chat could not be painted", () => {
+    const panel = runPanel();
+    panel.post(chat("/w/t1", { syncNotice: notice }));
+    const failed = { type: "renderFailed", target: { canonicalId: "/w/t2", stage: "impl" }, label: "Other", errorMessage: "x" };
+    panel.post({ ...failed, syncNotice: null });
+    assert.equal(panel.byId("sync-notice").hidden, true);
+    panel.post({ ...failed, syncNotice: notice });
+    assert.equal(panel.byId("sync-notice").hidden, false);
   });
 });
 

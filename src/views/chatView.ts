@@ -37,6 +37,7 @@ import {
   normalizeChatRowFilterV1,
   type ChatRowKindV1,
 } from "./chatPaneFilterV1";
+import { buildChatSyncNoticeV1, type ChatSyncNoticeV1, type CurrentChatPlaceSourceV1 } from "./chatSyncNoticeV1";
 import {
   cardViewFromDecisionV1,
   cardViewFromSettlementV1,
@@ -1306,6 +1307,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   /** How many rows of each kind the last paint held, for the filter list. */
   private rowCountsV1: Readonly<Record<ChatRowKindV1, number>> | undefined;
 
+  /** Where the work is, and what the "Not in sync" headline last said; see chatSyncNoticeV1.ts. */
+  private currentPlaceSourceV1: CurrentChatPlaceSourceV1 | undefined;
+  private currentPlaceSubV1: { dispose(): void } | undefined;
+  private currentPlaceGenerationV1 = 0;
+  private lastSyncNoticeV1: string | undefined;
+
   constructor(private readonly state: vscode.Memento) {
     this.rowFilterV1 = normalizeChatRowFilterV1(state.get<unknown>(CHAT_ROW_FILTER_KEY_V1));
     setChatRevealHandlerV1((decisionId) => this.revealForOwnerCardV1(decisionId));
@@ -1453,6 +1460,62 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     }
   }
 
+  /** Wire the current task and stage, which the "Not in sync" headline compares the open chat with. */
+  setCurrentPlaceSourceV1(source: CurrentChatPlaceSourceV1): void {
+    this.currentPlaceSubV1?.dispose();
+    this.currentPlaceSourceV1 = source;
+    this.currentPlaceSubV1 = source.onDidChange(() => {
+      this.currentPlaceGenerationV1 += 1;
+      void this.refreshSyncNoticeV1();
+    });
+  }
+
+  /** The headline for this chat. Never throws: without an answer there is no headline. */
+  private async readSyncNoticeV1(target: ChatTarget | undefined): Promise<ChatSyncNoticeV1 | undefined> {
+    const source = this.currentPlaceSourceV1;
+    if (!source || !target || target.kind === "global") return undefined;
+    try {
+      for (let tries = 1; ; tries += 1) {
+        const generation = this.currentPlaceGenerationV1;
+        const place = await source.read();
+        // When the current task or stage moved during the read, the answer may be the old one.
+        if (generation === this.currentPlaceGenerationV1 || tries === 3) return buildChatSyncNoticeV1(target, place);
+      }
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Repaint only the headline, and only when it says something else. */
+  private async refreshSyncNoticeV1(): Promise<void> {
+    if (!this.view || !this.target) return;
+    const target = this.target;
+    const generation = this.currentPlaceGenerationV1;
+    const syncNotice = (await this.readSyncNoticeV1(target)) ?? null;
+    // A newer change repaints it itself, and a chat opened meanwhile paints its own.
+    if (generation !== this.currentPlaceGenerationV1 || !sameRenderTarget(target, this.target)) return;
+    const said = JSON.stringify(syncNotice);
+    if (said === this.lastSyncNoticeV1) return;
+    this.lastSyncNoticeV1 = said;
+    void this.view?.webview.postMessage({ type: "syncNotice", syncNotice });
+  }
+
+  /** The headline's button: open the chat of the current task, at its current stage. */
+  private async openCurrentPlaceV1(): Promise<void> {
+    const place = await this.currentPlaceSourceV1?.read();
+    // The work moved, or ended, between the paint and the press: only the headline needs correcting.
+    if (!buildChatSyncNoticeV1(this.target, place) || !place) {
+      await this.refreshSyncNoticeV1();
+      return;
+    }
+    await this.open({
+      canonicalId: place.canonicalId,
+      taskFolderPath: place.taskFolderPath,
+      stage: place.stage,
+      taskName: place.taskName,
+    });
+  }
+
   /** Tell the page what to show, and show or hide the title bar's clear icon. */
   private async applyPaneFilterV1(): Promise<void> {
     void this.view?.webview.postMessage({
@@ -1472,6 +1535,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     this.decisionsSub.dispose();
     this.chatHistorySub.dispose();
     this.schedulingIntentSub.dispose();
+    this.currentPlaceSubV1?.dispose();
     if (this.runStripPostTimerV1 !== undefined) {
       clearTimeout(this.runStripPostTimerV1);
       this.runStripPostTimerV1 = undefined;
@@ -1596,6 +1660,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       // The "Show everything" button the page shows when the search and filter leave nothing.
       if (message && typeof message === "object" && (message as { type?: unknown }).type === "clearChatSearchAndFilter") {
         await this.clearChatSearchAndFilter();
+        return;
+      }
+      // The "Not in sync" headline's button. It opens whatever is current now, not what was painted.
+      if (message && typeof message === "object" && (message as { type?: unknown }).type === "openCurrentPlace") {
+        await this.openCurrentPlaceV1();
         return;
       }
       // The stage arrows under the composer (chatStageNavV1.ts): open the neighbouring stage's chat
@@ -4466,13 +4535,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       // The target travels with it so the panel can tell "this conversation
       // could not be refreshed" from "this conversation was never shown",
       // and never leaves another task's transcript on screen.
-      await this.view?.webview.postMessage({
-        type: "renderFailed",
-        target: this.target,
-        label: this.target && this.target.kind !== "global" ? this.target.taskName ?? "Chat" : "Chat",
-        errorMessage: message,
-        unpaintedMessage: `This conversation could not be shown. (${reason}) Check the Notifications view for details.`,
-      });
+      const failedTarget = this.target;
+      const syncNotice = (await this.readSyncNoticeV1(failedTarget)) ?? null;
+      // When another chat was opened during that read, it paints itself; the failure is still reported below.
+      if (sameRenderTarget(failedTarget, this.target)) {
+        this.lastSyncNoticeV1 = JSON.stringify(syncNotice);
+        await this.view?.webview.postMessage({
+          type: "renderFailed",
+          target: this.target,
+          syncNotice,
+          label: this.target && this.target.kind !== "global" ? this.target.taskName ?? "Chat" : "Chat",
+          errorMessage: message,
+          unpaintedMessage: `This conversation could not be shown. (${reason}) Check the Notifications view for details.`,
+        });
+      }
       // "Check the Notifications view" was a lie while the only record of the
       // failure was console.error. Post it there, at most once every five
       // minutes per distinct reason, because render runs on a timer.
@@ -5137,6 +5213,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       }
     }
     const stageNav = await this.buildStageNavForTargetV1(target, progressForBadgeFallback, interactions);
+    const syncNotice = (await this.readSyncNoticeV1(target)) ?? null;
     if (!sameRenderTarget(target, this.target)) {
       return;
     }
@@ -5148,12 +5225,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     const runStrip = this.currentRunStripV1();
     this.lastRunStripV1 = runStrip;
     this.lastRunStripPostAtV1 = Date.now();
+    this.lastSyncNoticeV1 = JSON.stringify(syncNotice);
     await this.view?.webview.postMessage({
       type: "state",
       target: this.target,
       label,
       runStrip: runStrip ?? null,
       stageNav,
+      syncNotice,
       entries: conversationEntries,
       timeline: conversationTimeline,
       interactions: displayInteractions,
@@ -5491,11 +5570,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         /* The Tasks pane's "needs you" yellow (charts.yellow), so the two read as one signal. */
         #stage-nav button.stage-nav-attention { color: var(--vscode-charts-yellow); border-color: var(--vscode-charts-yellow); font-weight: bold; }
         /* What the title bar's search and filter leave on; it stays at the top while the chat scrolls. */
-        :root { --ensemble-tools-height: 28px; }
-        #filter-line { position: sticky; top: 0; z-index: 2; margin-bottom: var(--ensemble-space-2); padding: var(--ensemble-space-1) 0; color: var(--ensemble-muted-foreground); background-color: var(--vscode-editor-background); overflow-wrap: anywhere; }
+        :root { --ensemble-tools-height: 28px; --ensemble-sync-height: 0px; }
+        /* The "Not in sync" headline (chatSyncNoticeV1.ts): above everything, and it stays there while the
+           chat scrolls, because a chat opens at its end. The filter line sticks right under it. */
+        #sync-notice { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ensemble-space-1) var(--ensemble-space-2); margin-bottom: var(--ensemble-space-2); padding: var(--ensemble-space-2); font-weight: bold; color: var(--vscode-inputValidation-infoForeground, var(--ensemble-primary-foreground)); background-color: var(--vscode-inputValidation-infoBackground, var(--vscode-sideBar-background)); border: var(--ensemble-border-width) solid var(--vscode-inputValidation-infoBorder, var(--vscode-focusBorder)); border-radius: var(--ensemble-radius); }
+        #sync-jump { background-color: var(--vscode-button-background); color: var(--vscode-button-foreground); border: var(--ensemble-border-width) solid var(--vscode-button-border, transparent); padding: var(--ensemble-space-1) var(--ensemble-space-3); cursor: pointer; border-radius: var(--ensemble-radius); font-family: inherit; }
+        #sync-jump:hover { background-color: var(--vscode-button-hoverBackground); }
+        #sync-jump:focus-visible { outline: var(--ensemble-focus-width) solid var(--vscode-focusBorder); outline-offset: var(--ensemble-border-width); }
+        #filter-line { position: sticky; top: var(--ensemble-sync-height); z-index: 2; margin-bottom: var(--ensemble-space-2); padding: var(--ensemble-space-1) 0; color: var(--ensemble-muted-foreground); background-color: var(--vscode-editor-background); overflow-wrap: anywhere; }
         #filter-empty button { padding: 0; border: none; background: none; color: var(--vscode-textLink-foreground); font: inherit; cursor: pointer; text-decoration: underline; }
         #filter-empty button:focus-visible { outline: var(--ensemble-focus-width) solid var(--vscode-focusBorder); outline-offset: var(--ensemble-border-width); }
-        .msg-row, .decision-card, .interaction-card, .interaction-question, .status-group, .status-line { scroll-margin-top: var(--ensemble-tools-height); }
+        .msg-row, .decision-card, .interaction-card, .interaction-question, .status-group, .status-line { scroll-margin-top: calc(var(--ensemble-tools-height) + var(--ensemble-sync-height)); }
         [hidden] { display: none !important; }
         /* chat2: one muted row per run of Ensemble's own status lines. */
         .status-group { margin: 0 0 var(--ensemble-space-2); color: var(--ensemble-muted-foreground); font-size: 0.9em; }
@@ -5507,6 +5592,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         .status-text { white-space: pre-wrap; overflow-wrap: anywhere; }
       </style>
       </head><body>
+      <div id="sync-notice" hidden><span id="sync-text" role="status"></span><button type="button" id="sync-jump"></button></div>
       <div id="context" role="status">Loading chat…</div>
       <div id="filter-line" role="status" hidden></div>
       <div id="filter-empty" hidden>Nothing in this chat matches. <button type="button" id="filter-show-all">Show everything</button></div>
@@ -5526,6 +5612,27 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       function targetKey(t){ if(!t) return ''; return t.kind==='global' ? 'global' : (t.canonicalId+':'+t.stage); }
       function isNearBottom(){ return (document.documentElement.scrollHeight-window.scrollY-window.innerHeight)<60; }
       function persistScroll(){ if(currentKey===undefined||isSearching()) return; scrollPositions[currentKey]=window.scrollY; v.setState({scrollPositions:scrollPositions}); }
+      // The "Not in sync" headline (chatSyncNoticeV1.ts). Its height moves the filter line, and the rows
+      // that scroll into view, below it; a narrow side bar wraps it to two lines, so it is measured.
+      const syn=document.getElementById('sync-notice'), synText=document.getElementById('sync-text'), synJump=document.getElementById('sync-jump');
+      function measureSyncNotice(){ document.documentElement.style.setProperty('--ensemble-sync-height',(syn.hidden?0:syn.offsetHeight)+'px'); }
+      function setSyncNotice(n){
+        syn.hidden=!n;
+        // Rewriting the same words would have a screen reader say them on every repaint.
+        if(synText.textContent!==(n?n.text:'')){ synText.textContent=n?n.text:''; }
+        synJump.textContent=n?n.button:''; synJump.title=n?n.tooltip:'';
+        measureSyncNotice();
+      }
+      synJump.addEventListener('click',()=>v.postMessage({type:'openCurrentPlace'}));
+      window.addEventListener('resize',measureSyncNotice);
+      // Answers typed into a chat's cards but not sent, kept while another chat is open. What is typed in
+      // the message box needs no keeping: the box is not touched by a switch.
+      const leftDrafts={};
+      function keepDrafts(){
+        if(currentKey===undefined) return;
+        const d=captureDrafts();
+        leftDrafts[currentKey]={checked:d.checked,unchecked:d.unchecked,texts:d.texts.filter(t=>t.typed)};
+      }
       // The stage arrows (chatStageNavV1.ts): previous on the left, next on the right; yellow with a
       // count when something there needs the owner.
       function renderStageNav(nav,forTarget){
@@ -6043,7 +6150,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
             const ta=document.createElement('textarea'); ta.rows=2; ta.maxLength=${DEFAULT_TEXT_ANSWER_MAX_LENGTH_V1};
             ta.setAttribute('aria-label','Reason to exclude item '+(index+1)+': '+item.itemText);
             ta.placeholder='Reason (needed to exclude; not saved when ticked)';
-            ta.value=item.reason||''; ta.setAttribute('data-prefill','1');
+            ta.value=item.reason||''; ta.setAttribute('data-prefill','1'); ta.setAttribute('data-prefill-text',ta.value);
             row.appendChild(ta);
             box.appendChild(row);
             rows.push({itemId:item.itemId,radios,ta});
@@ -6089,7 +6196,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         for(const el of draftControls()){
           if(el.disabled) continue;
           if((el.type==='radio'||el.type==='checkbox')&&el.name&&el.checked){ checked.push({type:el.type,name:el.name,value:el.value}); }
-          else if(el.tagName==='TEXTAREA'&&(el.value||el.getAttribute('data-prefill')==='1')&&el.getAttribute('aria-label')){ texts.push({label:el.getAttribute('aria-label'),value:el.value}); }
+          else if(el.tagName==='TEXTAREA'&&(el.value||el.getAttribute('data-prefill')==='1')&&el.getAttribute('aria-label')){ texts.push({label:el.getAttribute('aria-label'),value:el.value,typed:el.value!==(el.getAttribute('data-prefill-text')||'')}); }
         }
         const unchecked=[];
         for(const el of draftControls()){
@@ -6335,7 +6442,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         // (verification review, 2026-09-18).
         if(s.type==='renderFailed'){
           const failedKey=targetKey(s.target);
+          setSyncNotice(s.syncNotice);
           if(failedKey!==currentKey){
+            keepDrafts();
             // Nothing on screen belongs to the conversation that failed: this
             // is either the first paint (the panel is still showing the
             // loading placeholder) or a switch to another task whose paint
@@ -6357,14 +6466,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           e.style.display=e.textContent?'block':'none';return;
         }
         if(s.type==='paneFilter'){ setPaneFilter(s.paneFilter); return; }
+        if(s.type==='syncNotice'){ setSyncNotice(s.syncNotice); return; }
         if(s.type!=='state')return;
         const nextKey=targetKey(s.target);
         const switchedChat=nextKey!==currentKey;
-        const drafts=switchedChat?null:captureDrafts();
+        if(switchedChat){ keepDrafts(); }
+        const drafts=switchedChat?leftDrafts[nextKey]:captureDrafts();
         if(s.paneFilter){ paneFilter=s.paneFilter; }
         if(switchedChat){ scrollBeforeSearch=null; }
         const searching=isSearching();
         const stick=!switchedChat&&!searching&&isNearBottom();
+        // After the measure above: a headline that comes up makes the page taller.
+        setSyncNotice(s.syncNotice);
         rows=[]; searchOpened=[];
         c.textContent=s.label??'No chat available yet.';
         sn.style.display=(s.target&&s.target.kind!=='global')?'block':'none';

@@ -175,6 +175,7 @@ import {
   ChatInteractionServicesV1,
   ChatTarget,
 } from "./views/chatView";
+import { createCurrentChatPlaceSourceV1 } from "./views/chatSyncNoticeV1";
 import {
   createChatInteractionTransactionStoreV1,
 } from "./services/chatInteractionTransactionStoreV1";
@@ -440,6 +441,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // With no stage conversation selected, the Chat With AI panel defaults to
   // the global assistant instead of a "select a task first" blocked state.
   chatViewProvider.setDefaultTargetFactory(resolveGlobalAssistantTarget);
+  // The panel's "Not in sync with current task" headline: the same current task as the status bar's.
+  chatViewProvider.setCurrentPlaceSourceV1(createCurrentChatPlaceSourceV1(currentTaskStore, inventory));
   // globalAssistantSendRowV1.ts's promoteCompletedContent runs from the
   // process-lifetime action registry singleton, not a per-call closure, so
   // it reads inventory/currentTaskStore/workspaceState from here instead.
