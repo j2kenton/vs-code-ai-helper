@@ -314,6 +314,22 @@ void describe("a chat reply that finishes after the owner opened another chat", 
     assert.equal(arrived().length, 1);
   });
 
+  void it("shows the reply despite a remembered filter when its chat is opened, and only then", async () => {
+    const setFilter = (provider as unknown as { setRowFilterV1(kinds: string[]): Promise<void> }).setRowFilterV1.bind(provider);
+    const hides = (): boolean => !(provider as unknown as { rowFilterV1: Set<string> }).rowFilterV1.has("message");
+    await provider.open(target(second));
+    await provider.showReplyV1(target(first));
+    await setFilter(["openCard"]);
+    await provider.open(target(second, "desc"));
+    assert.equal(hides(), true, "another chat keeps the filter");
+    await provider.open(target(first));
+    assert.equal(hides(), false);
+    await setFilter(["openCard"]);
+    await provider.open(target(second));
+    await provider.open(target(first));
+    assert.equal(hides(), true, "a reply that was seen no longer resets it");
+  });
+
   void it("the Global Assistant's reply does not pull the panel back either", async () => {
     const store = Object.create(CurrentTaskStore.prototype) as CurrentTaskStore;
     store.get = (): undefined => undefined;
