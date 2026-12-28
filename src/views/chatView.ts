@@ -598,6 +598,11 @@ function sameRenderTarget(a: ChatTarget | undefined, b: ChatTarget | undefined):
   return sameIdentity(a, b) && a.stage === b.stage && (a.kind ?? "stage") === (b.kind ?? "stage");
 }
 
+/** One chat, by its folder: a card's own target can spell the same task's path differently. */
+function chatKeyV1(target: ChatTarget): string {
+  return JSON.stringify([target.kind ?? "stage", normalizePath(target.taskFolderPath), target.stage]);
+}
+
 /**
  * The set of transcript indices holding a `question` entry that is still
  * genuinely awaiting an answer (Part 4 of "Actionable Hand-offs"). A
@@ -1869,7 +1874,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     void this.render();
   }
 
+  /** Chats with a reply that arrived while another chat was open; see `showReplyV1`. */
+  private readonly unseenReplyChatsV1 = new Set<string>();
+
   async open(target: ChatTarget): Promise<void> {
+    // The owner is about to look at that reply, so a remembered filter must not hide it.
+    if (this.unseenReplyChatsV1.delete(chatKeyV1(target))) await this.showRowKindV1("message");
     // A search belongs to the chat it was typed in.
     if (this.searchQueryV1.length > 0 && !sameRenderTarget(this.target, target)) {
       this.searchQueryV1 = "";
@@ -1890,6 +1900,41 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     }
     await vscode.commands.executeCommand(`${ChatViewProvider.viewType}.focus`);
     void this.render();
+  }
+
+  /**
+   * A reply was saved in `target`'s chat: show it, unless the owner has opened another chat since. The
+   * panel then stays where it is, by the same rule as `ask`, and Notifications says that the reply
+   * arrived: a successful chat reply is otherwise left to the panel to show (operationTaxonomy.ts).
+   * The reply itself reaches the open panel through the chat file's own change signal.
+   *
+   * `askedAtStage` is the stage whose chat the owner answered from, where the reply can be saved under
+   * another one: someone still in that chat is taken to the reply.
+   */
+  async showReplyV1(target: ChatTarget, askedAtStage: TaskStage = target.stage): Promise<void> {
+    const shown = this.target === undefined ? undefined : chatKeyV1(this.target);
+    if (shown === undefined || shown === chatKeyV1(target) || shown === chatKeyV1({ ...target, stage: askedAtStage })) {
+      await this.open(target);
+      return;
+    }
+    this.unseenReplyChatsV1.add(chatKeyV1(target));
+    const isGlobal = target.kind === "global";
+    NotificationRouter.showInformation(
+      isGlobal
+        ? "Global Assistant — The AI replied in its chat."
+        : `${formatNotificationTaskLabelV1(target.taskName, target.taskFolderPath)} — The AI replied in the ${STAGE_DISPLAY_NAMES[target.stage]} chat.`,
+      undefined,
+      undefined,
+      undefined,
+      isGlobal
+        ? { command: "vs-code-ai-helper.openGeneralAssistant", title: "Open Chat" }
+        : {
+            // Without a message this command only opens the chat.
+            command: "vs-code-ai-helper.chatWithStage",
+            title: "Open Chat",
+            args: [{ canonicalId: target.canonicalId, taskFolderPath: target.taskFolderPath, stage: target.stage }],
+          }
+    );
   }
 
   /**

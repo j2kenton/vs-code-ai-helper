@@ -270,9 +270,9 @@ async function globalAssistantSend(
 
         if (outcome.kind === "completed") {
           // Completed content has already been written to chat-v1.json by
-          // globalAssistantSendRowV1.ts's promoteCompletedContent. Refresh
-          // the chat view's transcript.
-          await chatViewProvider.open({
+          // globalAssistantSendRowV1.ts's promoteCompletedContent. Show
+          // it, unless the owner has opened another chat since.
+          await chatViewProvider.showReplyV1({
             canonicalId: GLOBAL_ASSISTANT_CANONICAL_ID,
             taskFolderPath: folder.fsPath,
             stage: "desc",
