@@ -1503,6 +1503,9 @@ void describe("Chat With AI — PART 4: rendered state is derived from persisted
     const originalCommand = commandsObj._executeCommandOverride;
     let commandId = "";
     commandsObj._executeCommandOverride = async (id: string) => {
+      // Only the card's own command starts checks: opening the chat runs a focus command too, and checks
+      // started by that one hold the card back when the machine is slow.
+      if (id !== "vs-code-ai-helper.resumeAndSetTaskStage") return undefined;
       commandId = id;
       const held = await acquireWorkAdmissionV1({ taskFolderPath: folder, purpose: "admission", commandId: "runPublishChecks" });
       assert.equal(held.outcome, "acquired");

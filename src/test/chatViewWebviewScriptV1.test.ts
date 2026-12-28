@@ -19,6 +19,7 @@ import * as assert from "node:assert/strict";
 import * as vm from "node:vm";
 import { describe, it } from "node:test";
 import { ChatViewProvider } from "../views/chatView";
+import { chatPaneFilterPayloadV1, normalizeChatRowFilterV1 } from "../views/chatPaneFilterV1";
 
 /** The provider builds its HTML privately; this is the one place that needs it. */
 function panelHtml(): string {
@@ -75,6 +76,8 @@ interface FakeElement {
 /** Which elements the panel scrolled into view or focused (reset by the tests that read them). */
 const scrollLog: string[] = [];
 const focusLog: string[] = [];
+/** Where the panel scrolled the page to (reset likewise). The page itself never moves. */
+const windowScrollLog: number[] = [];
 
 function makeElement(tagName: string, id = ""): FakeElement {
   const attributes = new Map<string, string>();
@@ -160,7 +163,7 @@ interface PanelHarness {
 }
 
 /** Run every inline script of the panel over a DOM stub. */
-function runPanel(): PanelHarness {
+function runPanel(options: { readonly scrollY?: number } = {}): PanelHarness {
   const elements = new Map<string, FakeElement>();
   for (const id of [
     "context",
@@ -179,13 +182,9 @@ function runPanel(): PanelHarness {
     "send-btn",
     "send-reason",
     "stage-nav",
-    "chat-search",
-    "search-count",
-    "search-prev",
-    "search-next",
-    "open-cards",
-    "search-controls",
-    "search-toggle",
+    "filter-line",
+    "filter-empty",
+    "filter-show-all",
   ]) {
     elements.set(id, makeElement("div", id));
   }
@@ -193,8 +192,9 @@ function runPanel(): PanelHarness {
   // stub that starts everything empty hid a first-paint failure that leaves
   // the placeholder on screen (verification review, 2026-09-18).
   elements.get("context")!.textContent = "Loading chat…";
-  // Likewise the shipped search controls start hidden behind the search icon.
-  elements.get("search-controls")!.hidden = true;
+  // Likewise nothing is searched or filtered at first.
+  elements.get("filter-line")!.hidden = true;
+  elements.get("filter-empty")!.hidden = true;
   const windowListeners = new Map<string, ((event: unknown) => void)[]>();
   const outbound: unknown[] = [];
   const clipboardWrites: string[] = [];
@@ -250,8 +250,8 @@ function runPanel(): PanelHarness {
       windowListeners.set(type, existing);
     },
     removeEventListener: () => undefined,
-    scrollTo: () => undefined,
-    scrollY: 0,
+    scrollTo: (_x: number, y: number) => void windowScrollLog.push(y),
+    scrollY: options.scrollY ?? 120,
     innerHeight: 500,
   };
   (context as { window?: unknown }).window = fakeWindow;
@@ -679,12 +679,12 @@ void describe("the chat panel's interaction and decision cards", () => {
       ],
     },
   });
-  const type = (panel: PanelHarness, text: string): void => {
-    panel.byId("chat-search").value = text;
-    panel.byId("chat-search").listeners.get("input")![0]!({});
-  };
-  const press = (panel: PanelHarness, key: string, shiftKey = false, id = "chat-search"): void =>
-    panel.byId(id).listeners.get("keydown")!.forEach((handler) => handler({ key, shiftKey, preventDefault: () => undefined }));
+  /** What the extension posts when the owner searches or filters from the title bar. */
+  const paneFilter = (query: string, kinds: readonly string[] = []): Record<string, unknown> =>
+    ({ ...chatPaneFilterPayloadV1(query, normalizeChatRowFilterV1(kinds)) });
+  const narrow = (panel: PanelHarness, query: string, kinds: readonly string[] = []): void =>
+    panel.post({ type: "paneFilter", paneFilter: paneFilter(query, kinds) });
+  const line = (panel: PanelHarness): string => panel.byId("filter-line").textContent;
   const click = (element: FakeElement): void => element.listeners.get("click")![0]!({});
   const isHidden = (element: FakeElement | undefined): boolean => element?.hidden === true;
   const toggles = (panel: PanelHarness): unknown[] =>
@@ -714,22 +714,24 @@ void describe("the chat panel's interaction and decision cards", () => {
     assert.equal(findByClass(root, "status-line-summary").length, 1, "a line that fits its summary has no toggle");
   });
 
-  void it("opens a collapsed status row for a match and closes it again when the search is cleared", () => {
+  void it("opens a collapsed status row for a match, shows only its matching lines, and undoes both when cleared", () => {
     const panel = runPanel();
-    panel.post(stateMessage({ timeline: [statusGroup()] }));
+    panel.post(stateMessage({ timeline: [...messages(1), statusGroup()] }));
     const root = panel.byId("messages");
-    type(panel, "WALRUS");
-    assert.equal(panel.byId("search-count").textContent, "1 of 1");
+    narrow(panel, "WALRUS");
+    assert.equal(line(panel), "Search: 'WALRUS' — 1 of 2 items");
     assert.equal(findByClass(root, "status-lines")[0]!.hidden, false);
     assert.equal(findByClass(root, "status-full")[1]!.hidden, false);
-    press(panel, "Escape");
+    assert.deepEqual(findByClass(root, "status-line").map(isHidden), [true, false]);
+    narrow(panel, "");
     assert.equal(findByClass(root, "status-lines")[0]!.hidden, true);
     assert.equal(findByClass(root, "status-full")[1]!.hidden, true);
-    assert.equal(panel.byId("search-count").textContent, "");
+    assert.deepEqual(findByClass(root, "status-line").map(isHidden), [false, false]);
+    assert.equal(panel.byId("filter-line").hidden, true);
     assert.deepEqual(toggles(panel), [], "search saves no expand choice");
   });
 
-  void it("finds the one collapsed card among 200+ entries, opens it and scrolls to it", () => {
+  void it("shows only the one collapsed card that matches among 200+ entries, opened", () => {
     const panel = runPanel();
     const target = decision({
       decisionId: "d7",
@@ -737,23 +739,27 @@ void describe("the chat panel's interaction and decision cards", () => {
       card: card("d7", "answered"),
     });
     panel.post(stateMessage({ timeline: [...messages(120), { type: "decision", value: target }, ...messages(100)] }));
-    scrollLog.length = 0;
-    type(panel, "coordinator");
-    assert.equal(panel.byId("search-count").textContent, "1 of 1");
-    assert.deepEqual(scrollLog, ["d7"]);
+    narrow(panel, "coordinator");
+    assert.equal(line(panel), "Search: 'coordinator' — 1 of 221 items");
+    assert.equal(panel.byId("messages").children.filter((top) => !isHidden(top)).length, 1);
     assert.equal(findByClass(panel.byId("messages"), "card-body")[0]!.hidden, false);
   });
 
-  void it("moves through matches with Enter and Shift+Enter", () => {
+  void it("leaves a finished card collapsed when its header already shows the match", () => {
+    const panel = runPanel();
+    panel.post(stateMessage({ timeline: [{ type: "decision", value: decision({ card: card("d1", "answered") }) }] }));
+    narrow(panel, "card d1");
+    assert.deepEqual(visibleCards(panel), ["d1"]);
+    assert.equal(findByClass(panel.byId("messages"), "card-body")[0]!.hidden, true);
+  });
+
+  void it("needs every word, in any order, like the other panes' search", () => {
     const panel = runPanel();
     panel.post(stateMessage({ timeline: messages(7) }));
-    type(panel, "reply number");
-    assert.equal(panel.byId("search-count").textContent, "1 of 7");
-    press(panel, "Enter");
-    assert.equal(panel.byId("search-count").textContent, "2 of 7");
-    press(panel, "Enter", true);
-    press(panel, "Enter", true);
-    assert.equal(panel.byId("search-count").textContent, "7 of 7");
+    narrow(panel, "3  reply");
+    assert.equal(line(panel), "Search: '3  reply' — 1 of 7 items");
+    narrow(panel, "3 walrus");
+    assert.equal(line(panel), "Search: '3 walrus' — 0 of 7 items");
   });
 
   const fourKinds = (): Record<string, unknown> =>
@@ -788,107 +794,122 @@ void describe("the chat panel's interaction and decision cards", () => {
     return ids;
   };
 
-  void it("puts Open cards on the left and the search icon, with its hidden controls, on the right", () => {
-    const row = /<div id="chat-tools">.*/.exec(panelHtml())![0];
-    const order = ["open-cards", "chat-search", "search-count", "search-prev", "search-next", "search-toggle"];
-    const positions = order.map((id) => row.indexOf(`id="${id}"`));
-    assert.ok(positions.every((at) => at >= 0));
-    assert.deepEqual([...positions].sort((a, b) => a - b), positions);
-    assert.match(row, /<div id="search-controls" hidden>/);
-    assert.match(panelHtml(), /\[hidden\] \{ display: none !important; \}/, "without this the flex controls ignore `hidden`");
-    assert.match(
-      row,
-      /id="search-toggle" aria-label="Search this chat" aria-expanded="false" aria-controls="search-controls"[^>]*><svg [^>]*aria-hidden="true"/
-    );
+  void it("has no search or filter controls of its own: they are in the title bar", () => {
+    const html = panelHtml();
+    assert.doesNotMatch(html, /id="(chat-tools|chat-search|open-cards|search-toggle)"/);
+    assert.match(html, /<div id="filter-line" role="status" hidden>/);
+    assert.match(html, /<div id="filter-empty" hidden>/);
+    assert.match(html, /\[hidden\] \{ display: none !important; \}/);
   });
 
-  void it("opens the search from its icon, and closing it with the icon or Escape clears it", () => {
-    const panel = runPanel();
-    panel.post(stateMessage({ timeline: messages(7) }));
-    const toggle = panel.byId("search-toggle");
-    const controls = panel.byId("search-controls");
-    const box = panel.byId("chat-search");
-    const focused: string[] = [];
-    box.focus = () => void focused.push("box");
-    toggle.focus = () => void focused.push("icon");
-    const close = [
-      (): void => click(toggle),
-      (): void => press(panel, "Escape"),
-      (): void => press(panel, "Escape", false, "search-prev"),
-      (): void => press(panel, "Escape", false, "search-next"),
-    ];
-    for (const closeSearch of close) {
-      click(toggle);
-      assert.equal(controls.hidden, false);
-      assert.equal(toggle.getAttribute("aria-expanded"), "true");
-      type(panel, "reply number");
-      assert.equal(panel.byId("search-count").textContent, "1 of 7");
-      closeSearch();
-      assert.equal(controls.hidden, true);
-      assert.equal(toggle.getAttribute("aria-expanded"), "false");
-      assert.equal(box.value, "");
-      assert.equal(panel.byId("search-count").textContent, "");
-    }
-    assert.deepEqual(focused, close.flatMap(() => ["box", "icon"]));
-  });
-
-  void it("Open cards lists exactly the pending cards of all four kinds, and off restores everything", () => {
+  void it("filters by kind: open cards, closed cards, messages and status updates", () => {
     const panel = runPanel();
     panel.post(fourKinds());
-    const button = panel.byId("open-cards");
-    assert.equal(button.textContent, "Open cards (4)");
-    assert.equal(button.disabled, false);
-    click(button);
-    assert.equal(button.getAttribute("aria-pressed"), "true");
+    narrow(panel, "", ["openCard"]);
+    assert.equal(line(panel), "Showing: Open cards — 4 of 10 items");
     assert.deepEqual(visibleCards(panel), ["open-d", "open-q", "open-i", "open-f"]);
     assert.ok(isHidden(panel.byId("messages").children[0]), "plain messages are hidden too");
-    type(panel, "Old one");
-    assert.equal(panel.byId("search-count").textContent, "No matches", "search covers only the open cards");
-    type(panel, "");
-    click(button);
+    narrow(panel, "", ["closedCard"]);
+    assert.equal(line(panel), "Showing: Closed cards — 4 of 10 items · 4 open cards hidden");
+    assert.deepEqual(visibleCards(panel), ["done-d", "done-q", "done-i", "done-f"]);
+    narrow(panel, "", ["message", "status"]);
+    assert.equal(line(panel), "Showing: Messages, Status updates — 2 of 10 items · 4 open cards hidden");
+    assert.deepEqual(visibleCards(panel), []);
+    assert.equal(panel.byId("interaction").hidden, true, "an empty question box takes its border with it");
+    narrow(panel, "");
     assert.equal(visibleCards(panel).length, 8);
+    assert.equal(panel.byId("interaction").hidden, false);
     assert.ok(!isHidden(panel.byId("messages").children[0]));
   });
 
-  void it("turns the filter off and disables it when the last card is answered", () => {
+  void it("searches only what the filter shows", () => {
     const panel = runPanel();
-    const open = decision({ card: card("d1", "open") });
-    panel.post(stateMessage({ timeline: [...messages(1), { type: "decision", value: open }] }));
-    click(panel.byId("open-cards"));
-    panel.post(stateMessage({ timeline: [...messages(1), { type: "decision", value: decision({ card: card("d1", "answered") }) }] }));
-    assert.equal(panel.byId("open-cards").textContent, "Open cards (0)");
-    assert.equal(panel.byId("open-cards").disabled, true);
-    assert.equal(panel.byId("open-cards").getAttribute("aria-pressed"), "false");
-    assert.ok(!isHidden(panel.byId("messages").children[0]));
+    panel.post(fourKinds());
+    narrow(panel, "old one", ["openCard"]);
+    assert.equal(line(panel), "Search: 'old one' in Open cards — 0 of 4 items · 4 open cards hidden");
+    narrow(panel, "old one");
+    assert.deepEqual(visibleCards(panel), ["done-q"]);
   });
 
-  void it("keeps the search across a repaint without scrolling or saving, keeps unconfirmed choices, and clears on a stage switch", () => {
+  void it("offers to show everything when nothing matches, and never in an empty chat", () => {
+    const panel = runPanel();
+    panel.post(stateMessage({ timeline: messages(2) }));
+    assert.equal(panel.byId("filter-empty").hidden, true);
+    narrow(panel, "walrus");
+    assert.equal(panel.byId("filter-empty").hidden, false);
+    click(panel.byId("filter-show-all"));
+    assert.deepEqual(plain(panel.outbound.at(-1)), { type: "clearChatSearchAndFilter" });
+    panel.post(stateMessage({ timeline: [], paneFilter: paneFilter("walrus") }));
+    assert.equal(panel.byId("filter-empty").hidden, true);
+  });
+
+  void it("moves a card out of the open filter once it is answered", () => {
+    const panel = runPanel();
+    const paint = (state: string): void =>
+      panel.post(
+        stateMessage({
+          timeline: [...messages(1), { type: "decision", value: decision({ card: card("d1", state) }) }],
+          paneFilter: paneFilter("", ["openCard"]),
+        })
+      );
+    paint("open");
+    assert.deepEqual(visibleCards(panel), ["d1"]);
+    paint("answered");
+    assert.deepEqual(visibleCards(panel), []);
+    assert.equal(panel.byId("filter-empty").hidden, false);
+  });
+
+  void it("starts results at the top, and clearing goes back to where the chat was", () => {
+    const panel = runPanel();
+    panel.post(stateMessage({ timeline: messages(7) }));
+    windowScrollLog.length = 0;
+    narrow(panel, "reply");
+    narrow(panel, "reply 3");
+    narrow(panel, "reply 3");
+    assert.deepEqual(windowScrollLog, [0, 0], "posting the same search again does not scroll");
+    narrow(panel, "");
+    assert.deepEqual(windowScrollLog, [0, 0, 120]);
+  });
+
+  void it("keeps a filtered chat at its newest entry, as an unfiltered one", () => {
+    const panel = runPanel({ scrollY: 480 });
+    panel.post(stateMessage({ timeline: messages(7) }));
+    windowScrollLog.length = 0;
+    narrow(panel, "", ["message"]);
+    assert.deepEqual(windowScrollLog, [1000], "choosing a filter stays at the end");
+    panel.post(stateMessage({ timeline: messages(8), paneFilter: paneFilter("", ["message"]) }));
+    assert.deepEqual(windowScrollLog, [1000, 1000], "a new reply is still scrolled to");
+  });
+
+  void it("keeps the search across a repaint without scrolling or saving, and keeps unconfirmed choices", () => {
     const panel = runPanel();
     const open = decision({ card: card("d1", "open") });
     const collapsed = decision({ decisionId: "d2", whatHappened: "The walrus round.", card: card("d2", "answered") });
-    const paint = (): void =>
-      panel.post(stateMessage({ timeline: [{ type: "decision", value: open }, { type: "decision", value: collapsed }] }));
-    paint();
+    const paint = (query: string): void =>
+      panel.post(
+        stateMessage({
+          timeline: [{ type: "decision", value: open }, { type: "decision", value: collapsed }],
+          paneFilter: paneFilter(query),
+        })
+      );
+    paint("");
     const radio = (): FakeElement => panel.byId("messages").querySelectorAll()[0]!;
     Object.assign(radio(), { type: "radio" });
     (radio() as unknown as { checked: boolean; name: string }).checked = true;
-    click(panel.byId("open-cards"));
-    click(panel.byId("open-cards"));
+    narrow(panel, "", ["closedCard"]);
+    narrow(panel, "");
     assert.equal((radio() as unknown as { checked: boolean }).checked, true, "filtering keeps the choice");
-    type(panel, "walrus");
+    narrow(panel, "walrus");
     scrollLog.length = 0;
-    paint();
-    assert.equal(panel.byId("chat-search").value, "walrus");
-    assert.equal(panel.byId("search-count").textContent, "1 of 1");
-    assert.deepEqual(scrollLog, []);
+    windowScrollLog.length = 0;
+    paint("walrus");
+    assert.equal(line(panel), "Search: 'walrus' — 1 of 2 items · 1 open card hidden");
+    assert.deepEqual([...scrollLog, ...windowScrollLog], []);
     assert.deepEqual(toggles(panel), []);
     const body = (): FakeElement => findByClass(panel.byId("messages"), "card-body")[1]!;
     assert.equal(body().hidden, false);
-    press(panel, "Escape");
+    narrow(panel, "");
     assert.equal(body().hidden, true);
-    type(panel, "walrus");
-    panel.post(stateMessage({ target: { kind: "task", canonicalId: "/w/t1", stage: "publish" }, timeline: [] }));
-    assert.equal(panel.byId("chat-search").value, "");
   });
 });
 

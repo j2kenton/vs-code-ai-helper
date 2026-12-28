@@ -1663,15 +1663,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       chatViewProvider.resetHistoryForCurrentTarget()
     )
   );
+  context.subscriptions.push(
+    vscode.commands.registerCommand("vs-code-ai-helper.searchChat", () => chatViewProvider.searchChat()),
+    vscode.commands.registerCommand("vs-code-ai-helper.filterChat", () => chatViewProvider.chooseChatFilter()),
+    vscode.commands.registerCommand("vs-code-ai-helper.clearChatSearch", () => chatViewProvider.clearChatSearch())
+  );
   // The single "Review decision in Chat" action a pending WorkflowDecisionV1's
   // announcing notification (notifyPendingWorkflowDecision) and a task-tree
   // pending-decision affordance both route through: open Chat With AI on the
   // decision's task/stage, where the explained choice itself renders. Never
   // the decision surface itself — see chatView.ts's module header.
   context.subscriptions.push(
-    vscode.commands.registerCommand("vs-code-ai-helper.openWorkflowDecision", (target: ChatTarget) =>
-      chatViewProvider.open(target)
-    )
+    vscode.commands.registerCommand("vs-code-ai-helper.openWorkflowDecision", async (target: ChatTarget) => {
+      await chatViewProvider.showRowKindV1("openCard");
+      await chatViewProvider.open(target);
+    })
   );
   // The task-tree "Review Pending Decision" affordance (taskTreeProvider.ts
   // PART 3): VS Code invokes a view/item/context command with the TreeItem
@@ -1680,7 +1686,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // decision (`TaskNode.pendingDecision`) — routed to that decision's own
   // stage, since decisions render stage-scoped in Chat With AI.
   context.subscriptions.push(
-    vscode.commands.registerCommand("vs-code-ai-helper.viewPendingTaskDecision", (node?: TaskNode) => {
+    vscode.commands.registerCommand("vs-code-ai-helper.viewPendingTaskDecision", async (node?: TaskNode) => {
       const decision = node?.pendingDecision;
       if (!node || !decision) return;
       const target: ChatTarget = {
@@ -1689,7 +1695,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         stage: decision.stage,
         taskName: node.task.progress.displayName,
       };
-      return chatViewProvider.open(target);
+      await chatViewProvider.showRowKindV1("openCard");
+      await chatViewProvider.open(target);
     })
   );
 
