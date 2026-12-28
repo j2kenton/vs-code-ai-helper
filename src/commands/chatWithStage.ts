@@ -1190,8 +1190,8 @@ async function chatWithStageSendV1(
       proposedAction = lastAssistant?.proposedStageAction;
       proposedBlockerSupersessionEdit = lastAssistant?.proposedBlockerSupersessionEdit;
       proposedBlockerSupersessionEditAt = lastAssistant?.at;
-      // Now trigger transcript refresh in chat view.
-      await chatViewProvider.open({
+      // Show it, unless the owner has opened another chat since.
+      await chatViewProvider.showReplyV1({
         canonicalId: task.canonicalId,
         taskFolderPath: task.taskFolderPath,
         stage: targetStage,
@@ -1563,12 +1563,17 @@ export async function resumeChatSendInteractionV1(
     proposedAction = lastAssistant?.proposedStageAction;
     proposedBlockerSupersessionEdit = lastAssistant?.proposedBlockerSupersessionEdit;
     proposedBlockerSupersessionEditAt = lastAssistant?.at;
-    await chatViewProvider.open({
-      canonicalId: ownedTask.canonicalId ?? ownedTask.taskFolderPath,
-      taskFolderPath: ownedTask.taskFolderPath,
-      stage: ownedTask.progress.currentStage,
-      taskName: ownedTask.progress.displayName,
-    });
+    // The question can sit in an earlier stage's chat than the one its reply is saved under.
+    const answered = await orchestrator.loadInteraction(interactionRef);
+    await chatViewProvider.showReplyV1(
+      {
+        canonicalId: ownedTask.canonicalId ?? ownedTask.taskFolderPath,
+        taskFolderPath: ownedTask.taskFolderPath,
+        stage: ownedTask.progress.currentStage,
+        taskName: ownedTask.progress.displayName,
+      },
+      answered.kind === "ok" ? answered.record.stage : undefined
+    );
   } else if (outcome.kind === "questions") {
     const record = await orchestrator.getRecord(interactionRef);
     if (record) {

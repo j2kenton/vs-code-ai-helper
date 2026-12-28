@@ -80,6 +80,11 @@
       "file": "src/views/chatView.ts",
       "reason": "(Line moved 2462 -> 2463: the pre-1.0.0 fixes register item 16 waiting-for-you work added a `withWaitingForHumanFallbackV1` import above it.) Chat-history recovery notice (plan §5.1) — a corrupted local chat-v1.json needs 'Reset Chat History' or manual inspection via 'Ensemble: Open Chat Data'; a data-recovery affordance, not a task review/round workflow decision.",
       "snippet": "NotificationRouter.showWarning( `${taskLabel} — Chat history needs recovery for this task. (${error.message}) Use \"Ensemble: Open Chat Data\" to `"
+    },
+    {
+      "file": "src/views/chatView.ts",
+      "reason": "A chat reply arrived in a chat the owner is no longer looking at: 'Open Chat' only shows that chat. Navigation, not a workflow decision.",
+      "snippet": "NotificationRouter.showInformation( isGlobal ? \"Global Assistant — The AI replied in its chat.\" : `${formatNotificationTaskLabelV1(target.taskName, target.taskF"
     }
   ]
 }
