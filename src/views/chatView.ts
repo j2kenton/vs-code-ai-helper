@@ -1724,6 +1724,43 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   }
 
   /**
+   * A reply was saved in `target`'s chat: show it, unless the owner has opened another chat since. The
+   * panel then stays where it is, by the same rule as `ask`, and Notifications says that the reply
+   * arrived: a successful chat reply is otherwise left to the panel to show (operationTaxonomy.ts).
+   * The reply itself reaches the open panel through the chat file's own change signal.
+   *
+   * `askedAtStage` is the stage whose chat the owner answered from, where the reply can be saved under
+   * another one: someone still in that chat is taken to the reply.
+   */
+  async showReplyV1(target: ChatTarget, askedAtStage: TaskStage = target.stage): Promise<void> {
+    if (
+      !this.target ||
+      sameRenderTarget(this.target, target) ||
+      sameRenderTarget(this.target, { ...target, stage: askedAtStage })
+    ) {
+      await this.open(target);
+      return;
+    }
+    const isGlobal = target.kind === "global";
+    NotificationRouter.showInformation(
+      isGlobal
+        ? "Global Assistant — The AI replied in its chat."
+        : `${formatNotificationTaskLabelV1(target.taskName, target.taskFolderPath)} — The AI replied in the ${STAGE_DISPLAY_NAMES[target.stage]} chat.`,
+      undefined,
+      undefined,
+      undefined,
+      isGlobal
+        ? { command: "vs-code-ai-helper.openGeneralAssistant", title: "Open Chat" }
+        : {
+            // Without a message this command only opens the chat.
+            command: "vs-code-ai-helper.chatWithStage",
+            title: "Open Chat",
+            args: [{ canonicalId: target.canonicalId, taskFolderPath: target.taskFolderPath, stage: target.stage }],
+          }
+    );
+  }
+
+  /**
    * `vs-code-ai-helper.openChatData` (plan §5.1's recovery UX): reveal the
    * current target's `chat-v1.json` in the editor so a `chatRecoveryRequired`
    * state (or any other question about what's persisted) can be inspected
