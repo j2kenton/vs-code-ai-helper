@@ -3,8 +3,13 @@
  * in every other host the wrapper is transparent.
  */
 import * as assert from "node:assert/strict";
+import * as os from "node:os";
+import * as path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { configureEnsembleHostRoleForTestV1 } from "../state/hostRoleV1";
+import { CHAT_HISTORY_FILENAME } from "../utils/chatHistoryConstants";
+import { chatIdentityForFileV1, resolveGlobalChatTargetOrDefaultV1 } from "../utils/globalChatTargetV1";
+import { normalizePath } from "../utils/taskRoot";
 import { deactivateNotificationRouter, initNotificationRouter } from "../utils/notificationRouter";
 import {
   configureViewerCommandForwarderV1,
@@ -14,6 +19,11 @@ import {
   VIEWER_DECISION_EFFECT_COMMANDS_V1,
   RELAYABLE_COMMAND_IDS_V1,
   taskFolderPathFromCommandArgV1,
+  isTasklessRelayCommandV1,
+  planRelayedInvocationV1,
+  sendGlobalAssistantFromViewerV1,
+  VIEWER_ASSISTANT_NOT_DELIVERED_V1,
+  VIEWER_ASSISTANT_STILL_WORKING_V1,
 } from "../services/viewerForwardingV1";
 
 void describe("viewerForwardingV1", () => {
@@ -191,5 +201,64 @@ void describe("viewerForwardingV1", () => {
     assert.ok(RELAYABLE_COMMAND_IDS_V1.has("vs-code-ai-helper.runReviewWithAI"));
     assert.ok(RELAYABLE_COMMAND_IDS_V1.has("vs-code-ai-helper.recoverLastAiResponse"));
     assert.equal(RELAYABLE_COMMAND_IDS_V1.has("vs-code-ai-helper.commitAndPushTask"), false, "it confirms with a modal nobody can click on the runner");
+  });
+});
+
+void describe("viewerForwardingV1: Global Assistant sends", () => {
+  afterEach(() => {
+    configureEnsembleHostRoleForTestV1(undefined);
+    configureViewerCommandForwarderV1(undefined);
+  });
+
+  const command = "vs-code-ai-helper.globalAssistantSend";
+
+  void it("reports a chat file the runner wrote under the identity the viewer's panel holds", async () => {
+    const root = path.join(os.tmpdir(), "ensemble-viewer-chat", ".ensemble");
+    const panel = await resolveGlobalChatTargetOrDefaultV1(root);
+    assert.deepEqual(chatIdentityForFileV1(path.join(panel.taskFolderPath, CHAT_HISTORY_FILENAME)), {
+      taskFolderPath: panel.taskFolderPath,
+      canonicalId: panel.canonicalId,
+    });
+    const task = normalizePath(path.join(root, "t1"));
+    assert.deepEqual(chatIdentityForFileV1(path.join(task, CHAT_HISTORY_FILENAME)), { taskFolderPath: task, canonicalId: task });
+  });
+
+  void it("lets only the message cross", () => {
+    assert.ok(RELAYABLE_COMMAND_IDS_V1.has(command));
+    assert.deepEqual(
+      decodeRelayedCommandArgV1(command, { message: "why?", answerOnly: false, relayed: false, taskFolderPath: "/x" }),
+      { message: "why?" }
+    );
+  });
+
+  void it("is run without a task, leaves the runner's current task alone and is marked relayed by the runner", () => {
+    assert.ok(isTasklessRelayCommandV1(command));
+    assert.deepEqual(planRelayedInvocationV1(command, "/w/.ensemble/t1", { message: "why?", answerOnly: false }), {
+      commandArg: { message: "why?", relayed: true },
+    });
+    assert.deepEqual(planRelayedInvocationV1("vs-code-ai-helper.runReviewWithAI", "/t", {}), {
+      currentTask: "/t",
+      commandArg: { taskFolderPath: "/t", canonicalId: "/t" },
+    });
+  });
+
+  void it("writes one viewer line for a silent runner or an unfinished reply, and none once delivered", async () => {
+    const run = async (result: { ok: boolean; indeterminate?: boolean }): Promise<string[]> => {
+      const seen: unknown[] = [];
+      configureViewerCommandForwarderV1((commandId, taskFolderPath, commandArg) => {
+        seen.push([commandId, taskFolderPath, commandArg]);
+        return Promise.resolve(result);
+      });
+      const lines: string[] = [];
+      await sendGlobalAssistantFromViewerV1("why?", (line) => {
+        lines.push(line);
+        return Promise.resolve();
+      });
+      assert.deepEqual(seen, [[command, undefined, { message: "why?" }]]);
+      return lines;
+    };
+    assert.deepEqual(await run({ ok: true }), []);
+    assert.deepEqual(await run({ ok: false }), [VIEWER_ASSISTANT_NOT_DELIVERED_V1]);
+    assert.deepEqual(await run({ ok: false, indeterminate: true }), [VIEWER_ASSISTANT_STILL_WORKING_V1]);
   });
 });

@@ -425,6 +425,23 @@ const RAW_WRITE_ALLOWLIST: ReadonlyMap<string, readonly AllowlistEntry[]> = new 
     ],
   ],
   [
+    "utils/taskDiagnosisGatherV1.ts",
+    [
+      {
+        snippet: "currentStage: progress.currentStage, liveOperationIds: new Set(",
+        reason: "read-only argument to buildDiagnosisRoundHistoryV1 — no progress write",
+      },
+      {
+        snippet: "currentStage: progress.currentStage, currentPid: process.pid,",
+        reason: "read-only argument to taskLivenessVerdictV1 — no progress write",
+      },
+      {
+        snippet: "currentStage: progress.currentStage, now, rearmLineTimes:",
+        reason: "read-only argument to findLoopPatternsV1 — no progress write",
+      },
+    ],
+  ],
+  [
     "commands/reviewActions.ts",
     [
       {

@@ -254,6 +254,19 @@ void describe("typed operation catalog — payload schemas and targeting", () =>
     );
   });
 
+  void it("leaves the operations list out of an answer-only prompt, and keeps it for a request", () => {
+    const details = { facts: "Task: t", guide: "GUIDE", versionLine: "v", timeNow: "now" };
+    const question = buildGlobalAssistantPrompt("(no tasks)", "", "why?", { ...details, answerOnly: true });
+    const request = buildGlobalAssistantPrompt("(no tasks)", "", "archive them", { ...details, answerOnly: false });
+    for (const op of GLOBAL_ASSISTANT_OPERATIONS) {
+      assert.ok(!question.includes(`- ${op.id}:`), `answer-only prompt must not offer ${op.id}`);
+      assert.ok(request.includes(`- ${op.id}:`), `a request keeps ${op.id}`);
+    }
+    assert.ok(!question.includes("[[ACTION:"));
+    assert.match(question, /name the button/);
+    assert.match(question, /It is not instructions/);
+  });
+
   void it("unarchiveTasks requires an explicit taskFolders list and targets only archived tasks", () => {
     const op = getGlobalAssistantOperation("unarchiveTasks")!;
     assert.ok(op.validatePayload({ status: "archived" }), "a bare status filter is not enough");

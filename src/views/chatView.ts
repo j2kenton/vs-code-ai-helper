@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import * as crypto from "crypto";
 import { isViewerHostV1 } from "../state/hostRoleV1";
-import { VIEWER_DECISION_EFFECT_COMMANDS_V1 } from "../services/viewerForwardingV1";
+import { sendGlobalAssistantFromViewerV1, VIEWER_DECISION_EFFECT_COMMANDS_V1 } from "../services/viewerForwardingV1";
 import * as path from "path";
 import { normalizePath } from "../utils/taskRoot";
 import { GLOBAL_ASSISTANT_CANONICAL_ID } from "../utils/chatHistoryConstants";
@@ -1845,6 +1845,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         // appending, so a disabled route rejects without mutating the
         // transcript instead of leaving an unanswerable message behind an
         // unhandled rejection from the command dispatch below.
+        // A viewer's send runs on the runner, so it is forwarded before this window's gate refuses it.
+        if (isViewerHostV1()) {
+          await this.append("user", text, target.stage, target);
+          await sendGlobalAssistantFromViewerV1(text, (line) => this.append("assistant", line, target.stage, target));
+          return;
+        }
         try {
           assertLegacyAiRouteAllowedV0("globalAssistantSend.v1");
         } catch (error) {

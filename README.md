@@ -157,6 +157,7 @@ Settings live under `ensemble.*` in VS Code Settings. The most useful ones:
 
 ## Troubleshooting
 
+- **Why is a task stuck, and what do I click?** Ask the Global Assistant (**Open AI Assistant**). It can answer why a task is stopped, whether it is really running or looping, which models each stage would use, what the counts mean and which button to click.
 - **CLI not found.** The CLI must be on the `PATH` VS Code sees. Installers often add `~/.local/bin` (for example `agy`); restart VS Code after installing.
 - **Sign-in errors.** Kiro needs `KIRO_API_KEY` as well as `kiro-cli login`. OpenCode Zen and Go are separate services: connect the one you selected. Gemini CLI no longer works with a free personal Google account; use Antigravity CLI.
 - **Kimi fails to start.** If you installed it with npm, reinstall with the official installer.
@@ -180,7 +181,7 @@ This extension is provided as-is with no warranty. Read [`DISCLAIMER.md`](DISCLA
 
 ### Privacy
 
-- **What leaves your machine:** prompts and context-pack contents go to the provider you select, through VS Code's Language Model API (Copilot) or through that provider's own CLI. Provider CLIs can also read (and, depending on the permissions in the table above, edit) other files in your workspace through their own tools; anything a CLI reads may be sent to that provider. Provider CLIs may contact their vendor to refresh model lists or check sign-in. Publish can run `git push` to the remote you have configured, and runs any verification commands you configure. Links you click (sign-in, usage) open in your browser.
+- **What leaves your machine:** prompts and context-pack contents go to the provider you select, through VS Code's Language Model API (Copilot) or through that provider's own CLI. Provider CLIs can also read (and, depending on the permissions in the table above, edit) other files in your workspace through their own tools; anything a CLI reads may be sent to that provider. Provider CLIs may contact their vendor to refresh model lists or check sign-in. Publish can run `git push` to the remote you have configured, and runs any verification commands you configure. Links you click (sign-in, usage) open in your browser. A Global Assistant message also carries a summary of the task's state (cards, model names, review results, plan item texts), sent only to the model you chose.
 - **What stays local:** task artifacts and run logs in `.ensemble/`, and extension state in VS Code storage.
 - **Publish and `.ensemble`:** if `.ensemble` is not git-ignored in your repository, Publish can commit and push task artifacts such as `task.md`, plans and reviews. By default Publish stages only changes outside the task folder. If the only changes are inside it, Publish asks before including them. Chat transcripts are never staged. Run logs (`runs/`), `context-pack.md` and `pr-description.md` are not staged by Publish itself unless you explicitly choose **Include Run Artifacts** in a prompt; they contain full AI prompts and file excerpts. Files you have already staged in git yourself are committed as staged, so unstage any run logs or context packs before you publish.
 - Ensemble itself sends no telemetry or usage data. Data sent to Copilot or a vendor CLI is governed by that provider.

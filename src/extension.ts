@@ -12,6 +12,8 @@ import {
 import {
   configureViewerCommandForwarderV1,
   decodeRelayedCommandArgV1,
+  isTasklessRelayCommandV1,
+  planRelayedInvocationV1,
   RELAYABLE_COMMAND_IDS_V1,
   type ViewerForwardResultV1,
 } from "./services/viewerForwardingV1";
@@ -137,7 +139,7 @@ import { registerPlanRevisionCommandsV1 } from "./commands/planRevisionV1";
 import { registerTaskCreationRecoveryCommands, resumeStrandedTaskDeletionsV1 } from "./commands/taskCreationRecovery";
 import { registerApplyHighLevelReviewChangesCommand } from "./commands/applyHighLevelReviewChanges";
 import { askChatChoiceV1 } from "./utils/chatChoiceV1";
-import { resolveGlobalChatTargetOrDefaultV1 } from "./utils/globalChatTargetV1";
+import { chatIdentityForFileV1, resolveGlobalChatTargetOrDefaultV1 } from "./utils/globalChatTargetV1";
 import { registerApplyLowLevelReviewChangesCommand } from "./commands/applyLowLevelReviewChanges";
 import { registerCommitAndPushTaskCommand } from "./commands/commitAndPushTask";
 import { recoverRevertJournals } from "./utils/artifactRevertJournal";
@@ -683,6 +685,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     "vs-code-ai-helper.runLintingFixes": "Fix Linting & Code Errors",
     "vs-code-ai-helper.renameTaskWithAI": "Rename Task with AI",
     "vs-code-ai-helper.chatWithStage": "Chat reply",
+    "vs-code-ai-helper.globalAssistantSend": "Global Assistant reply",
   };
   const RELAYED_ACTION_TIMEOUT_MS_V1 = 30 * 60 * 1000;
   const relayRoot = resolveTaskRootCandidates()[0]?.absolutePath;
@@ -949,9 +952,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         // and as the command's own argument — a bare invocation of most of
         // these commands opens a task picker nobody here can answer.
         const taskFolderPath = request.taskFolderPath !== undefined ? normalizePath(request.taskFolderPath) : undefined;
-        if (taskFolderPath !== undefined) {
-          await currentTaskStore.set(taskFolderPath);
-        }
         // Only the fields a relayed command is DEFINED to carry cross the
         // boundary, decoded one by one (review, 2026-09-17): spreading the
         // request's argument let a relay writer set internal fields the
@@ -960,8 +960,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         // Everything else about the invocation comes from the request's own
         // validated task path.
         const relayedArg = decodeRelayedCommandArgV1(request.command, request.args?.[0]);
-        const taskArg =
-          taskFolderPath !== undefined ? { ...relayedArg, taskFolderPath, canonicalId: taskFolderPath } : undefined;
+        const invocation = planRelayedInvocationV1(request.command, taskFolderPath, request.args?.[0]);
+        if (invocation.currentTask !== undefined) {
+          await currentTaskStore.set(invocation.currentTask);
+        }
+        const taskArg = invocation.commandArg;
         const result: unknown = await runUnattendedV1(async () =>
           vscode.commands.executeCommand(request.command, taskArg)
         );
@@ -1053,17 +1056,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     taskFolderPath: string | undefined,
     commandArg?: Readonly<Record<string, unknown>>
   ): Promise<ViewerForwardResultV1> {
-    const task = taskFolderPath ?? currentTaskStore.get();
+    const taskless = isTasklessRelayCommandV1(commandId);
+    const task = taskless ? undefined : (taskFolderPath ?? currentTaskStore.get());
     const label = RELAYED_ACTION_LABELS_V1[commandId] ?? commandId;
     if (hostRelay === undefined) {
       NotificationRouter.showWarning("No workspace folder is open — there is no runner to send this to.");
       return { ok: false };
     }
-    if (task === undefined) {
+    if (task === undefined && !taskless) {
       NotificationRouter.showWarning("Select a task first — the action runs on the runner for that task.");
       return { ok: false };
     }
-    const taskLabel = formatNotificationTaskLabelV1(inventory.getTaskByPath(task)?.progress.displayName, task);
+    const taskLabel =
+      task === undefined
+        ? "Global Assistant"
+        : formatNotificationTaskLabelV1(inventory.getTaskByPath(task)?.progress.displayName, task);
     // Do not claim to be running something on a runner that is not there.
     const notReporting = await describeRunnerNotReportingV1();
     if (notReporting !== undefined) {
@@ -1078,7 +1085,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             {
               kind: "command",
               command: commandId,
-              taskFolderPath: task,
+              ...(task !== undefined ? { taskFolderPath: task } : {}),
               ...(commandArg !== undefined ? { args: [commandArg] } : {}),
             },
             { timeoutMs: RELAYED_ACTION_TIMEOUT_MS_V1 }
@@ -1086,7 +1093,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       );
       if (!response.ok) {
         NotificationRouter.showWarning(`${taskLabel} — The runner could not run ${label}: ${response.reason ?? "unknown reason"}`);
-        return { ok: false };
+        // The runner gave up waiting, not on the work: the assistant's reply can still arrive.
+        return taskless && /may still be running/.test(response.reason ?? "")
+          ? { ok: false, indeterminate: true }
+          : { ok: false };
       }
       return { ok: true };
     } catch (error) {
@@ -1104,8 +1114,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // in-process change emitter does not cover that, a file watcher does.
   const chatWatcher = vscode.workspace.createFileSystemWatcher(`**/${CHAT_HISTORY_FILENAME}`);
   const onChatFileChange = (uri: vscode.Uri): void => {
-    const taskFolderPath = normalizePath(path.dirname(uri.fsPath));
-    void notifyChatHistoryChangedExternallyV1(taskFolderPath, taskFolderPath);
+    const { taskFolderPath, canonicalId } = chatIdentityForFileV1(uri.fsPath);
+    void notifyChatHistoryChangedExternallyV1(taskFolderPath, canonicalId);
   };
   chatWatcher.onDidCreate(onChatFileChange);
   chatWatcher.onDidChange(onChatFileChange);

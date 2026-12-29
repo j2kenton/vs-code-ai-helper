@@ -250,3 +250,88 @@ void describe("globalAssistantSendRowV1", () => {
     });
   });
 });
+
+void describe("globalAssistantSend answer-only and relayed sends", () => {
+  let bridge: { restore: () => void };
+  before(() => {
+    bridge = installReadFileBridge();
+  });
+  after(() => {
+    bridge.restore();
+  });
+
+  void it("validates answerOnly as an optional boolean", () => {
+    const base = { prompt: "p", taskFolderPath: "/tmp/g", canonicalId: GLOBAL_ASSISTANT_CANONICAL_ID };
+    assert.equal(validateGlobalAssistantSendInputV1({ ...base, answerOnly: true }).ok, true);
+    assert.equal(validateGlobalAssistantSendInputV1({ ...base, answerOnly: "yes" }).ok, false);
+  });
+
+  void it("runs nothing from an envelope in an answer-only or relayed reply, and says so when nothing is left", async () => {
+    let executed = 0;
+    const inventory = Object.create(TaskInventory.prototype) as TaskInventory;
+    inventory.getTasks = (): TaskWithProgress[] => {
+      executed++;
+      return [];
+    };
+    const currentTaskStore = Object.create(CurrentTaskStore.prototype) as CurrentTaskStore;
+    setGlobalAssistantRuntimeDepsV1({ inventory, currentTaskStore, workspaceState: makeMemento() });
+    const folder = makeGlobalFolder("answer-only");
+    try {
+      const row = createGlobalAssistantSendRowV1();
+      const context = makeContext(folder);
+      const answerOnly = { ...context, validatedInput: { ...(context.validatedInput as object), answerOnly: true } };
+      await row.promoteCompletedContent(chatMessageContent("Click Pause Task. [[ACTION:archiveCompletedTasks]]"), answerOnly);
+      await row.promoteCompletedContent(chatMessageContent("[[ACTION:archiveCompletedTasks]]"), answerOnly);
+      const history = await readChatHistory(folder, GLOBAL_ASSISTANT_CANONICAL_ID);
+      assert.deepStrictEqual(
+        history.map((message) => message.text),
+        ["Click Pause Task.", "The Global Assistant did not return an answer."]
+      );
+      assert.equal(executed, 0);
+    } finally {
+      resetGlobalAssistantRuntimeDepsForTestV1();
+      safeRemoveDir(folder);
+    }
+  });
+
+  void it("writes exactly one chat line when a relayed send returns early", async () => {
+    const root = makeGlobalFolder("early-return");
+    /* eslint-disable @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports */
+    const consentMod = require("../utils/aiConsent") as { ensureAiConsent: () => Promise<boolean> };
+    const rootMod = require("../utils/taskRoot") as { resolveTaskRootForCreation: () => Promise<string> };
+    const command = require("../commands/openGeneralAssistant") as typeof import("../commands/openGeneralAssistant");
+    /* eslint-enable @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports */
+    const originalConsent = consentMod.ensureAiConsent;
+    const originalRoot = rootMod.resolveTaskRootForCreation;
+    consentMod.ensureAiConsent = (): Promise<boolean> => Promise.resolve(false);
+    rootMod.resolveTaskRootForCreation = (): Promise<string> => Promise.resolve(root);
+    const commands = vscode.commands as unknown as { _handlers: Map<string, (...args: unknown[]) => unknown> };
+    const lines: string[] = [];
+    const chat = {
+      append: (_role: string, text: string): Promise<void> => {
+        lines.push(text);
+        return Promise.resolve();
+      },
+    };
+    const subscriptions: vscode.Disposable[] = [];
+    try {
+      command.registerOpenGeneralAssistantCommand(
+        { subscriptions } as unknown as vscode.ExtensionContext,
+        Object.create(TaskInventory.prototype) as TaskInventory,
+        chat as never
+      );
+      const send = commands._handlers.get("vs-code-ai-helper.globalAssistantSend")!;
+      await send({ message: "why?", relayed: true });
+      assert.equal(lines.length, 1);
+      assert.match(lines[0]!, /^Unable to respond: AI use hasn't been agreed to/);
+      await send({ message: "why?" });
+      assert.equal(lines.length, 1, "a local send keeps today's silent return");
+    } finally {
+      commands._handlers.delete("vs-code-ai-helper.globalAssistantSend");
+      commands._handlers.delete("vs-code-ai-helper.openGeneralAssistant");
+      consentMod.ensureAiConsent = originalConsent;
+      rootMod.resolveTaskRootForCreation = originalRoot;
+      safeRemoveDir(root);
+    }
+  });
+});

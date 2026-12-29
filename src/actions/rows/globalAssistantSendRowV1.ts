@@ -42,6 +42,8 @@ export interface GlobalAssistantSendActionInputV1 {
   readonly prompt: string;
   readonly taskFolderPath: string;
   readonly canonicalId: string;
+  /** A question or a relayed send: the reply is shown, and no action in it ever runs. */
+  readonly answerOnly?: boolean;
 }
 
 const MAX_PROMPT_LENGTH_V1 = 8 * 1024 * 1024;
@@ -70,16 +72,20 @@ export function validateGlobalAssistantSendInputV1(
   if (!isNonEmptyString(raw.canonicalId)) {
     return { ok: false, reason: "input is missing a non-empty \"canonicalId\" string" };
   }
-  const allowedKeys = new Set(["prompt", "taskFolderPath", "canonicalId"]);
+  const allowedKeys = new Set(["prompt", "taskFolderPath", "canonicalId", "answerOnly"]);
   for (const key of Object.keys(raw)) {
     if (!allowedKeys.has(key)) {
       return { ok: false, reason: `input has an unknown field: ${key}` };
     }
   }
+  if (raw.answerOnly !== undefined && typeof raw.answerOnly !== "boolean") {
+    return { ok: false, reason: "input \"answerOnly\" is not a boolean" };
+  }
   const validated: GlobalAssistantSendActionInputV1 = {
     prompt: raw.prompt,
     taskFolderPath: raw.taskFolderPath,
     canonicalId: raw.canonicalId,
+    ...(raw.answerOnly === true ? { answerOnly: true } : {}),
   };
   return { ok: true, input: validated };
 }
@@ -121,7 +127,7 @@ async function promoteGlobalAssistantSendContentV1(
   const input = context.validatedInput as GlobalAssistantSendActionInputV1;
   const rawText = content.text;
   const displayed = stripActionEnvelopes(rawText);
-  const proposal = parseProposedAction(rawText);
+  const proposal = input.answerOnly ? undefined : parseProposedAction(rawText);
 
   if (displayed) {
     await appendGlobalAssistantMessageV1(input.taskFolderPath, input.canonicalId, displayed);

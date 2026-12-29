@@ -1508,6 +1508,20 @@ function listMarkersSyncV1(dir: string): readonly { readonly filePath: string; r
     .map((name) => ({ filePath: path.join(dir, name), basename: name }));
 }
 
+/** The task's current claim markers and the time since each was renewed. Reads only, for diagnosis. */
+export function listWorkAdmissionClaimsReadOnlyV1(
+  taskFolderPath: string,
+  now = Date.now()
+): readonly { readonly claim: WorkAdmissionClaimInfoV1 | undefined; readonly ageMs: number }[] {
+  return listMarkersSyncV1(admissionDirV1(taskFolderPath)).flatMap((marker) => {
+    try {
+      return [{ claim: readClaimInfoSyncV1(marker.filePath), ageMs: now - fs.statSync(marker.filePath).mtimeMs }];
+    } catch {
+      return []; // Vanished between listing and stat.
+    }
+  });
+}
+
 /**
  * How long since this task's work-admission was last renewed, in ms — or
  * undefined when the task holds no admission at all.

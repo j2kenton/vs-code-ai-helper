@@ -6,11 +6,23 @@
  * Mirrors `resolveGlobalAssistantTarget` in openGeneralAssistant.ts; the
  * folder lives under the task root beside the per-task folders.
  */
+import * as path from "path";
 import * as vscode from "vscode";
 import { GLOBAL_ASSISTANT_CANONICAL_ID } from "./chatHistoryConstants";
-import { resolveTaskRootForCreation } from "./taskRoot";
+import { normalizePath, resolveTaskRootForCreation } from "./taskRoot";
 
 const GLOBAL_ASSISTANT_DIRNAME = "global-assistant";
+
+/** The conversation a changed `chat-v1.json` belongs to. The assistant's isn't keyed by its folder, unlike a task's. */
+export function chatIdentityForFileV1(chatFilePath: string): { taskFolderPath: string; canonicalId: string } {
+  const folder = path.dirname(chatFilePath);
+  if (path.basename(folder) === GLOBAL_ASSISTANT_DIRNAME) {
+    // As the panel holds it: `normalizePath` would lower-case it on Windows.
+    return { taskFolderPath: folder, canonicalId: GLOBAL_ASSISTANT_CANONICAL_ID };
+  }
+  const taskFolderPath = normalizePath(folder);
+  return { taskFolderPath, canonicalId: taskFolderPath };
+}
 
 export interface GlobalChatTargetV1 {
   canonicalId: string;

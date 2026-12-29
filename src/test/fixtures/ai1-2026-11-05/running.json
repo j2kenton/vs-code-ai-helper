@@ -1,0 +1,27 @@
+{
+  "progress": {
+    "taskFolder": "2026-11-05_task_1",
+    "displayName": "review1",
+    "currentStage": "impl",
+    "status": "active",
+    "createdAt": "2026-11-05T05:00:00.000Z",
+    "updatedAt": "2026-11-05T07:00:00.000Z"
+  },
+  "openRound": {
+    "roundId": "r",
+    "stage": "impl",
+    "mode": "implementation",
+    "startedAt": "2026-11-05T07:00:00.000Z",
+    "state": "open",
+    "attemptIds": []
+  },
+  "laterDoneRound": {
+    "roundId": "done",
+    "stage": "impl",
+    "mode": "implementation",
+    "startedAt": "2026-11-05T07:30:00.000Z",
+    "endedAt": "2026-11-05T07:40:00.000Z",
+    "state": "completed",
+    "attemptIds": []
+  }
+}

@@ -44,7 +44,55 @@ export const RELAYABLE_COMMAND_IDS_V1: ReadonlySet<string> = new Set([
   // chatWithStage forwards only a send, opening the panel stays local.
   "vs-code-ai-helper.chatWithStage",
   "vs-code-ai-helper.reconcilePlanChecklistConfirmed",
+  // A Global Assistant message. It belongs to no task, and the runner only ever answers it.
+  "vs-code-ai-helper.globalAssistantSend",
 ]);
+
+export const GLOBAL_ASSISTANT_SEND_COMMAND_V1 = "vs-code-ai-helper.globalAssistantSend";
+
+/** Commands relayed without a task: neither side may fill in its current one. */
+export function isTasklessRelayCommandV1(commandId: string): boolean {
+  return commandId === GLOBAL_ASSISTANT_SEND_COMMAND_V1;
+}
+
+/**
+ * What the runner does with a relayed command: the task to make current, if any, and the
+ * command's argument. `relayed` is set here by the runner and never read from the request.
+ */
+export function planRelayedInvocationV1(
+  commandId: string,
+  taskFolderPath: string | undefined,
+  arg: unknown
+): { readonly currentTask?: string; readonly commandArg?: Record<string, unknown> } {
+  const decoded = decodeRelayedCommandArgV1(commandId, arg);
+  if (isTasklessRelayCommandV1(commandId)) {
+    return { commandArg: { ...decoded, relayed: true } };
+  }
+  return taskFolderPath !== undefined
+    ? { currentTask: taskFolderPath, commandArg: { ...decoded, taskFolderPath, canonicalId: taskFolderPath } }
+    : {};
+}
+
+export const VIEWER_ASSISTANT_STILL_WORKING_V1 =
+  "The window that runs the workflow is still working on your question. The reply will appear in this chat.";
+export const VIEWER_ASSISTANT_NOT_DELIVERED_V1 =
+  "Your question didn't reach the assistant: the window that runs the workflow isn't reporting, or it refused the message. See the Notifications view, then send it again.";
+
+/**
+ * A viewer's Global Assistant send. The runner writes its own chat line once it has the message,
+ * so the viewer writes one only when the message never got there or the reply is still pending.
+ */
+export async function sendGlobalAssistantFromViewerV1(
+  message: string,
+  appendLine: (text: string) => Promise<void>
+): Promise<void> {
+  const result = await forwardToRunnerV1(GLOBAL_ASSISTANT_SEND_COMMAND_V1, undefined, { message });
+  if (result.indeterminate) {
+    await appendLine(VIEWER_ASSISTANT_STILL_WORKING_V1);
+  } else if (!result.ok) {
+    await appendLine(VIEWER_ASSISTANT_NOT_DELIVERED_V1);
+  }
+}
 
 /**
  * A relayed command's argument, decoded field by field.
@@ -59,10 +107,13 @@ export const RELAYABLE_COMMAND_IDS_V1: ReadonlySet<string> = new Set([
  * defines them; the task always comes from the request's own validated path.
  */
 export function decodeRelayedCommandArgV1(commandId: string, arg: unknown): Record<string, unknown> {
+  const record = typeof arg === "object" && arg !== null ? (arg as Record<string, unknown>) : {};
+  if (commandId === GLOBAL_ASSISTANT_SEND_COMMAND_V1) {
+    return typeof record.message === "string" && record.message.length > 0 ? { message: record.message } : {};
+  }
   if (commandId !== "vs-code-ai-helper.chatWithStage") {
     return {};
   }
-  const record = typeof arg === "object" && arg !== null ? (arg as Record<string, unknown>) : {};
   const decoded: Record<string, unknown> = {};
   if (typeof record.message === "string" && record.message.length > 0) {
     decoded.message = record.message;

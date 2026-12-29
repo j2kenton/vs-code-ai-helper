@@ -1,0 +1,17 @@
+{
+  "progress": {
+    "taskFolder": "2026-11-05_task_1",
+    "displayName": "review1",
+    "currentStage": "impl-high-review",
+    "status": "active",
+    "createdAt": "2026-11-05T05:00:00.000Z",
+    "updatedAt": "2026-11-05T08:30:00.000Z",
+    "reviewScoreHistory": [
+      { "stage": "impl-high-review", "score": 6, "attemptId": "a", "at": "2026-11-05T07:30:00.000Z", "blockerCount": 1, "taskFixableCount": 0 },
+      { "stage": "impl-high-review", "score": 6, "attemptId": "b", "at": "2026-11-05T08:30:00.000Z", "blockerCount": 1, "taskFixableCount": 0 }
+    ]
+  },
+  "files": {
+    "impl-high-review.md": "Readiness: 6/10\n\n<!-- blockers:start -->\n- [review-confidence] [unverifiable] Most changed files were not shown to this review.\n<!-- blockers:end -->\n\n> **Review scope:** partial. Reviewed 40 of 207 changed files; 167 changed file(s) were not part of what this review was shown.\n"
+  }
+}

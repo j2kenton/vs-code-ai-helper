@@ -1,0 +1,29 @@
+{
+  "progress": {
+    "taskFolder": "2026-11-05_task_1",
+    "displayName": "review1",
+    "currentStage": "impl-high-review",
+    "status": "paused",
+    "createdAt": "2026-11-05T05:00:00.000Z",
+    "updatedAt": "2026-11-05T06:31:00.000Z",
+    "pausedReason": "Codex CLI hit a usage limit",
+    "quotaParkRecord": {
+      "modelId": "codex-cli:gpt-6",
+      "providerId": "codex-cli",
+      "failureKind": "quota",
+      "observedAt": "2026-11-05T06:31:00.000Z",
+      "resetAt": "2026-11-05T09:27:00.000Z"
+    },
+    "roundLedger": [
+      {
+        "roundId": "r1",
+        "stage": "impl-high-review",
+        "mode": "review",
+        "startedAt": "2026-11-05T06:30:00.000Z",
+        "endedAt": "2026-11-05T06:31:00.000Z",
+        "state": "quota-blocked",
+        "attemptIds": []
+      }
+    ]
+  }
+}
