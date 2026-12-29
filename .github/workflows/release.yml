@@ -33,7 +33,7 @@ on:
         description: Which kind of release (same as the release.ps1 menu)
         type: choice
         required: true
-        default: pre-release
+        default: promote + pre-release
         options:
           - patch
           - minor
