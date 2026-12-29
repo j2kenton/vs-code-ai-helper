@@ -283,6 +283,12 @@ const ConfigurationTarget = {
   WorkspaceFolder: 3,
 };
 
+const ExtensionMode = {
+  Production: 1,
+  Development: 2,
+  Test: 3,
+};
+
 const ProgressLocation = {
   SourceControl: 1,
   Window: 10,
@@ -607,6 +613,7 @@ module.exports = {
   ColorThemeKind,
   TextDocumentSaveReason,
   ConfigurationTarget,
+  ExtensionMode,
   ProgressLocation,
   StatusBarItem,
   QuickPick,
