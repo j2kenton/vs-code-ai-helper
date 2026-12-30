@@ -670,8 +670,10 @@ export async function generateImplReviewContextPack(
   embeddedContentBytes: number;
   /** Relative paths omitted entirely because the content-size budget ran out. */
   omittedRelPaths: readonly string[];
-  /** Included only in part: an excerpt, a truncated file or a "too large to embed" note. */
+  /** Included only in part: an excerpt or a truncated file. */
   partialRelPaths: readonly string[];
+  /** Named with only a "too large to embed" note: none of the file's content is in the pack. */
+  noteOnlyRelPaths: readonly string[];
   /** Tracked paths rejected as unsafe or private, so left out of the review's file list. */
   withheldRelPaths: readonly string[];
 }> {
@@ -741,6 +743,7 @@ export async function generateImplReviewContextPack(
         embeddedContentBytes: 0,
         omittedRelPaths: [],
         partialRelPaths: [],
+        noteOnlyRelPaths: [],
         withheldRelPaths: [],
       };
     }
@@ -981,6 +984,7 @@ export async function generateImplReviewContextPack(
       embeddedContentBytes,
       omittedRelPaths: omitted.map((o) => o.relPath),
       partialRelPaths: partialRelPathsV1(included),
+      noteOnlyRelPaths: noteOnlyRelPathsV1(included),
       withheldRelPaths: rejectedPaths,
     };
   }
@@ -1032,6 +1036,7 @@ export async function generateImplReviewContextPack(
   let fallbackEmbeddedContentBytes = 0;
   let fallbackOmittedRelPaths: string[] = [];
   let fallbackPartialRelPaths: string[] = [];
+  let fallbackNoteOnlyRelPaths: string[] = [];
   if (uniqueDocs.length > 0) {
     lines.push("## Open Editor Contents (Fallback)");
     lines.push("");
@@ -1058,6 +1063,7 @@ export async function generateImplReviewContextPack(
     );
     fallbackOmittedRelPaths = omitted.map((o) => o.relPath);
     fallbackPartialRelPaths = partialRelPathsV1(included);
+    fallbackNoteOnlyRelPaths = noteOnlyRelPathsV1(included);
 
     for (const result of included) {
       if (result.content !== undefined) {
@@ -1113,6 +1119,7 @@ export async function generateImplReviewContextPack(
     embeddedContentBytes: fallbackEmbeddedContentBytes,
     omittedRelPaths: fallbackOmittedRelPaths,
     partialRelPaths: fallbackPartialRelPaths,
+    noteOnlyRelPaths: fallbackNoteOnlyRelPaths,
     withheldRelPaths: [],
   };
 }
@@ -1131,9 +1138,21 @@ function partialRelPathsV1(
     .filter(
       (r) =>
         r.content !== undefined &&
-        (r.contentKind === "changed-regions-excerpt" || r.isOversizedStanza === true || r.truncated === true)
+        r.isOversizedStanza !== true &&
+        (r.contentKind === "changed-regions-excerpt" || r.truncated === true)
     )
     .map((r) => r.relPath);
+}
+
+/** Files given as a "too large to embed" note alone. */
+function noteOnlyRelPathsV1(
+  included: readonly {
+    readonly relPath: string;
+    readonly content: string | undefined | null;
+    readonly isOversizedStanza?: boolean;
+  }[]
+): string[] {
+  return included.filter((r) => r.content !== undefined && r.isOversizedStanza === true).map((r) => r.relPath);
 }
 
 /**
@@ -1155,17 +1174,17 @@ export async function writeImplReviewContextPack(
   embeddedContentBytes: number;
   omittedRelPaths: readonly string[];
   partialRelPaths: readonly string[];
+  noteOnlyRelPaths: readonly string[];
   withheldRelPaths: readonly string[];
 }> {
-  const { content, isFallback, embeddedContentBytes, omittedRelPaths, partialRelPaths, withheldRelPaths } =
-    await generateImplReviewContextPack(
-      taskFolderUri,
-      workspaceUri,
-      implReviewFiles,
-      priorityRelPaths,
-      baselineSha,
-      maxTotalChars
-    );
+  const { content, ...pack } = await generateImplReviewContextPack(
+    taskFolderUri,
+    workspaceUri,
+    implReviewFiles,
+    priorityRelPaths,
+    baselineSha,
+    maxTotalChars
+  );
   const contextPackUri = await writeContextPackContent(taskFolderUri, content);
-  return { contextPackUri, isFallback, embeddedContentBytes, omittedRelPaths, partialRelPaths, withheldRelPaths };
+  return { contextPackUri, ...pack };
 }

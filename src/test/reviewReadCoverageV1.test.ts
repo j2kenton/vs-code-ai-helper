@@ -11,6 +11,7 @@ import {
   recordReviewReadCoverageV1,
 } from "../utils/moveOnSummaryLoaderV1";
 import {
+  countPackReviewCoverageV1,
   countReviewCoverageV1,
   formatReviewCoverageV1,
   parseReviewCoverageLineV1,
@@ -78,6 +79,25 @@ void describe("how many changed files a review was given", () => {
     );
     const onlyPartial = countReviewCoverageV1(["a.ts", "b.ts"], [], [], ["b.ts"])!;
     assert.equal(formatReviewCoverageV1(onlyPartial, false), "given 1 of 2 changed files in full; 1 more in part");
+  });
+
+  void it("counts a pack's note-only file as dropped for size and its excerpted file as in part", () => {
+    const pack = {
+      withheldRelPaths: [],
+      omittedRelPaths: [],
+      noteOnlyRelPaths: ["huge.ts"],
+      partialRelPaths: ["excerpted.ts"],
+    };
+    const given = countPackReviewCoverageV1(["huge.ts", "excerpted.ts", "whole.ts"], [], pack)!;
+    assert.deepEqual(given, { changed: 3, notListed: 0, droppedForSize: 1, inPart: 1, full: 1 });
+    assert.equal(
+      formatReviewCoverageV1(given),
+      "given 1 of 3 changed files in full; 1 more in part; 1 dropped for size"
+    );
+    assert.deepEqual(
+      countPackReviewCoverageV1(["huge.ts", "gone.ts", "kept.ts"], ["gone.ts"], { ...pack, withheldRelPaths: ["kept.ts"] }),
+      { changed: 3, notListed: 2, droppedForSize: 1, inPart: 0, full: 0 }
+    );
   });
 
   void it("says nothing but the score when every changed file was given in full", () => {

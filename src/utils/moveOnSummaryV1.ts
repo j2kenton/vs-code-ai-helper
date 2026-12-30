@@ -7,12 +7,13 @@ import {
   describeOpenAndHandOffsV1,
   getPlanRevisionV1,
   isTestDependentChecklistItemV1,
-  listOpenOwnerHandOffTextsV1,
+  listOpenOwnerHandOffsV1,
   listProvisionalTickedItemsV1,
   listUnsettledPlanItemsV1,
   normalizeChecklistItemTextV1,
   type OwnerDecisionRowV1,
 } from "./implementationChecklist";
+import { handOffNeedsInstallV1, type MetHandOffV1 } from "./metHandOffsV1";
 
 /** What the task's rounds said about one open item: their newest note that says whether it was built. */
 export interface RoundItemNoteV1 {
@@ -91,6 +92,8 @@ export interface MoveOnFactsV1 {
   readonly why: string;
   /** By normalized item text; absent when none of the task's round reports could be read. */
   readonly roundNotes?: ReadonlyMap<string, RoundItemNoteV1>;
+  /** Owner checks the Publish review found met; they are not listed as owed. */
+  readonly metHandOffs?: readonly MetHandOffV1[];
 }
 
 const MAX_NAMES_V1 = 5;
@@ -106,7 +109,7 @@ function names(items: readonly string[], maxChars: number): string {
 }
 
 const ONE_LINE_SUMMARY_RE_V1 =
-  /^All (\d+) of \1 plan items are settled(?: and the review (?:read every changed file|was given every changed file in full))?(?: \(\d+ owner hand-offs? still to check\))?\.$/;
+  /^All (\d+) of \1 plan items are settled(?: and the review (?:read every changed file|was given every changed file in full))?(?: \((?:\d+ owner hand-offs? still to check(?:, \d+ already met)?|\d+ owner hand-offs? already met)\))?\.$/;
 
 /**
  * A card's own text, without a summary it leads with: for places that quote the card's first line.
@@ -132,12 +135,30 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
   if (!counted) return undefined;
   const { settled, total, remaining } = counted.gate;
   const partial = facts.coverage !== undefined && facts.coverage !== "full" ? facts.coverage : undefined;
-  const handOffs = listOpenOwnerHandOffTextsV1(facts.planOfRecord);
+  const open = listOpenOwnerHandOffsV1(facts.planOfRecord);
+  const met = (facts.metHandOffs ?? []).filter((found) => open.some((check) => check.text === found.text));
+  const owed = open.filter((check) => !met.some((found) => found.text === check.text));
+  const handOffs = owed.map((check) => check.text);
   if (remaining === 0 && partial === undefined) {
     const read = facts.coverage === "full" ? " and the review was given every changed file in full" : "";
-    const waiting = handOffs.length > 0 ? ` (${handOffs.length} owner hand-off${handOffs.length === 1 ? "" : "s"} still to check)` : "";
+    const noun = (count: number): string => `${count} owner hand-off${count === 1 ? "" : "s"}`;
+    const waiting =
+      owed.length > 0
+        ? ` (${noun(owed.length)} still to check${met.length > 0 ? `, ${met.length} already met` : ""})`
+        : met.length > 0
+          ? ` (${noun(met.length)} already met)`
+          : "";
     return `All ${total} of ${total} plan items are settled${read}${waiting}.`;
   }
+
+  const afterInstall = owed.filter(handOffNeedsInstallV1).length;
+  const checks = `${owed.length} ${owed.length === 1 ? "check" : "checks"}`;
+  const ownerCloses =
+    afterInstall === 0
+      ? `you: ${checks}`
+      : afterInstall === owed.length
+        ? `you, after install: ${checks}`
+        : `you: ${checks}, ${afterInstall} of them after install`;
 
   // A built test item stays unticked until its report counts, so an unticked one is not known to be unbuilt.
   const unticked = listUnsettledPlanItemsV1(facts.planOfRecord).map((item) => item.text);
@@ -185,11 +206,14 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
     ["Not ticked: not built, or not yet proven", unproven, "a review or a passing test report proves what is written"],
     ["Built but not checked", unchecked, "the next review checks what is built"],
     ["Waiting for test evidence", awaitingTests, "a round with a passing test report supplies the evidence"],
-    ["Owner hand-offs", handOffs, `you, after install: ${handOffs.length} ${handOffs.length === 1 ? "check" : "checks"}`],
+    ["Owner hand-offs", handOffs, ownerCloses],
   ];
   const present = kinds.filter(([, items]) => items.length > 0);
 
-  const lines = [`${settled} of ${total} plan items are settled (${describeOpenAndHandOffsV1(facts.planOfRecord)}).`];
+  const alreadyMet = met.length > 0 ? `, ${met.length} of them already met` : "";
+  const lines = [
+    `${settled} of ${total} plan items are settled (${describeOpenAndHandOffsV1(facts.planOfRecord)}${alreadyMet}).`,
+  ];
   if (partial !== undefined) {
     lines.push(`The review was ${partial}${facts.nextReader ? `; ${facts.nextReader} reads the code next` : ""}.`);
   }
@@ -202,6 +226,9 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
       )
     );
   }
+  if (met.length > 0) {
+    lines.push(`Already met: ${met.map((found) => `"${found.title}" (see ${found.where})`).join("; ")}.`);
+  }
   // One paragraph, so `stripMoveOnSummaryV1` can find where the summary ends.
   const why = facts.why.replace(/\s*\n\s*/g, " ");
   lines.push(`${facts.recommended ? "Why moving on is still right" : "What supports moving on"}: ${why}`);
@@ -213,7 +240,7 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
   if (untickedTests.length > 0) risks.push("a test item may be missing or unproven");
   if (needsMachine.length + unproven.length > 0) risks.push("something written may not work");
   if (unchecked.length + awaitingTests.length > 0) risks.push("something marked done may not work");
-  if (handOffs.length > 0) risks.push("a hand-off check may fail after install");
+  if (owed.length > 0) risks.push(`a hand-off check may fail${afterInstall === owed.length ? " after install" : ""}`);
   if (partial !== undefined) risks.push("a fault in a file it wasn't given in full goes unnoticed");
   lines.push(`If the gap is real: ${risks.join("; ") || "a remaining item is missed"}.`);
   return lines.join("\n");

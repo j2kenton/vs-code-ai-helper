@@ -88,9 +88,34 @@ void describe("the 2026-11-05 quota stop, replayed", () => {
       versionLine: "Ensemble version 1.0.0 is running",
       deps: deps(),
     });
-    assert.match(prompt, /usage limit/);
+    // The built-in guide also says "usage limit", so match the task's own cause with the model's id.
+    assert.ok(prompt.includes(`usage limit on ${GPT}`), "the task's own cause is missing");
     assert.match(prompt, /High-Level Code Review: primary codex-cli:gpt-6[^\n]*Fall back to backup models: off/);
     assert.match(prompt, /Reply 'turn on fallback for High-Level Code Review and retry review1'/);
+  });
+
+  void it("has no such cause in the prompt when the task recorded no limit", async () => {
+    const { progress } = JSON.parse(fs.readFileSync(FIXTURE, "utf8")) as { progress: TaskProgress };
+    const { quotaParkRecord: _park, roundLedger: _ledger, pausedReason: _reason, ...unlimited } = progress;
+    const message = "Why is review1 stopped?";
+    const prompt = await buildDiagnosedGlobalAssistantPromptV1({
+      tasks: [h.makeTask(unlimited as TaskProgress, REVIEW_INPUTS_V1)],
+      conversation: [{ role: "user", text: message }],
+      message,
+      answerOnly: true,
+      versionLine: "Ensemble version 1.0.0 is running",
+      deps: deps(),
+    });
+    assert.ok(!prompt.includes(`usage limit on ${GPT}`));
+  });
+
+  void it("names the limited first model only as tried first", async () => {
+    h.stubCommand("vs-code-ai-helper.resumeAndRerunReview", (arg) =>
+      runsOnModelV1((arg as { taskFolderPath: string }).taskFolderPath, GPT)
+    );
+    const reply = await confirm();
+    assert.match(reply, /Retry of "review1": Started: .*gpt-6.* is tried first, and a backup takes over/i);
+    assert.doesNotMatch(reply, /Started on/);
   });
 
   void it("shows fallback off before and on after", async () => {

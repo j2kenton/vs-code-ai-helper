@@ -18,6 +18,8 @@ export interface StartTaskCommandInputV1 {
   /** The command resumes the task first. */
   readonly resumesTask?: boolean;
   readonly waitMs?: number;
+  /** True when a backup may take over from the first model the run reports. */
+  readonly mayFallBack?: (modelId: string) => boolean;
 }
 
 export interface StartTaskCommandResultV1 {
@@ -74,7 +76,13 @@ export function startTaskCommandV1(input: StartTaskCommandInputV1): Promise<Star
       if (done) return;
       const operation = watch.current();
       if (operation?.modelId) {
-        return finish(true, `Started on ${describeModelWithProviderV1(operation.modelId)}.`);
+        const model = describeModelWithProviderV1(operation.modelId);
+        return finish(
+          true,
+          input.mayFallBack?.(operation.modelId)
+            ? `Started: ${model} is tried first, and a backup takes over if it is out of usage.`
+            : `Started on ${model}.`
+        );
       }
       if (operation?.ended) {
         const reason = reasonFor(operation.ended.reason);

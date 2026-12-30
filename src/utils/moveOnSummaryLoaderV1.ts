@@ -1,4 +1,5 @@
 /** Reads the facts `buildMoveOnSummaryV1` needs for one task. Read-only and best-effort. */
+import { statSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type * as vscode from "vscode";
@@ -9,9 +10,11 @@ import { readPlanOfRecordForDisplayV1 } from "./implementationArtifactResolver";
 import {
   collectPlanItemReasonsV1,
   collectRetroactiveTickClaimsV1,
+  listOpenOwnerHandOffsV1,
   listUnsettledPlanItemsV1,
   normalizeChecklistItemTextV1,
 } from "./implementationChecklist";
+import { findMetHandOffsV1, type MetHandOffV1 } from "./metHandOffsV1";
 import { buildMoveOnSummaryV1, classifyRoundItemNoteV1, type MoveOnFactsV1, type RoundItemNoteV1 } from "./moveOnSummaryV1";
 import { formatReviewCoverageV1, type ReviewCoverageCountsV1 } from "./reviewScopeGapV1";
 
@@ -104,6 +107,28 @@ export function readReviewReadCoverageV1(taskFolderPath: string, stage: TaskStag
   return record.counts === "full" ? "full" : formatReviewCoverageV1(record.counts, record.canOpenFiles);
 }
 
+/** The owner checks the Publish review found met. A missing or unreadable review means none. */
+async function loadMetHandOffsV1(
+  taskFolderPath: string,
+  planOfRecord: string,
+  workspaceRoot: string | undefined
+): Promise<MetHandOffV1[]> {
+  const review = await fs.readFile(path.join(taskFolderPath, "publish-review.md"), "utf8").catch(() => undefined);
+  if (review === undefined) return [];
+  const roots = [taskFolderPath, ...(workspaceRoot ? [workspaceRoot] : [])];
+  const fileExists = (relativePath: string): boolean => {
+    if (path.isAbsolute(relativePath) || relativePath.split(/[/\\]/).includes("..")) return false;
+    return roots.some((root) => {
+      try {
+        return statSync(path.join(root, relativePath)).isFile();
+      } catch {
+        return false;
+      }
+    });
+  };
+  return findMetHandOffsV1(listOpenOwnerHandOffsV1(planOfRecord), review, fileExists);
+}
+
 export async function loadMoveOnSummaryV1(
   folderUri: vscode.Uri,
   facts: Pick<MoveOnFactsV1, "recommended" | "why"> & { readonly stage?: TaskStage }
@@ -118,7 +143,12 @@ export async function loadMoveOnSummaryV1(
     if (!plan.hasChecklist || plan.text === undefined) return undefined;
     const coverage = stage ? readReviewReadCoverageV1(folderUri.fsPath, stage) : undefined;
     const roundNotes = await loadRoundItemNotesV1(folderUri.fsPath, plan.text);
+    const metHandOffs =
+      stage === "publish"
+        ? await loadMetHandOffsV1(folderUri.fsPath, plan.text, progress?.ownership?.workspaceRoot)
+        : [];
     return buildMoveOnSummaryV1({
+      ...(metHandOffs.length > 0 ? { metHandOffs } : {}),
       ...(roundNotes ? { roundNotes } : {}),
       recommended: facts.recommended,
       why: facts.why,

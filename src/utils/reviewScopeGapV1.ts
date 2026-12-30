@@ -169,6 +169,28 @@ export function countReviewCoverageV1(
 }
 
 /**
+ * `countReviewCoverageV1` for a built review pack. A file named with only a "too large" note had none
+ * of its content given, so it counts with the files dropped for size, not as given in part.
+ */
+export function countPackReviewCoverageV1(
+  changedFiles: readonly string[],
+  missingFromList: readonly string[],
+  pack: {
+    readonly withheldRelPaths: readonly string[];
+    readonly omittedRelPaths: readonly string[];
+    readonly noteOnlyRelPaths: readonly string[];
+    readonly partialRelPaths: readonly string[];
+  }
+): ReviewCoverageCountsV1 | undefined {
+  return countReviewCoverageV1(
+    changedFiles,
+    [...missingFromList, ...pack.withheldRelPaths],
+    [...pack.omittedRelPaths, ...pack.noteOnlyRelPaths],
+    pack.partialRelPaths
+  );
+}
+
+/**
  * "given 4 of 36 changed files in full; 21 more were listed for it to open itself; 11 were not in its list".
  * `canOpenFiles` is undefined until the review has completed. It says what Ensemble gave the reviewer, never
  * what the reviewer read.

@@ -15,6 +15,7 @@ import {
   isTasklessRelayCommandV1,
   planRelayedInvocationV1,
   RELAYABLE_COMMAND_IDS_V1,
+  WRITE_COMMIT_MESSAGE_COMMAND_V1,
   type ViewerForwardResultV1,
 } from "./services/viewerForwardingV1";
 import {
@@ -686,8 +687,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     "vs-code-ai-helper.renameTaskWithAI": "Rename Task with AI",
     "vs-code-ai-helper.chatWithStage": "Chat reply",
     "vs-code-ai-helper.globalAssistantSend": "Global Assistant reply",
+    [WRITE_COMMIT_MESSAGE_COMMAND_V1]: "Write the commit message",
   };
   const RELAYED_ACTION_TIMEOUT_MS_V1 = 30 * 60 * 1000;
+  // The owner is waiting at the Commit & Push confirmation, which has a stand-in message to fall back on.
+  const RELAYED_COMMIT_MESSAGE_TIMEOUT_MS_V1 = 5 * 60 * 1000;
   const relayRoot = resolveTaskRootCandidates()[0]?.absolutePath;
   const relayDirPath = relayRoot !== undefined ? path.join(relayRoot, HOST_RELAY_DIRNAME_V1) : undefined;
   const hostRelay =
@@ -1061,11 +1065,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const label = RELAYED_ACTION_LABELS_V1[commandId] ?? commandId;
     if (hostRelay === undefined) {
       NotificationRouter.showWarning("No workspace folder is open — there is no runner to send this to.");
-      return { ok: false };
+      return { ok: false, reason: "No workspace folder is open — there is no runner to send this to." };
     }
     if (task === undefined && !taskless) {
       NotificationRouter.showWarning("Select a task first — the action runs on the runner for that task.");
-      return { ok: false };
+      return { ok: false, reason: "Select a task first — the action runs on the runner for that task." };
     }
     const taskLabel =
       task === undefined
@@ -1074,8 +1078,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // Do not claim to be running something on a runner that is not there.
     const notReporting = await describeRunnerNotReportingV1();
     if (notReporting !== undefined) {
-      NotificationRouter.showWarning(`${taskLabel} — ${label} was not started: ${notReporting}`);
-      return { ok: false };
+      const notStarted = `${label} was not started: ${notReporting}`;
+      NotificationRouter.showWarning(`${taskLabel} — ${notStarted}`);
+      return { ok: false, reason: `${taskLabel} — ${notStarted}` };
     }
     try {
       const response = await vscode.window.withProgress(
@@ -1088,23 +1093,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               ...(task !== undefined ? { taskFolderPath: task } : {}),
               ...(commandArg !== undefined ? { args: [commandArg] } : {}),
             },
-            { timeoutMs: RELAYED_ACTION_TIMEOUT_MS_V1 }
+            {
+              timeoutMs:
+                commandId === WRITE_COMMIT_MESSAGE_COMMAND_V1
+                  ? RELAYED_COMMIT_MESSAGE_TIMEOUT_MS_V1
+                  : RELAYED_ACTION_TIMEOUT_MS_V1,
+            }
           )
       );
       if (!response.ok) {
-        NotificationRouter.showWarning(`${taskLabel} — The runner could not run ${label}: ${response.reason ?? "unknown reason"}`);
+        const reason = response.reason ?? "unknown reason";
+        NotificationRouter.showWarning(`${taskLabel} — The runner could not run ${label}: ${reason}`);
         // The runner gave up waiting, not on the work: the assistant's reply can still arrive.
-        return taskless && /may still be running/.test(response.reason ?? "")
-          ? { ok: false, indeterminate: true }
-          : { ok: false };
+        return taskless && /may still be running/.test(reason)
+          ? { ok: false, indeterminate: true, reason }
+          : { ok: false, reason };
       }
-      return { ok: true };
+      return { ok: true, result: response.result };
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      NotificationRouter.showWarning(`${taskLabel} — ${label}: could not reach the runner — ${reason}`);
+      const unreached = `${label}: could not reach the runner — ${reason}`;
+      NotificationRouter.showWarning(`${taskLabel} — ${unreached}`);
       // "took this but has not finished" means the work may still be running:
       // the caller must not offer it back as if nothing happened.
-      return { ok: false, indeterminate: /has not finished/.test(reason) };
+      return { ok: false, indeterminate: /has not finished/.test(reason), reason: `${taskLabel} — ${unreached}` };
     }
   }
   configureViewerCommandForwarderV1(viewerHost ? forwardCommandToRunner : undefined);

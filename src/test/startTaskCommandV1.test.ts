@@ -49,6 +49,34 @@ void describe("saying whether a command started", () => {
     assert.match(result.message, /^Started on .*opus/i);
   });
 
+  void it("says the model is only tried first when a backup may take over", async () => {
+    for (const mayTakeOver of [true, false]) {
+      const asked: string[] = [];
+      let handle: TaskOperationHandle;
+      const result = await startTaskCommandV1({
+        taskFolderPath: folder,
+        waitMs: 30,
+        mayFallBack: (modelId) => {
+          asked.push(modelId);
+          return mayTakeOver;
+        },
+        run: () => {
+          handle = open();
+          handle.setModel!("claude-cli:claude-opus");
+          return never();
+        },
+      });
+      taskOperations.end(handle!);
+      assert.deepStrictEqual(asked, ["claude-cli:claude-opus"]);
+      assert.match(
+        result.message,
+        mayTakeOver
+          ? /^Started: .*opus.* is tried first, and a backup takes over if it is out of usage\.$/i
+          : /^Started on .*opus.*\.$/i
+      );
+    }
+  });
+
   void it("says it is still checking when no model ran within the wait", async () => {
     let handle: TaskOperationHandle;
     const result = await start(() => {

@@ -5479,7 +5479,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         .interaction-answered { border-left: 3px solid var(--vscode-panel-border); padding-left: var(--ensemble-space-2); margin-left: calc(-1 * var(--ensemble-space-2)); }
         .interaction-answered .interaction-title { color: var(--ensemble-primary-foreground); }
         .interaction-question { margin-bottom: var(--ensemble-space-3); }
-        .interaction-prompt { margin-bottom: var(--ensemble-space-1); }
+        .interaction-prompt { margin-bottom: var(--ensemble-space-1); white-space: pre-wrap; }
         .interaction-help { font-size: 0.9em; color: var(--ensemble-info-foreground); margin-bottom: var(--ensemble-space-1); }
         .interaction-option { display: block; margin: var(--ensemble-space-1) 0; }
         .interaction-question textarea {

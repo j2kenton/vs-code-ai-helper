@@ -358,7 +358,7 @@ export interface TerminalizeRoundOptionsV1 {
   readonly taskFolderUri: vscode.Uri;
   /** Ephemeral, sanitized backup provenance for Chat; deliberately not persisted in task-progress.json. */
   readonly chatAttributionNote?: string;
-  /** "read N of M changed files" for a partial review, shown beside the score; deliberately not persisted. */
+  /** "given N of M changed files in full" for a partial review, shown beside the score; deliberately not persisted. */
   readonly readCoverageNote?: string;
   /** Why none of the round's changed files reached review scope; deliberately not persisted. */
   readonly unmatchedFilesNote?: string;

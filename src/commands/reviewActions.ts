@@ -532,7 +532,7 @@ import {
 } from "./ownerPlanDecisionCommandV1";
 import {
   computeReviewScopeGapV1,
-  countReviewCoverageV1,
+  countPackReviewCoverageV1,
   describeReviewedCountV1,
   describeTrackedScopeFallbackLineV1,
   formatMissingFilesSectionV1,
@@ -8597,6 +8597,7 @@ export async function runReviewForFolder(
     let lastEmbeddedContentBytes = 0;
     let lastOmittedRelPaths: readonly string[] = [];
     let lastPartialRelPaths: readonly string[] = [];
+    let lastNoteOnlyRelPaths: readonly string[] = [];
     let lastWithheldRelPaths: readonly string[] = [];
     const shrinkFloorChars = 2000;
     // RC1 item 4: the pack is rebuilt AT MOST ONCE — from the default budget
@@ -8620,6 +8621,7 @@ export async function runReviewForFolder(
       lastEmbeddedContentBytes = written.embeddedContentBytes;
       lastOmittedRelPaths = written.omittedRelPaths;
       lastPartialRelPaths = written.partialRelPaths;
+      lastNoteOnlyRelPaths = written.noteOnlyRelPaths;
       lastWithheldRelPaths = written.withheldRelPaths;
       contextPackContent =
         scopeGapSection +
@@ -8645,11 +8647,15 @@ export async function runReviewForFolder(
       maxTotalChars = shrinkFloorChars;
     }
     // v1 fixes item 3: information for the result line only; score, gate and routing are unaffected.
-    const coverageCounts = countReviewCoverageV1(
+    const coverageCounts = countPackReviewCoverageV1(
       reviewedScopeGap?.changeSet ?? taskProgress?.implReviewFiles ?? [],
-      [...(reviewedScopeGap?.missing ?? []), ...lastWithheldRelPaths],
-      lastOmittedRelPaths,
-      lastPartialRelPaths
+      reviewedScopeGap?.missing ?? [],
+      {
+        withheldRelPaths: lastWithheldRelPaths,
+        omittedRelPaths: lastOmittedRelPaths,
+        noteOnlyRelPaths: lastNoteOnlyRelPaths,
+        partialRelPaths: lastPartialRelPaths,
+      }
     );
     recordReviewReadCoverageV1(folderUri.fsPath, targetStage, coverageCounts ?? "full");
     if (oversizedAfterShrink) {

@@ -23,7 +23,10 @@ import {
   commitAndPushTask,
   invokeCommitPushRowV1,
   resumeCommitPushMetadataInteractionV1,
+  writeCommitMessageForViewerV1,
 } from "../commands/commitAndPushTask";
+import { configureViewerCommandForwarderV1, ViewerCommandForwarderV1 } from "../services/viewerForwardingV1";
+import { configureEnsembleHostRoleForTestV1 } from "../state/hostRoleV1";
 import { resolveTaskContext } from "../utils/resolveTaskContext";
 import { TaskActionOutcomeV1 } from "../types/taskActionOutcomeV1";
 import { TaskInventory } from "../state/taskInventory";
@@ -665,6 +668,250 @@ void describe("commit-message review (in-UI modal, no editor session)", () => {
     } finally {
       harness.restore();
     }
+  });
+});
+
+/** Make `runs/` usable and collect the run logs the command writes. */
+function captureRunLogs(harness: Harness): { logs: () => { name: string; content: string }[]; restore(): void } {
+  const workspaceFs = vscode.workspace.fs as unknown as Record<string, unknown>;
+  const originalWriteFile = workspaceFs.writeFile;
+  const originalCreateDirectory = workspaceFs.createDirectory;
+  const written: { name: string; content: string }[] = [];
+  fs.mkdirSync(path.join(harness.taskFolderPath, "runs"), { recursive: true });
+  // The fixture's task folder is not under `.ensemble/`, so keep its run files out of the checked tree.
+  fs.appendFileSync(path.join(harness.repoRoot, ".git", "info", "exclude"), "\nplans/task_1/runs/\n");
+  workspaceFs.createDirectory = () => Promise.resolve();
+  workspaceFs.writeFile = (uri: vscode.Uri, bytes: Uint8Array) => {
+    written.push({ name: path.basename(uri.fsPath), content: new TextDecoder().decode(bytes) });
+    return Promise.resolve();
+  };
+  return {
+    logs: () => written.filter((file) => file.name.endsWith("-commit-message-publish.md")),
+    restore: (): void => {
+      workspaceFs.writeFile = originalWriteFile;
+      workspaceFs.createDirectory = originalCreateDirectory;
+    },
+  };
+}
+
+const STAND_IN_LINE = /This is a stand-in message\. The AI message couldn't be written: .+\. Regenerate tries again\./;
+
+void describe("commit message stand-in: the reason is shown and logged", () => {
+  void it("names the task by its display name when task.md only has the template heading", async () => {
+    for (const heading of ["# Task", "#  task description "]) {
+      const harness = installHarness(() => "Commit & Push", { displayName: "f7", nameIsDefault: false });
+      const runLogs = captureRunLogs(harness);
+      try {
+        fs.writeFileSync(path.join(harness.taskFolderPath, "task.md"), `${heading}\n\n## Task Description\n\nx\n`);
+        await commitAndPushTask(harness.inventory, { canonicalId: harness.taskFolderPath });
+        assert.equal(
+          git(harness.repoRoot, ["log", "-1", "--format=%s"]).trim(),
+          "chore: complete f7 changes for publish",
+          heading
+        );
+      } finally {
+        runLogs.restore();
+        harness.restore();
+      }
+    }
+  });
+
+  void it("a failing request puts the reason on the card and in a run log", async () => {
+    const harness = installHarness(() => "Commit & Push");
+    const runLogs = captureRunLogs(harness);
+    const runnerPatch = stubV1RunnerSelection([]);
+    try {
+      await commitAndPushTask(harness.inventory, { canonicalId: harness.taskFolderPath });
+
+      const card = harness.infoCalls[0]!.message;
+      assert.match(card, STAND_IN_LINE);
+      assert.deepEqual(harness.infoCalls[0]!.items, ["Commit & Push", "Regenerate", "Not now"]);
+      const logs = runLogs.logs();
+      assert.equal(logs.length, 1);
+      const reason = /couldn't be written: (.+)\. Regenerate tries again\./.exec(card)![1]!;
+      assert.ok(logs[0]!.content.includes(`Reason: ${reason}`), logs[0]!.content);
+      assert.match(logs[0]!.content, /Window role: standalone/);
+      assert.match(logs[0]!.content, /chore: complete task_1 changes for publish/);
+    } finally {
+      runnerPatch.restore();
+      runLogs.restore();
+      harness.restore();
+    }
+  });
+
+  void it("Regenerate after a failure can produce a normal message with no stand-in line", async () => {
+    let hasModel = false;
+    let calls = 0;
+    const harness = installHarness(() => {
+      calls += 1;
+      hasModel = true;
+      return calls === 1 ? "Regenerate" : "Commit & Push";
+    });
+    const runLogs = captureRunLogs(harness);
+    const runnerPatch = stubV1RunnerSelection([commitMetadataTransportV1("feat: add background export queue")]);
+    try {
+      modelSelectionModule.resolveFreshModelForStage = () =>
+        Promise.resolve({ modelId: hasModel ? "claude-cli:sonnet" : undefined });
+      await commitAndPushTask(harness.inventory, { canonicalId: harness.taskFolderPath });
+
+      assert.equal(harness.infoCalls.length, 2);
+      assert.match(harness.infoCalls[0]!.message, /no model is set up for the Publish stage/);
+      assert.doesNotMatch(harness.infoCalls[1]!.message, STAND_IN_LINE);
+      assert.equal(git(harness.repoRoot, ["log", "-1", "--format=%s"]).trim(), "feat: add background export queue");
+      assert.equal(runLogs.logs().length, 1, "only the failed attempt is logged");
+    } finally {
+      runnerPatch.restore();
+      runLogs.restore();
+      harness.restore();
+    }
+  });
+
+  void it("a normally generated message shows no stand-in line and writes no log", async () => {
+    const harness = installHarness(() => "Commit & Push");
+    const runLogs = captureRunLogs(harness);
+    const runnerPatch = stubV1RunnerSelection([commitMetadataTransportV1("feat: add background export queue")]);
+    try {
+      await commitAndPushTask(harness.inventory, { canonicalId: harness.taskFolderPath });
+
+      assert.match(harness.infoCalls[0]!.message, /feat: add background export queue/);
+      assert.doesNotMatch(harness.infoCalls[0]!.message, STAND_IN_LINE);
+      assert.equal(runLogs.logs().length, 0);
+    } finally {
+      runnerPatch.restore();
+      runLogs.restore();
+      harness.restore();
+    }
+  });
+});
+
+void describe("commit message in a viewer window: the runner writes it", () => {
+  async function runInViewer(
+    forward: ViewerCommandForwarderV1,
+    prepare?: (harness: Harness) => void
+  ): Promise<{ card: string; subject: string; localModelRequests: number; logs: { content: string }[] }> {
+    const harness = installHarness(() => "Commit & Push");
+    const runLogs = captureRunLogs(harness);
+    let localModelRequests = 0;
+    try {
+      prepare?.(harness);
+      // The viewer has no Publish model of its own.
+      modelSelectionModule.resolveFreshModelForStage = () => {
+        localModelRequests += 1;
+        return Promise.resolve({ modelId: undefined });
+      };
+      configureEnsembleHostRoleForTestV1("viewer");
+      configureViewerCommandForwarderV1(forward);
+      await commitAndPushTask(harness.inventory, { canonicalId: harness.taskFolderPath });
+      return {
+        card: harness.infoCalls[0]!.message,
+        subject: git(harness.repoRoot, ["log", "-1", "--format=%s"]).trim(),
+        localModelRequests,
+        logs: runLogs.logs(),
+      };
+    } finally {
+      configureEnsembleHostRoleForTestV1(undefined);
+      configureViewerCommandForwarderV1(undefined);
+      runLogs.restore();
+      harness.restore();
+    }
+  }
+
+  void it("sends the files, shows the runner's message and makes no local model request", async () => {
+    const sent: unknown[] = [];
+    const seen = await runInViewer((commandId, _taskFolderPath, commandArg) => {
+      sent.push([commandId, commandArg]);
+      return Promise.resolve({ ok: true, result: { subject: "feat: from the runner", body: "" } });
+    });
+    assert.deepEqual(sent, [["vs-code-ai-helper.writeCommitMessage", { files: ["src/foo.ts"] }]]);
+    assert.match(seen.card, /feat: from the runner/);
+    assert.doesNotMatch(seen.card, STAND_IN_LINE);
+    assert.equal(seen.subject, "feat: from the runner");
+    assert.equal(seen.localModelRequests, 0);
+    assert.equal(seen.logs.length, 0);
+  });
+
+  void it("a refusal, a runner failure and a malformed result each give a stand-in with a reason", async () => {
+    const cases: [Awaited<ReturnType<ViewerCommandForwarderV1>>, RegExp][] = [
+      [
+        { ok: false, reason: '"vs-code-ai-helper.writeCommitMessage" cannot be run through the relay' },
+        /the runner refused the command/,
+      ],
+      [{ ok: false, reason: "the runner has never reported here" }, /the runner has never reported here/],
+      [{ ok: true, result: { reason: "no model is set up for the Publish stage" } }, /no model is set up/],
+      [{ ok: true, result: { subject: "x".repeat(73), body: "" } }, /wasn't a usable commit message/],
+      [{ ok: true }, /wasn't a usable commit message/],
+    ];
+    for (const [answer, reason] of cases) {
+      const seen = await runInViewer(() => Promise.resolve(answer));
+      assert.match(seen.card, STAND_IN_LINE);
+      assert.match(seen.card, reason);
+      assert.equal(seen.logs.length, 1);
+      assert.match(seen.logs[0]!.content, /Window role: viewer/);
+    }
+  });
+
+  void it("a change with too many files is not sent", async () => {
+    let forwarded = 0;
+    const seen = await runInViewer(
+      () => {
+        forwarded += 1;
+        return Promise.resolve({ ok: true });
+      },
+      (harness) => {
+        for (let i = 0; i < 501; i += 1) {
+          fs.writeFileSync(path.join(harness.repoRoot, "src", `f${i}.ts`), "export {};\n");
+        }
+      }
+    );
+    assert.equal(forwarded, 0);
+    assert.match(seen.card, /the change has too many files to send to the runner/);
+  });
+});
+
+void describe("writeCommitMessageForViewerV1: the runner's side", () => {
+  async function ask(
+    transports: readonly FakeAgentTransportV1[],
+    files: string[]
+  ): Promise<{ answer: unknown; metadataFiles: string[]; commits: string }> {
+    const harness = installHarness(() => undefined);
+    const runLogs = captureRunLogs(harness);
+    const runnerPatch = stubV1RunnerSelection(transports);
+    try {
+      const answer = await writeCommitMessageForViewerV1(harness.inventory, {
+        taskFolderPath: harness.taskFolderPath,
+        canonicalId: harness.taskFolderPath,
+        files,
+      });
+      return {
+        answer,
+        metadataFiles: fs
+          .readdirSync(path.join(harness.taskFolderPath, "runs"))
+          .filter((name) => /^commit-metadata-\d+\.json$/.test(name)),
+        commits: git(harness.repoRoot, ["rev-list", "--count", "HEAD"]).trim(),
+      };
+    } finally {
+      runnerPatch.restore();
+      runLogs.restore();
+      harness.restore();
+    }
+  }
+
+  void it("writes the message and its runs/ file, and commits nothing", async () => {
+    const seen = await ask([commitMetadataTransportV1("feat: written here", "Why.")], ["src/foo.ts"]);
+    assert.deepEqual(seen.answer, { subject: "feat: written here", body: "Why." });
+    assert.equal(seen.metadataFiles.length, 1);
+    assert.equal(seen.commits, "1");
+  });
+
+  void it("returns a reason when no file is left to describe", async () => {
+    const seen = await ask([commitMetadataTransportV1("feat: unused")], ["plans/task_1/chat-v1.json"]);
+    assert.deepEqual(seen.answer, { reason: "no files were sent to write a message about" });
+    assert.equal(seen.metadataFiles.length, 0);
+  });
+
+  void it("returns a reason when the model asks a question instead", async () => {
+    const seen = await ask([questionsTransportV1()], ["src/foo.ts"]);
+    assert.deepEqual(seen.answer, { reason: "the model asked a question instead of writing a message" });
   });
 });
 

@@ -78,12 +78,14 @@ void describe("generateImplReviewContextPack — git-diff-derived changed-region
 
     const bridge = installRealFsBridge();
     try {
-      const { content } = await generateImplReviewContextPack(
+      const { content, noteOnlyRelPaths, partialRelPaths } = await generateImplReviewContextPack(
         taskFolderUri,
         vscode.Uri.file(REPO_ROOT),
         ["big.ts"]
       );
 
+      assert.deepEqual(partialRelPaths, ["big.ts"], "an excerpted file is given in part");
+      assert.deepEqual(noteOnlyRelPaths, []);
       assert.match(content, /### big\.ts \(changed-region excerpt\)/, "must label the section as a real changed-region excerpt");
       assert.match(content, /CHANGED_MARKER/, "the excerpt must contain the actual changed line's real text");
       assert.doesNotMatch(
@@ -200,11 +202,13 @@ void describe("generateImplReviewContextPack — git-diff-derived changed-region
 
     const bridge = installRealFsBridge();
     try {
-      const { content: packContent } = await generateImplReviewContextPack(
-        taskFolderUri,
-        vscode.Uri.file(REPO_ROOT),
-        ["brandNew.ts"]
-      );
+      const {
+        content: packContent,
+        noteOnlyRelPaths,
+        partialRelPaths,
+      } = await generateImplReviewContextPack(taskFolderUri, vscode.Uri.file(REPO_ROOT), ["brandNew.ts"]);
+      assert.deepEqual(noteOnlyRelPaths, ["brandNew.ts"], "none of its content is in the pack");
+      assert.deepEqual(partialRelPaths, []);
 
       assert.match(
         packContent,

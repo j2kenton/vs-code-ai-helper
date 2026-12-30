@@ -41,7 +41,14 @@ import {
 } from "../utils/taskOperations";
 import { CHAT_HISTORY_FILENAME, CHAT_HISTORY_CORRUPT_FILENAME } from "../utils/chatHistoryConstants";
 import { isWorkflowPrivatePathV1 } from "../services/workflowPrivacyClassifierV1";
-import { isLegacyAiRouteDisabledV0 } from "../services/legacyAiActionSafetyGateV0";
+import { assertLegacyAiRouteAllowedV0, isLegacyAiRouteDisabledV0 } from "../services/legacyAiActionSafetyGateV0";
+import {
+  forwardToRunnerV1,
+  MAX_RELAYED_COMMIT_MESSAGE_FILES_V1,
+  WRITE_COMMIT_MESSAGE_COMMAND_V1,
+} from "../services/viewerForwardingV1";
+import { isViewerHostV1, resolveEnsembleHostRoleV1 } from "../state/hostRoleV1";
+import { writeRunLog } from "../utils/runLog";
 import { TaskCreationStartupReconcilerV1 } from "../state/taskCreationStartupReconcilerV1";
 import { awaitWorkflowDecisionAnswerV1, type AwaitedDecisionOutcomeV1 } from "../utils/workflowDecisionDispatchV1";
 import {
@@ -472,6 +479,9 @@ async function reviewCommitMessage(
         dispatchProbe
       );
     }
+    if (result.kind === "message" && result.standInReason !== undefined) {
+      await logCommitMessageStandInV1(taskFolderUri, result);
+    }
     if (result.kind === "questionsPosted") {
       NotificationRouter.showWarning(
         `${formatNotificationTaskLabelV1(taskName, taskFolderUri.fsPath)} — Commit and Push needs more information before it can generate a commit message. ` +
@@ -489,10 +499,16 @@ async function reviewCommitMessage(
     return { kind: "questionsPosted", interactionId: generated.interactionId, correlation: generated.correlation };
   }
   let message = generated.text;
+  let standInReason = generated.standInReason;
   for (;;) {
+    const standInLine =
+      standInReason === undefined
+        ? ""
+        : `This is a stand-in message. The AI message couldn't be written: ${standInReason}. Regenerate tries again.\n\n`;
     const confirmText =
       `${formatNotificationTaskLabelV1(taskName, taskFolderUri.fsPath)}\n\n` +
       `Commit message:\n\n${message}\n\n` +
+      standInLine +
       `Files (${scopedFiles.length} total):\n${fileList}${moreNote}\n\n` +
       `Destination: ${pushDestination}`;
     const choice = await askCommitPushInChatV1({
@@ -521,7 +537,10 @@ async function reviewCommitMessage(
       ],
       recommendation: {
         optionId: "commitAndPush",
-        reasoning: "Use this message if it describes the change accurately.",
+        reasoning:
+          standInReason === undefined
+            ? "Use this message if it describes the change accurately."
+            : "The right files are committed either way. Regenerate asks for a message written from the change.",
       },
       token: cancellationToken,
     });
@@ -534,6 +553,7 @@ async function reviewCommitMessage(
         return { kind: "questionsPosted", interactionId: regenerated.interactionId, correlation: regenerated.correlation };
       }
       message = regenerated.text;
+      standInReason = regenerated.standInReason;
       continue;
     }
     if (choice === "commitAndPush") {
@@ -557,7 +577,8 @@ async function reviewCommitMessage(
  */
 type CommitMessageResultV1 =
   | { kind: "refused" }
-  | { kind: "message"; text: string }
+  /** `standInReason` is set when `text` is the stand-in, saying why the AI message couldn't be written. */
+  | { kind: "message"; text: string; standInReason?: string; standInOperationId?: string }
   | { kind: "questionsPosted"; interactionId: InteractionIdV1; correlation: ActionCorrelationV1 };
 
 /**
@@ -614,18 +635,153 @@ async function buildCommitMessage(
    */
   dispatchProbe?: { coordinatorOutcome?: TaskActionOutcomeV1 }
 ): Promise<CommitMessageResultV1> {
-  const fallback = `chore: complete ${taskName} changes for publish`.slice(0, 72);
-
   if (isLegacyAiRouteDisabledV0("commitPushMetadata.v1")) {
-    return { kind: "message", text: fallback };
+    return standInCommitMessageV1(taskName, "the AI commit message is switched off");
   }
+  // A viewer window never runs AI, so the runner writes the message. Before every local check:
+  // the viewer needs no Publish model of its own.
+  if (isViewerHostV1()) {
+    return requestCommitMessageFromRunnerV1(taskFolderUri, taskName, files, cancellationToken);
+  }
+
+  const requested = await requestCommitMessageV1({
+    repoRoot,
+    taskFolderUri,
+    workspaceUri,
+    taskName,
+    files,
+    cancellationToken,
+    parentOperationId: coordinatorOperationId,
+    onOutcome: (outcome) => recordCommitMetadataDispatchProbeOutcomeV1(dispatchProbe, outcome),
+  });
+  if (requested.kind === "written") {
+    return { kind: "message", text: composeCommitMessageV1(requested.subject, requested.body) };
+  }
+  if (requested.kind === "failed") {
+    return standInCommitMessageV1(taskName, requested.reason, requested.operationId);
+  }
+
+  const outcome = requested.outcome;
+  if (!chatViewProvider) {
+    return standInCommitMessageV1(taskName, QUESTION_INSTEAD_OF_MESSAGE_V1, outcome.correlation.operationId);
+  }
+  try {
+    // Plan §6.1/§10.2 point 4: structured questions route to Chat With
+    // AI, never silently dropped, and this attempt ends here instead of
+    // falling back to a placeholder message the caller could commit
+    // without realizing clarification was needed. Answering/Resuming in
+    // Chat completes a linked replacement operation (resumeSemantics:
+    // "replacementOperation") and notifies the user to start a fresh
+    // Commit and Push, seeded with the resumed message, once it's ready.
+    const orchestrator = getProductionActionConversationOrchestratorV1();
+    const record = await orchestrator.getRecord({
+      operationId: outcome.correlation.operationId,
+      interactionId: outcome.interactionId,
+      taskBindingId: outcome.correlation.taskBindingId,
+      chatDocumentId: outcome.correlation.chatDocumentId,
+      sourceAttemptId: outcome.correlation.attemptId,
+    });
+    if (record) {
+      await chatViewProvider.askInteraction({
+        canonicalId: taskFolderUri.fsPath,
+        taskFolderPath: taskFolderUri.fsPath,
+        stage: record.stage,
+        taskName,
+        interactionId: record.interactionId,
+        operationId: record.correlation.operationId,
+        actionKey: record.correlation.actionKey,
+        sourceAttemptId: record.correlation.attemptId,
+        // safe: this call site only loads a record already known (via a
+        // "questions" outcome or an existing unresolved interaction) to
+        // carry posted questions — never invocationPending.
+        questions: record.questions!,
+        binding: {
+          taskBindingId: record.correlation.taskBindingId,
+          chatDocumentId: record.correlation.chatDocumentId,
+        },
+      });
+    }
+    return { kind: "questionsPosted", interactionId: outcome.interactionId, correlation: outcome.correlation };
+  } catch (error) {
+    return standInCommitMessageV1(
+      taskName,
+      `the model's question couldn't be shown: ${getErrorMessage(error)}`,
+      outcome.correlation.operationId
+    );
+  }
+}
+
+const QUESTION_INSTEAD_OF_MESSAGE_V1 = "the model asked a question instead of writing a message";
+
+/** The one stand-in message, with why it stands in. */
+function standInCommitMessageV1(
+  taskName: string,
+  reason: string,
+  operationId?: string
+): Extract<CommitMessageResultV1, { kind: "message" }> {
+  return {
+    kind: "message",
+    text: `chore: complete ${taskName} changes for publish`.slice(0, 72),
+    standInReason: reason.replace(/\s+/g, " ").trim().replace(/\.+$/, ""),
+    ...(operationId !== undefined ? { standInOperationId: operationId } : {}),
+  };
+}
+
+function composeCommitMessageV1(subject: string, body: string): string {
+  return body ? `${subject}\n\n${body}` : subject;
+}
+
+/** Why a metadata outcome that wrote no message wrote none. */
+function describeNoCommitMessageV1(outcome: TaskActionOutcomeV1): string {
+  if (outcome.kind === "cancelled") {
+    return "the request was cancelled";
+  }
+  if (outcome.kind === "questions") {
+    return QUESTION_INSTEAD_OF_MESSAGE_V1;
+  }
+  return describeTaskActionFailureV1(outcome);
+}
+
+function outcomeOperationIdV1(outcome: TaskActionOutcomeV1): string | undefined {
+  return (outcome as { correlation?: { operationId?: string } }).correlation?.operationId;
+}
+
+type CommitMessageRequestResultV1 =
+  | { kind: "written"; subject: string; body: string }
+  | { kind: "failed"; reason: string; operationId?: string }
+  | { kind: "questions"; outcome: Extract<TaskActionOutcomeV1, { kind: "questions" }> };
+
+/**
+ * Ask the Publish stage's model for a commit message about `files`, in this window. Shared by the
+ * local path and the handler that answers a viewer's request, so both write
+ * `runs/commit-metadata-<time>.json` the same way. Never throws.
+ */
+async function requestCommitMessageV1(args: {
+  repoRoot: string;
+  taskFolderUri: vscode.Uri;
+  workspaceUri: vscode.Uri;
+  taskName: string;
+  files: string[];
+  cancellationToken: vscode.CancellationToken;
+  parentOperationId?: OperationIdV1;
+  onOutcome?: (outcome: TaskActionOutcomeV1) => void;
+}): Promise<CommitMessageRequestResultV1> {
+  const { repoRoot, taskFolderUri, workspaceUri, taskName, files, cancellationToken } = args;
+  let diffError: string | undefined;
+  let operationId: string | undefined;
+  const failed = (reason: string): CommitMessageRequestResultV1 => ({
+    kind: "failed",
+    reason: diffError === undefined ? reason : `${reason} (the diff couldn't be read either: ${diffError})`,
+    ...(operationId !== undefined ? { operationId } : {}),
+  });
 
   let diffText = "";
   try {
     const diff = await runGitCommand(repoRoot, "diff", ["HEAD", "--no-color", "--", ...files]);
     diffText = diff.stdout;
-  } catch {
-    // diffText stays empty; message generation falls back to the deterministic subject below.
+  } catch (error) {
+    // diffText stays empty: the model is still asked, and a later failure names this one too.
+    diffError = getErrorMessage(error);
   }
 
   const commitMessageInstructions =
@@ -636,20 +792,20 @@ async function buildCommitMessage(
     "- For a trivial change, return the subject line alone.\n" +
     "Return only the commit message — no markdown fences, no commentary.\n\n";
 
-  const { modelId } = await resolveFreshModelForStage(taskFolderUri, "publish");
-  if (!modelId) return { kind: "message", text: fallback };
-
   try {
+    const { modelId } = await resolveFreshModelForStage(taskFolderUri, "publish");
+    if (!modelId) return failed("no model is set up for the Publish stage");
+
     const rootId = ensureWorkflowTaskFolderRootV1(taskFolderUri.fsPath);
     const verifiedBindingId = getVerifiedTaskBindingIdV1(rootId);
-    if (!verifiedBindingId) return { kind: "message", text: fallback };
+    if (!verifiedBindingId) return failed("this task's ownership couldn't be verified");
     // commitPushMetadata.v1 promotes into runs/ through createFileExclusive,
     // which never creates missing parents (see ensureTaskRunsDirectoryV1).
     // A task reaching Publish has effectively always run a stage that
     // created runs/ already, so this has never actually bitten here — but
     // the write has no business depending on that, and the same omission
     // did break Rename Task with AI outright.
-    if (!(await ensureTaskRunsDirectoryV1(rootId))) return { kind: "message", text: fallback };
+    if (!(await ensureTaskRunsDirectoryV1(rootId))) return failed("the task's runs/ folder couldn't be created");
 
     const chatIdentity = await readChatDocumentIdentityV1(taskFolderUri.fsPath, taskFolderUri.fsPath);
     const chatDocumentId = chatIdentity?.documentId ?? allocateHex128IdV1();
@@ -677,64 +833,176 @@ async function buildCommitMessage(
       // Opens a CHILD lease on this same task binding instead of
       // self-deadlocking against commitPush.v1's own held lease (see
       // commitPushRowV1.ts and TaskActionRequestV1.parentOperationId).
-      parentOperationId: coordinatorOperationId,
+      parentOperationId: args.parentOperationId,
     });
-    recordCommitMetadataDispatchProbeOutcomeV1(dispatchProbe, outcome);
+    args.onOutcome?.(outcome);
+    operationId = outcomeOperationIdV1(outcome);
 
-    if (outcome.kind === "completed") {
-      const fileStore = getWorkflowFileStoreV1();
-      const readResult = await fileStore.readFileBounded(targetLocator, 64 * 1024);
-      if (readResult.kind === "ok") {
-        const jsonText = readResult.value.bytes.toString("utf8");
-        const parsed = JSON.parse(jsonText) as { subject?: string; body?: string };
-        if (parsed.subject) {
-          const subject = parsed.subject.trim();
-          const body = parsed.body ? parsed.body.trim() : "";
-          return { kind: "message", text: body ? `${subject}\n\n${body}` : subject };
-        }
-      }
-    } else if (outcome.kind === "questions" && chatViewProvider) {
-      // Plan §6.1/§10.2 point 4: structured questions route to Chat With
-      // AI, never silently dropped, and this attempt ends here instead of
-      // falling back to a placeholder message the caller could commit
-      // without realizing clarification was needed. Answering/Resuming in
-      // Chat completes a linked replacement operation (resumeSemantics:
-      // "replacementOperation") and notifies the user to start a fresh
-      // Commit and Push, seeded with the resumed message, once it's ready.
-      const orchestrator = getProductionActionConversationOrchestratorV1();
-      const record = await orchestrator.getRecord({
-        operationId: outcome.correlation.operationId,
-        interactionId: outcome.interactionId,
-        taskBindingId: outcome.correlation.taskBindingId,
-        chatDocumentId: outcome.correlation.chatDocumentId,
-        sourceAttemptId: outcome.correlation.attemptId,
-      });
-      if (record) {
-        await chatViewProvider.askInteraction({
-          canonicalId: taskFolderUri.fsPath,
-          taskFolderPath: taskFolderUri.fsPath,
-          stage: record.stage,
-          taskName,
-          interactionId: record.interactionId,
-          operationId: record.correlation.operationId,
-          actionKey: record.correlation.actionKey,
-          sourceAttemptId: record.correlation.attemptId,
-          // safe: this call site only loads a record already known (via a
-          // "questions" outcome or an existing unresolved interaction) to
-          // carry posted questions — never invocationPending.
-          questions: record.questions!,
-          binding: {
-            taskBindingId: record.correlation.taskBindingId,
-            chatDocumentId: record.correlation.chatDocumentId,
-          },
-        });
-      }
-      return { kind: "questionsPosted", interactionId: outcome.interactionId, correlation: outcome.correlation };
+    if (outcome.kind === "questions") {
+      return { kind: "questions", outcome };
     }
-  } catch {
-    // Any failure resolving/parsing the coordinator result falls back to the deterministic subject below.
+    if (outcome.kind !== "completed") {
+      return failed(describeNoCommitMessageV1(outcome));
+    }
+    const readResult = await getWorkflowFileStoreV1().readFileBounded(targetLocator, 64 * 1024);
+    if (readResult.kind !== "ok") {
+      return failed(`the model's answer couldn't be read (${readResult.kind})`);
+    }
+    const parsed = JSON.parse(readResult.value.bytes.toString("utf8")) as { subject?: string; body?: string };
+    if (!parsed.subject) {
+      return failed("the model's answer couldn't be read (it has no subject)");
+    }
+    return { kind: "written", subject: parsed.subject.trim(), body: parsed.body ? parsed.body.trim() : "" };
+  } catch (error) {
+    return failed(getErrorMessage(error));
   }
-  return { kind: "message", text: fallback };
+}
+
+/**
+ * A viewer's commit message: the runner writes it, and this window keeps the confirmation, the
+ * commit and the push. Every way of not getting one is a stand-in with its reason.
+ */
+async function requestCommitMessageFromRunnerV1(
+  taskFolderUri: vscode.Uri,
+  taskName: string,
+  files: string[],
+  cancellationToken: vscode.CancellationToken
+): Promise<CommitMessageResultV1> {
+  const standIn = (reason: string): CommitMessageResultV1 => standInCommitMessageV1(taskName, reason);
+  if (files.length > MAX_RELAYED_COMMIT_MESSAGE_FILES_V1) {
+    return standIn("the change has too many files to send to the runner");
+  }
+  if (cancellationToken.isCancellationRequested) {
+    return standIn("the request was cancelled");
+  }
+  let listener: vscode.Disposable | undefined;
+  try {
+    const cancelled = new Promise<undefined>((resolve) => {
+      listener = cancellationToken.onCancellationRequested(() => resolve(undefined));
+    });
+    const forwarded = await Promise.race([
+      forwardToRunnerV1(WRITE_COMMIT_MESSAGE_COMMAND_V1, taskFolderUri.fsPath, { files }),
+      cancelled,
+    ]);
+    if (forwarded === undefined) {
+      return standIn("the request was cancelled");
+    }
+    if (!forwarded.ok) {
+      // Only a window with no forwarder yet fails without saying why.
+      const reason = forwarded.reason ?? "this window has no connection to the runner yet";
+      return standIn(
+        reason.includes("cannot be run through the relay")
+          ? "the runner refused the command (it may be running an older version)"
+          : `the runner didn't write it: ${reason}`
+      );
+    }
+    const result = (forwarded.result ?? {}) as { subject?: unknown; body?: unknown; reason?: unknown };
+    if (typeof result.reason === "string" && result.reason.trim().length > 0) {
+      return standIn(result.reason);
+    }
+    // An empty body is a subject-only message, which the model is asked to return for a trivial change.
+    const subject = typeof result.subject === "string" ? result.subject.trim() : "";
+    if (subject.length === 0 || subject.length > 72 || typeof result.body !== "string") {
+      return standIn("the runner's answer wasn't a usable commit message");
+    }
+    return { kind: "message", text: composeCommitMessageV1(subject, result.body.trim()) };
+  } catch (error) {
+    return standIn(`the runner couldn't be asked: ${getErrorMessage(error)}`);
+  } finally {
+    listener?.dispose();
+  }
+}
+
+/**
+ * The runner's side of a viewer's commit message request. It only writes the message: it never
+ * stages, commits or pushes. It takes no work admission of its own (the viewer's Commit & Push
+ * already holds the task's) and passes no `parentOperationId` (leases are per window, and this
+ * window doesn't know the viewer's operation).
+ *
+ * @internal exported for testing
+ */
+export async function writeCommitMessageForViewerV1(
+  inventory: TaskInventory,
+  arg: { canonicalId?: string; taskFolderPath?: string; files?: unknown } | undefined
+): Promise<{ subject: string; body: string } | { reason: string }> {
+  assertLegacyAiRouteAllowedV0("commitPushMetadata.v1");
+  try {
+    if (!arg?.taskFolderPath) {
+      return { reason: "the request named no task" };
+    }
+    const resolvedTask = await resolveTaskContext(
+      inventory,
+      { canonicalId: arg.canonicalId, taskFolderPath: arg.taskFolderPath },
+      { allowPaused: true }
+    );
+    if (!resolvedTask) {
+      return { reason: "the runner doesn't know this task" };
+    }
+    const repoRoot = await resolveGitRepo(resolvedTask.taskFolderPath);
+    if (!repoRoot) {
+      return { reason: "the runner found no git repository for this task" };
+    }
+    const sent = Array.isArray(arg.files) ? arg.files.filter((f): f is string => typeof f === "string") : [];
+    const files = stripSensitiveTaskFiles(sent, repoRoot, resolvedTask.taskFolderPath);
+    // With no paths, `git diff HEAD --` would cover the whole tree.
+    if (files.length === 0) {
+      return { reason: "no files were sent to write a message about" };
+    }
+    const taskFolderUri = vscode.Uri.file(resolvedTask.taskFolderPath);
+    const taskName = await resolveTaskTitle(taskFolderUri, resolvedTask.folderName, resolvedTask.progress);
+    const cancellation = new vscode.CancellationTokenSource();
+    try {
+      const requested = await requestCommitMessageV1({
+        repoRoot,
+        taskFolderUri,
+        workspaceUri: resolvedTask.workspaceFolder ?? taskFolderUri,
+        taskName,
+        files,
+        cancellationToken: cancellation.token,
+      });
+      if (requested.kind === "written") {
+        return { subject: requested.subject, body: requested.body };
+      }
+      if (requested.kind === "failed") {
+        return { reason: requested.reason };
+      }
+      // Nobody can answer a question asked here: settle it rather than leave it open.
+      const { correlation, interactionId } = requested.outcome;
+      await getProductionActionConversationOrchestratorV1().cancel({
+        operationId: correlation.operationId,
+        interactionId,
+        taskBindingId: correlation.taskBindingId,
+        chatDocumentId: correlation.chatDocumentId,
+        sourceAttemptId: correlation.attemptId,
+      });
+      return { reason: QUESTION_INSTEAD_OF_MESSAGE_V1 };
+    } finally {
+      cancellation.dispose();
+    }
+  } catch (error) {
+    return { reason: getErrorMessage(error) };
+  }
+}
+
+/** Put a stand-in's reason in the task's run log. A failed write never stops the commit. */
+async function logCommitMessageStandInV1(
+  taskFolderUri: vscode.Uri,
+  result: Extract<CommitMessageResultV1, { kind: "message" }>
+): Promise<void> {
+  try {
+    await writeRunLog(
+      taskFolderUri,
+      "commit-message",
+      "publish",
+      "# Commit message stand-in\n\n" +
+        `Reason: ${result.standInReason}\n` +
+        `Window role: ${resolveEnsembleHostRoleV1()}\n\n` +
+        `Stand-in message:\n\n${result.text}\n`,
+      result.standInOperationId !== undefined ? { operationId: result.standInOperationId } : undefined
+    );
+  } catch (error) {
+    console.warn("Could not write the commit message stand-in log", error);
+  }
 }
 
 /**
@@ -759,13 +1027,12 @@ async function resumeCommitMessage(
   /** See `buildCommitMessage`'s matching param — this function's own CHILD `commitPushMetadata.v1` resume outcome. */
   dispatchProbe?: { coordinatorOutcome?: TaskActionOutcomeV1 }
 ): Promise<CommitMessageResultV1> {
-  const fallback = `chore: complete ${taskName} changes for publish`.slice(0, 72);
   const { ref, resumeIdempotencyId, onSettled } = resumeInteraction;
 
   const model = await resolveFreshModelForStage(taskFolderUri, "publish");
   if (!model.modelId) {
     onSettled({ ok: false, reason: "no model is configured for publish stage" });
-    return { kind: "message", text: fallback };
+    return standInCommitMessageV1(taskName, "no model is set up for the Publish stage");
   }
   const modelId = model.modelId;
   const coordinator = createProductionTaskActionCoordinatorV1({
@@ -840,7 +1107,11 @@ async function resumeCommitMessage(
     onSettled({ ok: false, reason: `Resume did not settle the interaction: ${describeResumeNotSettledV1(outcome)}` });
     return outcome.kind === "questions"
       ? { kind: "questionsPosted", interactionId: outcome.interactionId, correlation: outcome.correlation }
-      : { kind: "message", text: fallback };
+      : standInCommitMessageV1(
+          taskName,
+          `the saved question couldn't be resumed: ${describeResumeNotSettledV1(outcome)}`,
+          outcomeOperationIdV1(outcome)
+        );
   }
   onSettled({ ok: true, settlement });
 
@@ -848,6 +1119,7 @@ async function resumeCommitMessage(
     return { kind: "questionsPosted", interactionId: outcome.interactionId, correlation: outcome.correlation };
   }
 
+  let unreadable = "";
   if (outcome.kind === "completed" && after.kind === "ok") {
     try {
       const snapshot = JSON.parse(after.record.inputSnapshot.canonicalJson) as {
@@ -862,17 +1134,22 @@ async function resumeCommitMessage(
             body?: string;
           };
           if (parsed.subject) {
-            const subject = parsed.subject.trim();
-            const body = parsed.body ? parsed.body.trim() : "";
-            return { kind: "message", text: body ? `${subject}\n\n${body}` : subject };
+            return {
+              kind: "message",
+              text: composeCommitMessageV1(parsed.subject.trim(), parsed.body ? parsed.body.trim() : ""),
+            };
           }
         }
       }
-    } catch {
-      // Falls through to the deterministic fallback below.
+    } catch (error) {
+      unreadable = `: ${getErrorMessage(error)}`;
     }
   }
-  return { kind: "message", text: fallback };
+  return standInCommitMessageV1(
+    taskName,
+    outcome.kind === "completed" ? `the model's answer couldn't be read${unreadable}` : describeNoCommitMessageV1(outcome),
+    outcomeOperationIdV1(outcome)
+  );
 }
 
 /**
@@ -1419,7 +1696,8 @@ async function resolveTaskTitle(
     const taskBytes = await vscode.workspace.fs.readFile(taskFileUri);
     const taskContent = new TextDecoder().decode(taskBytes);
     const h1 = extractFirstH1(taskContent);
-    if (h1 && !TASK_DESCRIPTION_PLACEHOLDER.test(h1)) {
+    // The template's own headings name no task.
+    if (h1 && !TASK_DESCRIPTION_PLACEHOLDER.test(h1) && !/^task( description)?$/i.test(h1.trim())) {
       return h1;
     }
   } catch {
@@ -4356,5 +4634,11 @@ export function registerCommitAndPushTaskCommand(
     (arg?: CommitAndPushTaskArg) =>
       completeCommitAndPushTask(inventory, arg, currentTaskStore, context, chatViewProvider)
   );
-  context.subscriptions.push(disposable, inlineDisposable, completeDisposable);
+  // Relay only: deliberately in neither package.json nor the "Run on Runner" picker.
+  const writeMessageDisposable = vscode.commands.registerCommand(
+    WRITE_COMMIT_MESSAGE_COMMAND_V1,
+    (arg?: { canonicalId?: string; taskFolderPath?: string; files?: unknown }) =>
+      writeCommitMessageForViewerV1(inventory, arg)
+  );
+  context.subscriptions.push(disposable, inlineDisposable, completeDisposable, writeMessageDisposable);
 }

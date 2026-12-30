@@ -6,7 +6,12 @@ import * as path from "node:path";
 import { describe, it } from "node:test";
 import * as vscode from "vscode";
 
-import { getPlanRevisionV1, normalizeChecklistItemTextV1 } from "../utils/implementationChecklist";
+import {
+  getPlanRevisionV1,
+  listOpenOwnerHandOffsV1,
+  normalizeChecklistItemTextV1,
+} from "../utils/implementationChecklist";
+import { findMetHandOffsV1 } from "../utils/metHandOffsV1";
 import { loadMoveOnSummaryV1 } from "../utils/moveOnSummaryLoaderV1";
 import { buildMoveOnSummaryV1, classifyRoundItemNoteV1, stripMoveOnSummaryV1 } from "../utils/moveOnSummaryV1";
 import { safeRemoveDir } from "./testFsUtils";
@@ -45,7 +50,8 @@ void describe("the move-on summary", () => {
     assert.match(summary, /- Built but not checked \(1\): "Build part 25\."/);
     assert.match(summary, /- Owner hand-offs \(6\): "Check hand-off 0 on your machine\."/);
     assert.match(summary, /Why moving on is still right: both reviews are clean/);
-    assert.match(summary, /Who closes the gap: .*you, after install: 6 checks/);
+    // These checks don't mention the install, so the card makes no install claim.
+    assert.match(summary, /Who closes the gap: .*; you: 6 checks;/);
     assert.match(summary, /If the gap is real: /);
   });
 
@@ -79,6 +85,82 @@ void describe("the move-on summary", () => {
     assert.equal(full.split("\n").length, 1);
     assert.match(full, /All 32 of 32 plan items are settled and the review was given every changed file in full/);
     assert.doesNotMatch(buildMoveOnSummaryV1(facts) ?? "", /review was given/);
+  });
+
+  const f8 = (name: string): string =>
+    fs.readFileSync(path.join(process.cwd(), "src", "test", "fixtures", "f8-2026-12-30", name), "utf8");
+  const PARTIAL = "given 3 of 39 changed files in full; 36 more were listed for it to open itself";
+  const factsFor = (name: "f7" | "ai2") => {
+    const planOfRecord = f8(`${name}-plan-final.md`).replace(/\r\n/g, "\n");
+    const planRevision = getPlanRevisionV1(planOfRecord);
+    return {
+      planOfRecord,
+      itemEvidence: [...planOfRecord.matchAll(/^- \[x\] (.+)$/gm)].map((match) => ({
+        planRevision,
+        itemKey: normalizeChecklistItemTextV1(match[1]!),
+        verifications: [{}],
+      })),
+      metHandOffs: findMetHandOffsV1(listOpenOwnerHandOffsV1(planOfRecord), f8(`${name}-publish-review.md`)),
+      recommended: true,
+      why,
+    };
+  };
+
+  void it("f7's card lists four owner checks and says the full check run passed", () => {
+    const summary = buildMoveOnSummaryV1({ ...factsFor("f7"), coverage: PARTIAL }) ?? "";
+    assert.match(summary, /\(5 open, of which 5 are owner hand-offs, 1 of them already met\)\./);
+    assert.match(summary, /- Owner hand-offs \(4\): "\*\*An edit after a pass is never skipped/);
+    assert.doesNotMatch(/- Owner hand-offs.*$/m.exec(summary)![0], /full check run/);
+    assert.match(
+      summary,
+      /\nAlready met: "The full check run passed" \(see Commands that ran in publish-review\.md\)\./
+    );
+    assert.match(summary, /Who closes the gap: you: 4 checks, 3 of them after install;/);
+    assert.match(summary, /a hand-off check may fail;/);
+    assert.doesNotMatch(summary, /may fail after install/);
+    assert.equal(stripMoveOnSummaryV1(`${summary}\n\nThe card.`), "The card.");
+  });
+
+  void it("ai2's card lists four owner checks, all after install", () => {
+    const summary = buildMoveOnSummaryV1({ ...factsFor("ai2"), coverage: PARTIAL }) ?? "";
+    assert.match(summary, /- Owner hand-offs \(4\): /);
+    assert.match(summary, /you, after install: 4 checks/);
+    assert.match(summary, /a hand-off check may fail after install/);
+  });
+
+  void it("f7 with full coverage is one line with four to check and one met", () => {
+    const facts = { ...factsFor("f7"), coverage: "full" };
+    const summary = buildMoveOnSummaryV1(facts) ?? "";
+    assert.equal(summary.split("\n").length, 1, summary);
+    assert.match(summary, /\(4 owner hand-offs still to check, 1 already met\)\.$/);
+    assert.equal(stripMoveOnSummaryV1(`${summary}\n\nThe card.`), "The card.");
+
+    const allMet = `${summary.split(" (")[0]} (1 owner hand-off already met).`;
+    assert.equal(stripMoveOnSummaryV1(`${allMet}\n\nThe card.`), "The card.");
+    assert.match(
+      buildMoveOnSummaryV1({ ...facts, metHandOffs: [] }) ?? "",
+      /\(5 owner hand-offs still to check\)\.$/
+    );
+  });
+
+  void it("loads the met checks from publish-review.md at Publish only", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-move-on-met-"));
+    fs.writeFileSync(path.join(dir, "plan-final.md"), f8("f7-plan-final.md"), "utf8");
+    fs.writeFileSync(path.join(dir, "publish-review.md"), f8("f7-publish-review.md"), "utf8");
+    const target = vscode.workspace.fs as unknown as Record<string, unknown>;
+    const readFile = target.readFile;
+    target.readFile = (uri: vscode.Uri): Promise<Uint8Array> => fs.promises.readFile(uri.fsPath);
+    const load = async (stage: "publish" | "impl-low-review"): Promise<string> =>
+      (await loadMoveOnSummaryV1(vscode.Uri.file(dir), { recommended: true, why, stage })) ?? "";
+    try {
+      assert.match(await load("publish"), /Already met: "The full check run passed"/);
+      assert.doesNotMatch(await load("impl-low-review"), /already met|Already met/);
+      fs.rmSync(path.join(dir, "publish-review.md"));
+      assert.doesNotMatch(await load("publish"), /already met|Already met/);
+    } finally {
+      target.readFile = readFile;
+      safeRemoveDir(dir);
+    }
   });
 
   void it("still strips a one-line summary older cards contain", () => {

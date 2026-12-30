@@ -46,7 +46,14 @@ export const RELAYABLE_COMMAND_IDS_V1: ReadonlySet<string> = new Set([
   "vs-code-ai-helper.reconcilePlanChecklistConfirmed",
   // A Global Assistant message. It belongs to no task, and the runner only ever answers it.
   "vs-code-ai-helper.globalAssistantSend",
+  // Only writes a commit message: a viewer's Commit & Push confirms, commits and pushes itself.
+  "vs-code-ai-helper.writeCommitMessage",
 ]);
+
+export const WRITE_COMMIT_MESSAGE_COMMAND_V1 = "vs-code-ai-helper.writeCommitMessage";
+/** The most changed files a commit message request carries. A longer list is refused whole, never cut. */
+export const MAX_RELAYED_COMMIT_MESSAGE_FILES_V1 = 500;
+const MAX_RELAYED_PATH_LENGTH_V1 = 1024;
 
 export const GLOBAL_ASSISTANT_SEND_COMMAND_V1 = "vs-code-ai-helper.globalAssistantSend";
 
@@ -67,6 +74,12 @@ export function planRelayedInvocationV1(
   const decoded = decodeRelayedCommandArgV1(commandId, arg);
   if (isTasklessRelayCommandV1(commandId)) {
     return { commandArg: { ...decoded, relayed: true } };
+  }
+  // The viewer is mid Commit & Push: writing its message must not move the runner's current task.
+  if (commandId === WRITE_COMMIT_MESSAGE_COMMAND_V1) {
+    return taskFolderPath !== undefined
+      ? { commandArg: { ...decoded, taskFolderPath, canonicalId: taskFolderPath } }
+      : {};
   }
   return taskFolderPath !== undefined
     ? { currentTask: taskFolderPath, commandArg: { ...decoded, taskFolderPath, canonicalId: taskFolderPath } }
@@ -111,6 +124,13 @@ export function decodeRelayedCommandArgV1(commandId: string, arg: unknown): Reco
   if (commandId === GLOBAL_ASSISTANT_SEND_COMMAND_V1) {
     return typeof record.message === "string" && record.message.length > 0 ? { message: record.message } : {};
   }
+  if (commandId === WRITE_COMMIT_MESSAGE_COMMAND_V1) {
+    const files = record.files;
+    if (!Array.isArray(files) || files.length > MAX_RELAYED_COMMIT_MESSAGE_FILES_V1) {
+      return {};
+    }
+    return { files: files.filter(isRelayablePathV1) };
+  }
   if (commandId !== "vs-code-ai-helper.chatWithStage") {
     return {};
   }
@@ -130,6 +150,21 @@ export function decodeRelayedCommandArgV1(commandId: string, arg: unknown): Reco
     decoded.sendId = record.sendId;
   }
   return decoded;
+}
+
+/**
+ * A repo-relative file path that is safe to hand to git as a pathspec: never absolute, never an
+ * option or pathspec magic, never one that leaves the repository or covers the whole tree.
+ */
+function isRelayablePathV1(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_RELAYED_PATH_LENGTH_V1) {
+    return false;
+  }
+  if (/^[-:/\\]/.test(value) || /^[A-Za-z]:/.test(value) || value.includes("*")) {
+    return false;
+  }
+  const segments = value.split(/[/\\]/);
+  return !segments.includes("..") && segments.some((segment) => segment !== "" && segment !== ".");
 }
 
 /**
@@ -164,6 +199,10 @@ export const VIEWER_DECISION_EFFECT_COMMANDS_V1: ReadonlySet<string> = new Set([
 export interface ViewerForwardResultV1 {
   readonly ok: boolean;
   readonly indeterminate?: boolean;
+  /** What the relayed command returned on the runner. */
+  readonly result?: unknown;
+  /** Why it did not run or finish, when known. */
+  readonly reason?: string;
 }
 
 export type ViewerCommandForwarderV1 = (

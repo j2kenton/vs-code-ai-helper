@@ -156,6 +156,50 @@ void describe("viewerForwardingV1", () => {
     }
   });
 
+  void it("the commit message command is relayable, carries only safe files and leaves the runner's task alone", () => {
+    const write = "vs-code-ai-helper.writeCommitMessage";
+    assert.ok(RELAYABLE_COMMAND_IDS_V1.has(write));
+    assert.equal(RELAYABLE_COMMAND_IDS_V1.has("vs-code-ai-helper.commitAndPushTask"), false);
+    assert.deepEqual(
+      decodeRelayedCommandArgV1(write, {
+        files: [
+          "src/a.ts",
+          "src/[...slug].tsx",
+          "",
+          ".",
+          "./",
+          "./.",
+          "*.ts",
+          "src/*",
+          "/etc/passwd",
+          "C:\\secrets",
+          "\\\\server\\share",
+          "../outside",
+          "src/../../outside",
+          "-n",
+          ":(top)",
+          "a".repeat(1025),
+          7,
+        ],
+        automationDispatch: true,
+      }),
+      { files: ["src/a.ts", "src/[...slug].tsx"] }
+    );
+    // An over-long list is dropped whole, never shortened.
+    assert.deepEqual(decodeRelayedCommandArgV1(write, { files: new Array<string>(501).fill("src/a.ts") }), {});
+    assert.equal(
+      (decodeRelayedCommandArgV1(write, { files: new Array<string>(500).fill("src/a.ts") }).files as string[]).length,
+      500
+    );
+    const planned = planRelayedInvocationV1(write, "/w/.ensemble/t1", { files: ["src/a.ts"] });
+    assert.equal(planned.currentTask, undefined, "the runner's current task must not change");
+    assert.deepEqual(planned.commandArg, {
+      files: ["src/a.ts"],
+      taskFolderPath: "/w/.ensemble/t1",
+      canonicalId: "/w/.ensemble/t1",
+    });
+  });
+
   void it("Commit & Push is not relayable, and its decision effect runs where the user is", () => {
     assert.equal(RELAYABLE_COMMAND_IDS_V1.has("vs-code-ai-helper.commitAndPushTask"), false);
     assert.equal(VIEWER_DECISION_EFFECT_COMMANDS_V1.has("vs-code-ai-helper.commitAndPushTask"), true);

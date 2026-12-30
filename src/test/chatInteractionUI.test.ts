@@ -400,6 +400,14 @@ void describe("Chat With AI — Confirm runs the resumed round outside the chat 
 });
 
 void describe("Chat With AI — structured Answer/Resume/Cancel controls", () => {
+  void it("keeps the line breaks of a question card's text", () => {
+    const provider = new ChatViewProvider(makeMemento());
+    const fake = makeFakeWebviewView();
+    provider.resolveWebviewView(fake.view);
+    // Open and answered cards share this class.
+    assert.match(fake.view.webview.html, /\.interaction-prompt \{[^}]*white-space: pre-wrap;[^}]*\}/);
+  });
+
   void it("askInteraction posts an unresolved interaction visible in the webview's rendered state", async () => {
     const folder = makeFolder();
     const provider = new ChatViewProvider(makeMemento());

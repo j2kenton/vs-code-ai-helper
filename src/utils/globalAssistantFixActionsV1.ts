@@ -12,6 +12,8 @@ import {
   isProviderSelectionConfigured,
   setModelSettings,
 } from "../config/settings";
+import { normalizeQualifiedModelId } from "../runners/providers";
+import { backupModelsForStage } from "../runners/runnerRegistry";
 import { isRunnerHostV1 } from "../state/hostRoleV1";
 import type { TaskWithProgress } from "../state/taskInventory";
 import { AI_MODEL_STAGES, STAGE_DISPLAY_NAMES, type TaskStage } from "../types/taskProgress";
@@ -126,6 +128,15 @@ async function startRunV1(
     taskFolderPath: task.taskFolderPath,
     resumesTask: plan.paused,
     ...(waitMs !== undefined ? { waitMs } : {}),
+    // Only the chain's first model can be taken over from; a reported backup is already the takeover.
+    mayFallBack: (modelId) => {
+      const { primary } = resolveEffectiveStageChainV1(plan.modelsStage);
+      return (
+        primary !== undefined &&
+        normalizeQualifiedModelId(modelId) === normalizeQualifiedModelId(primary) &&
+        backupModelsForStage(plan.modelsStage, modelId).length > 0
+      );
+    },
     run: () => vscode.commands.executeCommand(plan.command, { taskFolderPath: task.taskFolderPath }),
   });
   const cardStillOpen =

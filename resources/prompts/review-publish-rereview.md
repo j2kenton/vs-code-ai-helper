@@ -19,6 +19,12 @@ Readiness: N/10
 
 Owner hand-offs: an excluded five-element owner check (What/Why/How/Failure/Priority), or an item marked `Verified by Publish Checks`, is an intentional hand-off. If it is still pending, list it in the verdict as owed by the owner; do not file a blocker just because installation or Publish Checks has not happened yet. This exception applies only to those owner hand-offs. An exclusion that hides unfinished round work remains a completion blocker.
 
+When a pending hand-off is already proven by evidence the owner can open, list it in a marked block in your review, one line per check, with its title copied from the plan and the evidence named (commands in backticks, exactly as under 'Commands that ran'; or a file in the task folder or workspace). Include the block even when none is proven, with nothing between the markers. It changes no score or blocker rule.
+
+<!-- hand-offs-met:start -->
+- <title of the check> — <evidence>
+<!-- hand-offs-met:end -->
+
 The final response must be the review itself and begin with the required `Readiness: N/10` line; do not return a summary of the investigation instead of the review.
 
 Then structure your review as:

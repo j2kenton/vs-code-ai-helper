@@ -2076,8 +2076,8 @@ export function listPlanItemKeysWithUnchangedBlocksV1(priorPlan: string, nextPla
  */
 function itemsInLatestRendering(
   content: string
-): { text: string; checked: boolean; excluded: boolean; nested: boolean; section: string }[] {
-  const items: { text: string; checked: boolean; excluded: boolean; nested: boolean; section: string }[] = [];
+): { text: string; checked: boolean; excluded: boolean; nested: boolean; section: string; details: string[] }[] {
+  const items: { text: string; checked: boolean; excluded: boolean; nested: boolean; section: string; details: string[] }[] = [];
   /** The nearest preceding markdown heading — what area of the plan an item sits under. */
   let section = "";
   // Scoped to the latest rendering, then cut at a run summary's `## Files
@@ -2128,6 +2128,7 @@ function itemsInLatestRendering(
         excluded: isExcludedChecklistItemText(text),
         nested: indent > 0,
         section,
+        details: [],
       });
       continue;
     }
@@ -2138,6 +2139,9 @@ function itemsInLatestRendering(
     if (lineIndent === 0) {
       block = [];
       continue;
+    }
+    if (block.length > 0) {
+      items[block[0]!.index]!.details.push(line.text.trim());
     }
     if (isExcludedContinuationLineV1(line.text)) {
       for (let b = block.length - 1; b >= 0; b--) {
@@ -2239,6 +2243,27 @@ export function listOpenOwnerHandOffTextsV1(planOfRecord: string): string[] {
   return itemsInLatestRendering(planOfRecord)
     .filter((item) => !item.nested && item.excluded && !item.checked)
     .map((item) => unescapeChecklistItemTextV1(item.text).replace(/\s*<!-- ensemble:excluded -->\s*/g, " ").trim());
+}
+
+/** An open owner hand-off with what the plan says around it. */
+export interface OpenOwnerHandOffV1 {
+  /** As `listOpenOwnerHandOffTextsV1` returns it. */
+  readonly text: string;
+  /** The nearest heading above the item. */
+  readonly heading: string;
+  /** The item's indented lines, trimmed. */
+  readonly details: readonly string[];
+}
+
+/** The open owner hand-offs, in plan order, each with its heading and indented lines. */
+export function listOpenOwnerHandOffsV1(planOfRecord: string): OpenOwnerHandOffV1[] {
+  return itemsInLatestRendering(planOfRecord)
+    .filter((item) => !item.nested && item.excluded && !item.checked)
+    .map((item) => ({
+      text: unescapeChecklistItemTextV1(item.text).replace(/\s*<!-- ensemble:excluded -->\s*/g, " ").trim(),
+      heading: item.section,
+      details: item.details,
+    }));
 }
 
 /** Excluded top-level items whose box is still unticked: waiting on a person, not unbuilt work. */
