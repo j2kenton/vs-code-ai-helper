@@ -34,12 +34,13 @@ async function withRepo(run: (fixture: Fixture) => Promise<void>): Promise<void>
   try {
     const write = (name: string, content: string): void => fs.writeFileSync(path.join(root, name), content, "utf8");
     const commit = (message: string): void => {
-      git(root, "add -A -- . ':!.ensemble'");
+      // Double quotes: cmd.exe on Windows passes single quotes on to git.
+      git(root, 'add -A -- . ":!.ensemble"');
       git(root, `commit --allow-empty -m ${message}`);
     };
     git(root, "init");
-    git(root, "config user.name 'Test User'");
-    git(root, "config user.email 'test@example.com'");
+    git(root, 'config user.name "Test User"');
+    git(root, 'config user.email "test@example.com"');
     write("a.ts", "a\n");
     write("b.ts", "b\n");
     commit("init");
