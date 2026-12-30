@@ -499,13 +499,24 @@ function reportedPathKeyV1(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
 }
 
+/** The folders and the non-folder names a report gave alongside its paths. */
+interface ReportedFolderNamesV1 {
+  /** Folders written with their final `/`. */
+  readonly folders?: readonly string[];
+  /** Paths named only in a description: matched as files, never tried as folders. */
+  readonly fileOnly?: readonly string[];
+}
+
 /**
  * The snapshot keys the reported names stand for: the exact path first, else a
- * name with no `/` when exactly one changed file has it.
+ * name with no `/` when exactly one changed file has it, else (a path with a `/`
+ * that is no changed file) every changed file inside that folder. A folder
+ * matches by whole path segments.
  */
 function matchReportedToSnapshotV1(
   snapshotFiles: readonly string[],
-  reportedFiles: readonly string[]
+  reportedFiles: readonly string[],
+  names: ReportedFolderNamesV1 = {}
 ): Set<string> {
   const keys = new Set(snapshotFiles.map(reportedPathKeyV1));
   const byName = new Map<string, string[]>();
@@ -514,16 +525,29 @@ function matchReportedToSnapshotV1(
     byName.set(name, [...(byName.get(name) ?? []), key]);
   }
   const matched = new Set<string>();
+  const addFolder = (folderKey: string): void => {
+    for (const key of keys) {
+      if (key.startsWith(`${folderKey}/`)) {
+        matched.add(key);
+      }
+    }
+  };
+  const fileOnly = new Set((names.fileOnly ?? []).map(reportedPathKeyV1));
   for (const reported of reportedFiles) {
     const key = reportedPathKeyV1(reported);
     if (keys.has(key)) {
       matched.add(key);
-      continue;
+    } else if (!key.includes("/")) {
+      const named = byName.get(key);
+      if (named?.length === 1) {
+        matched.add(named[0]!);
+      }
+    } else if (!fileOnly.has(key)) {
+      addFolder(key);
     }
-    const named = key.includes("/") ? undefined : byName.get(key);
-    if (named?.length === 1) {
-      matched.add(named[0]!);
-    }
+  }
+  for (const folder of names.folders ?? []) {
+    addFolder(reportedPathKeyV1(folder));
   }
   return matched;
 }
@@ -555,6 +579,10 @@ export interface ReportedFilesChangedV1 {
   readonly laterPaths?: string[];
   /** The bold or italic labels that bullets started with instead of a path. */
   readonly labels?: string[];
+  /** Folders the report named (written with a final `/`): every changed file inside one is claimed. */
+  readonly folders?: string[];
+  /** Members of `laterPaths` named only in a description, which are never tried as folders. */
+  readonly fileOnlyPaths?: string[];
 }
 
 /** Options for {@link parseReportedFilesChangedV1}. */
@@ -623,6 +651,50 @@ function relativizeAgainstRootV1(absolute: string, workspaceRoot: string | undef
     : { reject: "the path does not resolve to a file inside the workspace" };
 }
 
+/** `.`, `./` or the workspace root's own absolute path. */
+function isWorkspaceRootDestinationV1(destination: string, workspaceRoot: string | undefined): boolean {
+  const trimmed = (value: string): string => normalizeWindowsDriveForCompareV1(value).replace(/(?!^)\/+$/, "");
+  const target = trimmed(destination);
+  if (target === "." || /^(?:\.\/)+\.?$/.test(target)) {
+    return true;
+  }
+  if (!workspaceRoot) {
+    return false;
+  }
+  const root = trimmed(workspaceRoot);
+  return /^[A-Za-z]:/.test(root) ? target.toLowerCase() === root.toLowerCase() : target === root;
+}
+
+/** A name written with a final `/` is a folder. */
+function isFolderTokenV1(token: string): boolean {
+  return /[\\/]$/.test(token) && !/[\s()[\]{}<>*]/.test(token);
+}
+
+/** A bullet that says what did not change names no folder. */
+const NEGATED_ENTRY_V1 = /^(?:\*\*|__|\*|_)?(?:no|none|nothing|not)(?![\w/.-])/i;
+
+/**
+ * The backticked names that follow a bullet's leading path before its
+ * description begins: only commas, "and" and short parenthesized notes may sit
+ * between them.
+ */
+function namesBeforeDescriptionV1(entry: string): string[] {
+  const lead = /^`[^`]+`/.exec(entry)?.[0] ?? LEADING_EMPHASIS_V1.exec(entry)?.[0] ?? /^\S+/.exec(entry)?.[0] ?? "";
+  const names: string[] = [];
+  if (lead.endsWith(":") || /:(?:\*\*|__|\*|_)$/.test(lead)) {
+    return names;
+  }
+  let rest = entry.slice(lead.length);
+  const step = /^(?:\s*(?:,|&|\+|\band\b)|\s*\([^()]*\)|\s*`([^`]+)`)/;
+  for (let found = step.exec(rest); found !== null; found = step.exec(rest)) {
+    if (found[1] !== undefined) {
+      names.push(found[1]);
+    }
+    rest = rest.slice(found[0].length);
+  }
+  return names;
+}
+
 /**
  * Turn one destination (already unquoted) into the repository-relative
  * identity, or a refusal. `decode` is true for Markdown link and `file://`
@@ -668,6 +740,9 @@ function resolveReportedDestinationV1(
     return stripped;
   }
   destination = stripped;
+  if (isWorkspaceRootDestinationV1(destination, options.workspaceRoot)) {
+    return { reject: "it names the workspace root, which never counts as a folder" };
+  }
   if (decode) {
     try {
       destination = decodeURIComponent(destination);
@@ -749,13 +824,6 @@ const LEADING_EMPHASIS_V1 = /^(\*\*|__|\*|_)(?=\S)(.*?\S)\1(?=$|[\s:;,)—–-]|
 function looksLikeFilePathV1(token: string): boolean {
   const bare = token.replace(/(?:#L\d+.*|(?::\d+){1,2})$/, "");
   return !/[\s()[\]{}<>*]/.test(bare) && (bare.includes("/") || /\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*$/.test(bare));
-}
-
-/** Every backticked file-like token in a bullet. */
-function backtickedPathTokensV1(entry: string): string[] {
-  return [...entry.matchAll(/`([^`]+)`/g)]
-    .map((match) => match[1]!)
-    .filter((token) => !token.endsWith("/") && looksLikeFilePathV1(token));
 }
 
 /** Split a `## Files Changed` bullet into its leading destination token. */
@@ -871,6 +939,9 @@ export function parseReportedFilesChangedV1(
   let entryCount = 0;
   const later: string[] = [];
   const labels: string[] = [];
+  const folders: string[] = [];
+  const folderEligible: string[] = [];
+  const descriptionOnly: string[] = [];
   for (let i = heading.line + 1; i < next; i++) {
     const line = lines[i];
     if (!line || line.fenced) {
@@ -895,23 +966,54 @@ export function parseReportedFilesChangedV1(
       rejected.push({ entry: parsed.token, reason: parsed.reason });
       continue;
     }
+    const leadingFolder = parsed.kind === "path" && isFolderTokenV1(parsed.candidate);
+    // A bullet led by a label or an ordinary word names its folders anywhere in
+    // it; one led by a path only before its description begins.
+    const wordLed =
+      parsed.kind === "label" ||
+      (!/^[`[]/.test(entry) && !leadingFolder && !looksLikeFilePathV1(parsed.candidate));
+    const negated = wordLed && NEGATED_ENTRY_V1.test(entry);
+    const beforeDescription = wordLed ? undefined : new Set(namesBeforeDescriptionV1(entry));
     let usable = 0;
+    let rootReason: string | undefined;
     if (!entry.startsWith("[")) {
-      for (const token of backtickedPathTokensV1(entry)) {
+      const leadingToken = /^`([^`]+)`/.exec(entry)?.[1];
+      for (const match of entry.matchAll(/`([^`]+)`/g)) {
+        const token = match[1]!;
+        const isFolder = isFolderTokenV1(token);
+        if (!isFolder && !looksLikeFilePathV1(token)) {
+          continue;
+        }
+        const counts = !negated && (beforeDescription === undefined || token === leadingToken || beforeDescription.has(token));
+        if (isFolder && !counts) {
+          continue;
+        }
         const other = resolveReportedDestinationV1(token, {
           decode: false,
           workspaceRoot: expectations.workspaceRoot,
         });
-        if (!("reject" in other)) {
-          usable += 1;
+        if ("reject" in other) {
+          if (counts && isWorkspaceRootDestinationV1(token, expectations.workspaceRoot)) {
+            rootReason = other.reject;
+          }
+          continue;
+        }
+        usable += 1;
+        if (isFolder) {
+          folders.push(other.path);
+        } else {
           later.push(other.path);
+          (counts ? folderEligible : descriptionOnly).push(other.path);
         }
       }
     }
     if (parsed.kind === "label") {
       labels.push(parsed.token);
       if (usable === 0) {
-        rejected.push({ entry: parsed.token, reason: "a label, with no file path the report could be matched by" });
+        rejected.push({
+          entry: parsed.token,
+          reason: rootReason ?? "a label, with no file path the report could be matched by",
+        });
       }
       continue;
     }
@@ -921,25 +1023,33 @@ export function parseReportedFilesChangedV1(
     });
     if ("reject" in resolved) {
       rejected.push({ entry: parsed.token, reason: resolved.reject });
+    } else if (leadingFolder) {
+      folders.push(resolved.path);
     } else {
       paths.push(resolved.path);
     }
   }
-  const seen = new Set(paths.map(reportedPathKeyV1));
-  const laterPaths = later.filter((path) => {
-    const key = reportedPathKeyV1(path);
-    if (seen.has(key)) {
-      return false;
-    }
-    seen.add(key);
-    return true;
-  });
+  const unique = (list: readonly string[], seen: Set<string>): string[] =>
+    list.filter((path) => {
+      const key = reportedPathKeyV1(path);
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+  const laterPaths = unique(later, new Set(paths.map(reportedPathKeyV1)));
+  const namedFolders = unique(folders, new Set());
+  const eligibleKeys = new Set([...paths, ...folderEligible].map(reportedPathKeyV1));
+  const fileOnlyPaths = unique(descriptionOnly, eligibleKeys);
   return {
     paths,
     rejected,
     entryCount,
     ...(laterPaths.length > 0 ? { laterPaths } : {}),
     ...(labels.length > 0 ? { labels } : {}),
+    ...(namedFolders.length > 0 ? { folders: namedFolders } : {}),
+    ...(fileOnlyPaths.length > 0 ? { fileOnlyPaths } : {}),
   };
 }
 
@@ -959,11 +1069,12 @@ export function describeUnparsedFilesChangedReportV1(
   if (
     reported === undefined ||
     reported.paths.length > 0 ||
+    reported.folders !== undefined ||
     reported.rejected.length === 0 ||
     snapshotFiles.length === 0 ||
     // A labelled report is named by the round's ended line instead.
     reported.labels !== undefined ||
-    matchReportedToSnapshotV1(snapshotFiles, reported.laterPaths ?? []).size > 0
+    matchReportedToSnapshotV1(snapshotFiles, reported.laterPaths ?? [], { fileOnly: reported.fileOnlyPaths }).size > 0
   ) {
     return undefined;
   }
@@ -1028,6 +1139,8 @@ export interface AttributedRoundFilesV1 {
    * banking and surfaced in the run log as unattributed workspace changes.
    */
   readonly unattributed: string[];
+  /** Named folders that contain none of the round's changed files. */
+  readonly unmatchedFolders?: string[];
 }
 
 /**
@@ -1054,18 +1167,23 @@ export interface AttributedRoundFilesV1 {
  */
 export function attributeImplementationRoundFilesV1(
   snapshotFiles: readonly string[],
-  reportedFiles: readonly string[] | undefined
+  reportedFiles: readonly string[] | undefined,
+  names: ReportedFolderNamesV1 = {}
 ): AttributedRoundFilesV1 {
   if (reportedFiles === undefined) {
     return { attributed: [], unattributed: [...snapshotFiles] };
   }
-  const reported = matchReportedToSnapshotV1(snapshotFiles, reportedFiles);
+  const reported = matchReportedToSnapshotV1(snapshotFiles, reportedFiles, names);
   const attributed: string[] = [];
   const unattributed: string[] = [];
   for (const file of snapshotFiles) {
     (reported.has(reportedPathKeyV1(file)) ? attributed : unattributed).push(file);
   }
-  return { attributed, unattributed };
+  const unmatchedFolders = (names.folders ?? []).filter((folder) => {
+    const prefix = `${reportedPathKeyV1(folder)}/`;
+    return !snapshotFiles.some((file) => reportedPathKeyV1(file).startsWith(prefix));
+  });
+  return { attributed, unattributed, ...(unmatchedFolders.length > 0 ? { unmatchedFolders } : {}) };
 }
 
 /** Inputs to {@link resolveCompletedRoundAttributionV1}. */
@@ -1110,7 +1228,8 @@ export function resolveCompletedRoundAttributionV1(
     reported,
     ...attributeImplementationRoundFilesV1(
       input.filesChanged,
-      reported && [...reported.paths, ...(reported.laterPaths ?? [])]
+      reported && [...reported.paths, ...(reported.laterPaths ?? [])],
+      { folders: reported?.folders, fileOnly: reported?.fileOnlyPaths }
     ),
   };
 }

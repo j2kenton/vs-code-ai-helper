@@ -190,8 +190,17 @@ void describe("numbers, coverage, score and cards", () => {
   });
 
   void it("reads coverage from the session, then the review, then estimates", () => {
+    const line = "given 40 of 207 changed files in full; 167 dropped for size";
+    assert.deepStrictEqual(describeReviewCoverageV1({ sessionRecord: line }), {
+      read: 40,
+      changed: 207,
+      text: `the review was ${line}`,
+    });
     assert.strictEqual(describeReviewCoverageV1({ sessionRecord: "read 40 of 207 changed files" })?.read, 40);
-    assert.strictEqual(describeReviewCoverageV1({ scopeNote: "partial. Reviewed 4 of 9 changed files" })?.changed, 9);
+    assert.strictEqual(
+      describeReviewCoverageV1({ scopeNote: "partial. Reviewed 4 of 9 changed files" })?.text,
+      "4 of 9 changed files were in the review's list"
+    );
     assert.strictEqual(describeReviewCoverageV1({ ledgerChangedFiles: ["a", "b"], implReviewFiles: ["a"] })?.estimate, true);
   });
 
@@ -199,11 +208,19 @@ void describe("numbers, coverage, score and cards", () => {
     const base = {
       history: [6, 6].map((score) => ({ stage: "impl-high-review" as const, score })),
       stage: "impl-high-review" as const,
-      coverage: describeReviewCoverageV1({ sessionRecord: "read 40 of 207 changed files" }),
+      coverage: describeReviewCoverageV1({ sessionRecord: "given 40 of 207 changed files in full; 167 dropped for size" }),
     };
     assert.match(
       describeStuckScoreV1({ ...base, blockers: [{ category: "review-confidence", description: "unseen" }, { category: "completion", description: "x" }] })!,
-      /read only 40 of 207[\s\S]*Other open blockers: x/
+      /was given only 40 of 207 changed files in full[\s\S]*Other open blockers: x/
+    );
+    assert.match(
+      describeStuckScoreV1({
+        ...base,
+        coverage: describeReviewCoverageV1({ scopeNote: "Reviewed 4 of 9 changed files" }),
+        blockers: [{ category: "review-confidence", description: "unseen" }],
+      })!,
+      /only 4 of 9 changed files were in the review's list/
     );
     assert.strictEqual(describeStuckScoreV1({ ...base, blockers: [{ category: "completion", description: "x" }] }), undefined);
   });

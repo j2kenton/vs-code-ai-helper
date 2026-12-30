@@ -1732,7 +1732,16 @@ export function createTaskActionCoordinatorV1(
       ...(preflightSession !== undefined
         ? { preflight: { ledger: preflightSession.ledger, rootId: preflightSession.rootId } }
         : {}),
-      provider: { providerLabel: reserved.providerLabel, storedModelId: reserved.storedModelId },
+      provider: {
+        providerLabel: reserved.providerLabel,
+        storedModelId: reserved.storedModelId,
+        // No file access at all: the provider can't open files and no read session was attached.
+        ...(row.providerMode === "text" &&
+        reserved.providerReadsWorkspaceNatively === false &&
+        preflightSession === undefined
+          ? { noFileAccess: true as const }
+          : {}),
+      },
     };
     // A row that opted into read tools AND actually got a session must be
     // TOLD it can read — attaching tools silently leaves the model reasoning

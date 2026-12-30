@@ -113,7 +113,7 @@ import {
   CommitAndPushTaskArg,
   confirmCommitPushScopeV1,
   generateCommitPushPrDescriptionV1,
-  isReusedCommitPushChecksStillCurrentV1,
+  isCommitPushRecordedPassReusableNowV1,
   pushCommitPushV1,
   resolveCommitPushStagingScopeV1,
   reviewCommitPushMessageV1,
@@ -121,7 +121,7 @@ import {
   saveCommitPushDocumentsV1,
   stageAndCommitCommitPushV1,
 } from "../../commands/commitAndPushTask";
-import { takeCommitPushStopTextV1 } from "../../utils/commitPushStopCauseV1";
+import { hasRecordedCommitPushStopV1, takeCommitPushStopTextV1 } from "../../utils/commitPushStopCauseV1";
 import { TaskInventory } from "../../state/taskInventory";
 import {
   TaskOperationHandle,
@@ -732,8 +732,11 @@ export async function executeCommitPushV1(
   // bugs3 Step 17: a confirmation that timed out, was dropped by a reload or was
   // dismissed ended the run; the owner did not cancel it. Say what stopped it.
   // The promise that the checks will not re-run is made from what the recorded
-  // result shows now, not from the flag set when this attempt skipped them.
-  const checksStillReusable = await isReusedCommitPushChecksStillCurrentV1(services.resolvedTask).catch(() => false);
+  // result shows now, so it also covers a pass this attempt produced itself and
+  // is never made when no checks passed.
+  const checksStillReusable =
+    hasRecordedCommitPushStopV1(services.resolvedTask.taskFolderPath) &&
+    (await isCommitPushRecordedPassReusableNowV1(services.resolvedTask).catch(() => false));
   const stopText = takeCommitPushStopTextV1(services.resolvedTask.taskFolderPath, { checksStillReusable });
   if (stopText !== undefined && result.kind === "notCompleted" && COMMIT_PUSH_DECLINE_REASONS_V1.has(result.reason)) {
     result = { kind: "notCompleted", reason: result.reason, detail: stopText };

@@ -532,7 +532,7 @@ import {
 } from "./ownerPlanDecisionCommandV1";
 import {
   computeReviewScopeGapV1,
-  describeReadCoverageV1,
+  countReviewCoverageV1,
   describeReviewedCountV1,
   describeTrackedScopeFallbackLineV1,
   formatMissingFilesSectionV1,
@@ -556,7 +556,15 @@ import {
   resolveCurrentPublishCommandPlanV1,
   resolvePublishScopeFolder,
   synthesizeMechanicalBlockers,
+  upsertCompletionChecksReportV1,
 } from "../utils/completionLint";
+import { runPublishScopeCheck } from "../utils/publishScopeCheck";
+import { formatPassTimeV1 } from "../utils/commitPushChecksReuseV1";
+import {
+  beginCompletePublishRunV1,
+  recordCompletePublishRunV1,
+  type CompletePublishRunStartV1,
+} from "../utils/recordCompletePublishRunV1";
 import { checkPublishPreflight, endPreflightReasonSentenceV1 } from "../utils/publishPreflight";
 import {
   describePublishScoreHoldV1,
@@ -568,6 +576,7 @@ import {
   leadWithMoveOnSummaryV1,
   loadMoveOnSummaryV1,
   readReviewReadCoverageV1,
+  recordReviewFileAccessV1,
   recordReviewReadCoverageV1,
 } from "../utils/moveOnSummaryLoaderV1";
 import { describePublishChecksFailureV1, planPublishChecksFixV1, PUBLISH_CHECKS_FIX_ACTION_LABEL_V1 } from "../utils/publishChecksFailureNoticeV1";
@@ -3667,7 +3676,11 @@ export async function buildVerifiedChecksVariable(
   // reported "starting" (reportActivity's resetElapsedOrigin call) — the
   // accumulator restores it between check batches instead of the stale
   // last-active-check origin.
-  activityOptions?: { operation?: TaskOperationHandle; stageToken?: number; stageElapsedOrigin?: number }
+  activityOptions?: { operation?: TaskOperationHandle; stageToken?: number; stageElapsedOrigin?: number },
+  // How a Publish review's own complete run is recorded. A fresh review records
+  // it in full (outcome, and on a pass the report and stamp); a resumed review
+  // records the outcome only, so it keeps the run id it started with.
+  publishRecording: "outcomeOnly" | "full" = "outcomeOnly"
 ): Promise<{
   verifiedChecks: string;
   planItemVerification?: string;
@@ -3714,11 +3727,24 @@ export async function buildVerifiedChecksVariable(
           recordedResult.commandsRun.length > 0 &&
           (!recordedResult.failedChecks || recordedResult.failedChecks.length === 0)
         ) {
+          const passedAt = formatPassTimeV1(reuseEligibility.stamp.completedAt);
           const reuseNote =
-            `_Reused recorded passing Publish Checks run \`${reuseEligibility.stamp.runId}\` ` +
+            `_Reused recorded passing Publish Checks run \`${reuseEligibility.stamp.runId}\`` +
+            `${passedAt ? `, which passed at ${passedAt},` : ""} ` +
             `(verified against matching tree fingerprint \`${reuseEligibility.currentFingerprint!.slice(0, 12)}\` ` +
             `at commit \`${reuseEligibility.stamp.verifiedCommitSha.slice(0, 12)}\`)._`;
           const baseSection = buildVerifiedChecksSection(recordedResult, reviewedCommitSha);
+          try {
+            await appendChatMessageV1(folderUri.fsPath, {
+              role: "assistant",
+              kind: "outcome",
+              text: `Using the Publish Checks that passed${passedAt ? ` at ${passedAt}` : ""} on this code.`,
+              stage: "publish",
+              at: new Date().toISOString(),
+            });
+          } catch {
+            // The note in the prompt still carries it; the chat copy is best-effort.
+          }
           return {
             verifiedChecks: `${baseSection}\n\n${reuseNote}`,
             planItemVerification: undefined,
@@ -3741,6 +3767,13 @@ export async function buildVerifiedChecksVariable(
     activityOptions?.stageElapsedOrigin
   );
   try {
+    let publishRun: CompletePublishRunStartV1 | undefined;
+    let publishProgress: TaskProgress | undefined;
+    if (targetStage === "publish") {
+      const progressRead = await readTaskProgressStrictV1(folderUri);
+      publishProgress = progressRead.ok ? progressRead.decoded.progress : undefined;
+      publishRun = await beginCompletePublishRunV1(resolvePublishScopeFolder(folderUri, publishProgress).folder);
+    }
     const result = await collectCompletionLintPreview(folderUri, relevantFiles, {
       allowScopePrompt: false,
       includeAiPlanVerification: includePlanItemVerification,
@@ -3764,6 +3797,19 @@ export async function buildVerifiedChecksVariable(
       // Publish review just ran and passed those same checks. Best-effort:
       // persistence failing here must never fail or block the review itself.
       await persistPublishReviewLintPayload(folderUri, result);
+    }
+    if (publishRun) {
+      // A failing run, or one whose files changed, leaves the report and its
+      // stamp alone: the review still needs that stamp to be saved.
+      await recordCompletePublishRunV1(folderUri, publishRun, result, {
+        token,
+        keepReport: true,
+        stamp: publishRecording === "full",
+        beforeStamp: async () => {
+          await upsertCompletionChecksReportV1(folderUri, result);
+          await runPublishScopeCheck(folderUri, publishProgress ?? {});
+        },
+      });
     }
     return {
       verifiedChecks: buildVerifiedChecksSection(result, reviewedCommitSha),
@@ -6109,6 +6155,10 @@ async function routeReviewOutcomeV1(
         // score), and advancing the stage right after would, via
         // updateTaskProgressStage, silently erase the escalation this same
         // call just recorded and paused the task for.
+        // Before the ended line or any card: whether the model that answered could open files.
+        if (outcome.provider) {
+          recordReviewFileAccessV1(folderUri.fsPath, targetStage, outcome.provider.noFileAccess !== true);
+        }
         const { escalated, degenerateBackupAdvance } = await handleReviewRoutingOutcome({
           folderUri,
           targetStage,
@@ -6116,7 +6166,11 @@ async function routeReviewOutcomeV1(
           content,
           score,
           threshold: autoAdvanceThreshold,
-          reviewer: outcome.provider,
+          // Score history keeps the reviewer's identity only.
+          reviewer: outcome.provider && {
+            providerLabel: outcome.provider.providerLabel,
+            storedModelId: outcome.provider.storedModelId,
+          },
           ...(outcome.fallbackReason ? { fallbackReason: outcome.fallbackReason } : {}),
           promptLength,
           providerId,
@@ -8178,7 +8232,8 @@ export async function runReviewForFolder(
       targetStage === "publish",
       targetStage,
       variables.reviewedCommitSha,
-      { operation: options.operation, stageToken, stageElapsedOrigin }
+      { operation: options.operation, stageToken, stageElapsedOrigin },
+      "full"
     );
     variables.verifiedChecks = checks.verifiedChecks;
     if (REVIEWED_COMMIT_STAGES.has(targetStage)) {
@@ -8541,6 +8596,8 @@ export async function runReviewForFolder(
     let lastCanonicalBytes = 0;
     let lastEmbeddedContentBytes = 0;
     let lastOmittedRelPaths: readonly string[] = [];
+    let lastPartialRelPaths: readonly string[] = [];
+    let lastWithheldRelPaths: readonly string[] = [];
     const shrinkFloorChars = 2000;
     // RC1 item 4: the pack is rebuilt AT MOST ONCE — from the default budget
     // straight to the floor — so an input that cannot fit fails within
@@ -8562,6 +8619,8 @@ export async function runReviewForFolder(
       }
       lastEmbeddedContentBytes = written.embeddedContentBytes;
       lastOmittedRelPaths = written.omittedRelPaths;
+      lastPartialRelPaths = written.partialRelPaths;
+      lastWithheldRelPaths = written.withheldRelPaths;
       contextPackContent =
         scopeGapSection +
         new TextDecoder().decode(await vscode.workspace.fs.readFile(written.contextPackUri));
@@ -8586,12 +8645,13 @@ export async function runReviewForFolder(
       maxTotalChars = shrinkFloorChars;
     }
     // v1 fixes item 3: information for the result line only; score, gate and routing are unaffected.
-    const readCoverage = describeReadCoverageV1(
+    const coverageCounts = countReviewCoverageV1(
       reviewedScopeGap?.changeSet ?? taskProgress?.implReviewFiles ?? [],
-      reviewedScopeGap?.missing ?? [],
-      lastOmittedRelPaths
+      [...(reviewedScopeGap?.missing ?? []), ...lastWithheldRelPaths],
+      lastOmittedRelPaths,
+      lastPartialRelPaths
     );
-    recordReviewReadCoverageV1(folderUri.fsPath, targetStage, readCoverage ?? "full");
+    recordReviewReadCoverageV1(folderUri.fsPath, targetStage, coverageCounts ?? "full");
     if (oversizedAfterShrink) {
       const kb = Math.round(lastCanonicalBytes / 1024);
       const limitKb = Math.round(MAX_INPUT_SNAPSHOT_CANONICAL_BYTES_V1 / 1024);
@@ -17755,6 +17815,7 @@ async function executeImplementationRun(
       reported: reportedFilesChanged,
       attributed: attributedFilesChanged,
       unattributed: unattributedFilesChanged,
+      unmatchedFolders: unmatchedReportedFolders,
     } = resolveCompletedRoundAttributionV1({
       summary,
       planChecklist,
@@ -18087,6 +18148,20 @@ async function executeImplementationRun(
         "restoreRejectedImplementationRound",
         "the round's quarantined changes have already been resolved (reviewed, continued, or restored)"
       );
+    }
+
+    // A named folder that holds none of the round's changes matched nothing; said
+    // even when every changed file was matched by something else.
+    if (unmatchedReportedFolders !== undefined) {
+      const existingLog = await readTextIfExists(logUri);
+      if (existingLog !== undefined) {
+        const lines = unmatchedReportedFolders
+          .map((folder) => `- The report names the folder \`${folder}/\`, which contains none of this round's changed files.`)
+          .join("\n");
+        await writeTextFile(logUri, `${existingLog}\n\n## Folders that matched nothing\n\n${lines}\n`, {
+          skipBackup: true,
+        });
+      }
     }
 
     // Visibility for the excluded remainder (finding 2's acceptance

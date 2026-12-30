@@ -84,6 +84,8 @@ export interface DuplicateRejectedOutcomeV1 {
 export interface TaskActionOutcomeProviderV1 {
   readonly providerLabel: string;
   readonly storedModelId: string;
+  /** Set when the response was produced with no way to open workspace files. */
+  readonly noFileAccess?: true;
 }
 
 /**
@@ -465,9 +467,12 @@ function decodeOptionalProviderV1(raw: unknown): TaskActionOutcomeProviderV1 | u
   if (!isPlainRecordV1(raw)) {
     return "\"provider\" is not an object";
   }
-  const unknown = unknownOutcomeField(raw, new Set(["providerLabel", "storedModelId"]), "provider");
+  const unknown = unknownOutcomeField(raw, new Set(["providerLabel", "storedModelId", "noFileAccess"]), "provider");
   if (unknown) {
     return unknown;
+  }
+  if (raw.noFileAccess !== undefined && raw.noFileAccess !== true) {
+    return "\"provider.noFileAccess\" must be true when present";
   }
   if (typeof raw.providerLabel !== "string" || raw.providerLabel.length === 0) {
     return "\"provider.providerLabel\" must be a non-empty string";
@@ -475,7 +480,11 @@ function decodeOptionalProviderV1(raw: unknown): TaskActionOutcomeProviderV1 | u
   if (typeof raw.storedModelId !== "string" || raw.storedModelId.length === 0) {
     return "\"provider.storedModelId\" must be a non-empty string";
   }
-  return { providerLabel: raw.providerLabel, storedModelId: raw.storedModelId };
+  return {
+    providerLabel: raw.providerLabel,
+    storedModelId: raw.storedModelId,
+    ...(raw.noFileAccess === true ? { noFileAccess: true as const } : {}),
+  };
 }
 
 /** Decode an optional `frameRepairV1` field (item 5); absent decodes to `undefined`. */

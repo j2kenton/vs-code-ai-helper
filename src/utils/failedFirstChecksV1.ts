@@ -35,6 +35,8 @@ export interface FailedFirstChecksOutcomeV1 {
    * not be recorded as a complete run.
    */
   readonly failedFirst: boolean;
+  /** How long the complete run alone took, without any failed-first re-run before it. */
+  readonly completeRunDurationMs?: number;
   /** Why the failed-first path was not used (absent when it was). For the progress line and tests. */
   readonly skippedReason?: string;
 }
@@ -138,10 +140,12 @@ export async function runChecksFailedFirstV1(input: {
       }
     }
   }
+  const completeStart = Date.now();
   const result = await runCompletionLint(taskFolderUri, relevantFiles, { token, onCheckEvent: input.onCheckEvent });
+  const completeRunDurationMs = Date.now() - completeStart;
   if (passNote) {
     result.summary = `${passNote} ${result.summary}`;
     await persistCompletionLintResultV1(taskFolderUri, result);
   }
-  return { result, failedFirst: false, ...(skippedReason !== undefined ? { skippedReason } : {}) };
+  return { result, failedFirst: false, completeRunDurationMs, ...(skippedReason !== undefined ? { skippedReason } : {}) };
 }

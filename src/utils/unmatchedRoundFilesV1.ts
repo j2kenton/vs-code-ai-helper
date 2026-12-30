@@ -1,22 +1,25 @@
 /**
  * The sentence a completed round's ended line carries when it changed files and
- * none of them could be tied to its own report, so they never reach a review.
+ * some or all of them could not be tied to its own report, so they never reach a
+ * review.
  */
 import { isMachineMaintainedArtifactPathV1 } from "./implReviewFileSelection";
 import type { ReportedFilesChangedV1 } from "./implementationArtifactResolver";
 
-/** The changed files worth counting, when every one of them went unmatched; else 0. */
+/** The changed files worth counting, and how many of them went unmatched. */
 function unmatchedCountV1(
   filesChanged: readonly string[] | undefined,
   unattributedFiles: readonly string[] | undefined
-): number {
+): { readonly unmatched: number; readonly total: number } {
   const unmatched = new Set(unattributedFiles ?? []);
   const counted = (filesChanged ?? []).filter((file) => !isMachineMaintainedArtifactPathV1(file));
-  return counted.every((file) => unmatched.has(file)) ? counted.length : 0;
+  return { unmatched: counted.filter((file) => unmatched.has(file)).length, total: counted.length };
 }
 
-function headlineV1(count: number): string {
-  return `none of the ${count} changed file(s) could be matched to the round's report`;
+function headlineV1(count: { readonly unmatched: number; readonly total: number }): string {
+  return count.unmatched === count.total
+    ? `none of the ${count.total} changed file(s) could be matched to the round's report`
+    : `${count.unmatched} of the ${count.total} changed file(s) could not be matched to the round's report`;
 }
 
 /** Built from the ledger's own lists, when the report itself is not to hand. */
@@ -25,7 +28,7 @@ export function describeUnmatchedRoundFilesFromLedgerV1(
   unattributedFiles: readonly string[] | undefined
 ): string | undefined {
   const count = unmatchedCountV1(filesChanged, unattributedFiles);
-  return count === 0 ? undefined : headlineV1(count);
+  return count.unmatched === 0 ? undefined : headlineV1(count);
 }
 
 export function describeUnmatchedRoundFilesV1(
@@ -34,10 +37,13 @@ export function describeUnmatchedRoundFilesV1(
   reported: ReportedFilesChangedV1 | undefined
 ): string | undefined {
   const count = unmatchedCountV1(filesChanged, unattributedFiles);
-  if (count === 0) {
+  if (count.unmatched === 0) {
     return undefined;
   }
-  const namesNothing = !reported || (reported.paths.length === 0 && !reported.laterPaths);
+  if (count.unmatched < count.total) {
+    return headlineV1(count);
+  }
+  const namesNothing = !reported || (reported.paths.length === 0 && !reported.laterPaths && !reported.folders);
   const reason = !namesNothing
     ? "the files it names are not among those that changed"
     : reported?.labels

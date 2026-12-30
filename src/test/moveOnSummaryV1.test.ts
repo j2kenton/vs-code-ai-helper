@@ -33,11 +33,15 @@ void describe("the move-on summary", () => {
       itemEvidence: evidence(built.slice(0, 25)),
       recommended: true,
       why,
-      coverage: "read 42 of 48 changed files",
+      coverage: "given 42 of 48 changed files in full; 6 more were listed for it to open itself",
       nextReader: "Low-Level Code Review",
     }) ?? "";
     assert.match(summary, /^31 of 32 plan items are settled/);
-    assert.match(summary, /The review read 42 of 48 changed files; Low-Level Code Review reads the code next\./);
+    assert.match(
+      summary,
+      /The review was given 42 of 48 changed files in full; 6 more were listed for it to open itself; Low-Level Code Review reads the code next\./
+    );
+    assert.match(summary, /Low-Level Code Review covers the files it wasn't given in full/);
     assert.match(summary, /- Built but not checked \(1\): "Build part 25\."/);
     assert.match(summary, /- Owner hand-offs \(6\): "Check hand-off 0 on your machine\."/);
     assert.match(summary, /Why moving on is still right: both reviews are clean/);
@@ -73,8 +77,17 @@ void describe("the move-on summary", () => {
     const facts = { planOfRecord: PLAN, itemEvidence: evidence(built), recommended: true, why };
     const full = buildMoveOnSummaryV1({ ...facts, coverage: "full" }) ?? "";
     assert.equal(full.split("\n").length, 1);
-    assert.match(full, /All 32 of 32 plan items are settled and the review read every changed file/);
-    assert.doesNotMatch(buildMoveOnSummaryV1(facts) ?? "", /review read/);
+    assert.match(full, /All 32 of 32 plan items are settled and the review was given every changed file in full/);
+    assert.doesNotMatch(buildMoveOnSummaryV1(facts) ?? "", /review was given/);
+  });
+
+  void it("still strips a one-line summary older cards contain", () => {
+    for (const lead of [
+      "All 32 of 32 plan items are settled and the review read every changed file.",
+      "All 32 of 32 plan items are settled and the review was given every changed file in full.",
+    ]) {
+      assert.equal(stripMoveOnSummaryV1(`${lead}\n\nThe card.`), "The card.");
+    }
   });
 
   /** v1f5's 12 open script-test items and the lines its last summary wrote about them. */

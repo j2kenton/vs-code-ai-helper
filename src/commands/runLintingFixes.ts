@@ -127,10 +127,13 @@ import {
   computePublishScopeId,
   computeTreeFingerprintV1,
   markPublishReviewStaleV1,
-  withCommandIdentityV1,
-  writePublishChecksFreshnessStampV1,
   writePublishFixNoteV1,
 } from "../utils/publishChecksFreshness";
+import {
+  beginCompletePublishRunV1,
+  recordCompletePublishRunV1,
+  type CompletePublishRunStartV1,
+} from "../utils/recordCompletePublishRunV1";
 import { resolveHeadCommitSha } from "../utils/gitRepoInfo";
 import { readPublishChecksOutcomeV1 } from "../utils/publishChecksOutcomeV1";
 import { describeNoUsableChecksResultV1, planPublishChecksFixV1 } from "../utils/publishChecksFailureNoticeV1";
@@ -781,6 +784,7 @@ export async function runLintingFixes(
   // cancelled after that point leaves the checks failing, so its hand-back is the left-failing
   // card (a step that can change the outcome), never "Run Publish Checks" on an unchanged tree.
   let checksKnownFailingV1 = false;
+  let priorFailedChecksV1: readonly { command: string }[] = [];
   // Item 2 / Step 57a completion fix (2026-09-29 review): out-param the AI
   // final-fixes dispatch below fills from its own runImplementationOrSealedV1
   // call, read back here so the terminal recordAdmissionReleaseTriggerV1 call
@@ -1200,12 +1204,23 @@ export async function runLintingFixes(
             } else {
               progress.report({ message: `Running the checks fresh: ${baselineDecision.reason}.` });
             }
-            const postFixLint = baselineDecision.reuse
-              ? completionLintResultFromBaselineV1(baselineDecision.record)
-              : await runCompletionLint(taskFolderUri, relevantFiles, { token: cancelToken });
+            // A reused baseline ran nothing, so only a real run has a start record to file under.
+            let deterministicRunStart: CompletePublishRunStartV1 | undefined;
+            let postFixLint: Awaited<ReturnType<typeof runCompletionLint>>;
+            if (baselineDecision.reuse) {
+              postFixLint = completionLintResultFromBaselineV1(baselineDecision.record);
+            } else {
+              deterministicRunStart = await beginCompletePublishRunV1(deterministicScopeFolder);
+              postFixLint = await runCompletionLint(taskFolderUri, relevantFiles, { token: cancelToken });
+            }
             throwIfPublishChecksCancelledV1(cancelToken);
             await runPublishScopeCheck(taskFolderUri, resolvedTask.progress);
             throwIfPublishChecksCancelledV1(cancelToken);
+            if (deterministicRunStart) {
+              await recordCompletePublishRunV1(taskFolderUri, deterministicRunStart, postFixLint, { token: cancelToken });
+              throwIfPublishChecksCancelledV1(cancelToken);
+            }
+            priorFailedChecksV1 = postFixLint.failedChecks;
             finalChecksV1 = { passed: postFixLint.passed, failedChecks: postFixLint.failedChecks };
             checksKnownFailingV1 = !postFixLint.passed;
 
@@ -1506,8 +1521,7 @@ export async function runLintingFixes(
                   }
                   if (result?.status === "completed") {
                     const scopeFolder = resolvePublishScopeFolder(taskFolderUri, resolvedTask.progress).folder;
-                    const beforeSha = await resolveHeadCommitSha(scopeFolder);
-                    const beforeFingerprint = await computeTreeFingerprintV1(scopeFolder);
+                    const runStart = await beginCompletePublishRunV1(scopeFolder);
 
                     // The re-check goes through the failed-first run Publish Checks uses
                     // (bugs2 Steps 29-30): the checks that failed run first and, only if
@@ -1518,12 +1532,12 @@ export async function runLintingFixes(
                       relevantFiles,
                       token: cancelToken,
                       scopeFolder,
-                      headCommit: beforeSha,
+                      headCommit: runStart.headSha,
                     });
                     const rerunLint = rerunOutcome.result;
                     throwIfPublishChecksCancelledV1(cancelToken);
                     if (!rerunOutcome.failedFirst) await runPublishScopeCheck(taskFolderUri, resolvedTask.progress);
-                    await recordPostFixCheckRunV1(taskFolderUri, rerunOutcome, scopeFolder, beforeSha);
+                    await recordPostFixCheckRunV1(taskFolderUri, rerunOutcome, scopeFolder, runStart.headSha);
                     throwIfPublishChecksCancelledV1(cancelToken);
                     finalChecksV1 = { passed: rerunLint.passed, failedChecks: rerunLint.failedChecks };
                     await inventory.refresh();
@@ -1541,6 +1555,14 @@ export async function runLintingFixes(
                       classification,
                       priorFailedCount: postFixLint.failedChecks.length,
                     });
+                    // Step 28: with a prior failure not re-run, no pass is recorded and no stamp written.
+                    await recordCompletePublishRunV1(taskFolderUri, runStart, rerunLint, {
+                      token: cancelToken,
+                      failedFirst: rerunOutcome.failedFirst,
+                      durationMs: rerunOutcome.completeRunDurationMs,
+                      recordPass: !hasUnresolvedChecks,
+                    });
+                    throwIfPublishChecksCancelledV1(cancelToken);
 
                     if (hasUnresolvedChecks) {
                       // B2 / Step 28: A fix without verified passing reruns for all prior failures
@@ -1579,37 +1601,6 @@ export async function runLintingFixes(
                       }
                     } else {
                       finalChecksV1 = { passed: true, failedChecks: [] };
-                      const verifiedFolder = rerunLint.verifiedFolder ?? scopeFolder;
-                      const afterSha = await resolveHeadCommitSha(verifiedFolder);
-                      const afterFingerprint = await computeTreeFingerprintV1(verifiedFolder);
-                      const unchangedHead = Boolean(beforeSha && afterSha && beforeSha === afterSha);
-                      const unchangedFingerprint = Boolean(
-                        beforeFingerprint &&
-                        afterFingerprint &&
-                        beforeFingerprint === afterFingerprint
-                      );
-                      const unchangedScope =
-                        computePublishScopeId(scopeFolder) === computePublishScopeId(verifiedFolder);
-
-                      if (
-                        unchangedHead &&
-                        unchangedFingerprint &&
-                        unchangedScope &&
-                        afterSha &&
-                        afterFingerprint
-                      ) {
-                        throwIfPublishChecksCancelledV1(cancelToken);
-                        await writePublishChecksFreshnessStampV1(taskFolderUri, {
-                          formatVersion: 1,
-                          runId: crypto.randomUUID(),
-                          verifiedCommitSha: afterSha,
-                          completedAt: new Date().toISOString(),
-                          scopeId: computePublishScopeId(verifiedFolder),
-                          treeFingerprint: afterFingerprint,
-                          ...withCommandIdentityV1(rerunLint.commandsRun),
-                        });
-                      }
-                      throwIfPublishChecksCancelledV1(cancelToken);
                       // Every awaited step on this path has returned.
                       fixSucceededV1 = true;
                       NotificationRouter.showInformation(
@@ -1624,17 +1615,18 @@ export async function runLintingFixes(
                     // the last word for this run, not silently overridden by
                     // the unrelated deterministic-autofix-count message
                     // below (see the `return` after this block).
+                    const runStart = await beginCompletePublishRunV1(deterministicScopeFolder);
                     const rerunOutcome = await runChecksFailedFirstV1({
                       taskFolderUri,
                       relevantFiles,
                       token: cancelToken,
                       scopeFolder: deterministicScopeFolder,
-                      headCommit: deterministicBeforeSha,
+                      headCommit: runStart.headSha,
                     });
                     const rerunLint = rerunOutcome.result;
                     throwIfPublishChecksCancelledV1(cancelToken);
                     if (!rerunOutcome.failedFirst) await runPublishScopeCheck(taskFolderUri, resolvedTask.progress);
-                    await recordPostFixCheckRunV1(taskFolderUri, rerunOutcome, deterministicScopeFolder, deterministicBeforeSha);
+                    await recordPostFixCheckRunV1(taskFolderUri, rerunOutcome, deterministicScopeFolder, runStart.headSha);
                     throwIfPublishChecksCancelledV1(cancelToken);
                     finalChecksV1 = { passed: rerunLint.passed, failedChecks: rerunLint.failedChecks };
                     await inventory.refresh();
@@ -1647,6 +1639,17 @@ export async function runLintingFixes(
                       rerunExecuted: true,
                       deniedCommands,
                     });
+                    await recordCompletePublishRunV1(taskFolderUri, runStart, rerunLint, {
+                      token: cancelToken,
+                      failedFirst: rerunOutcome.failedFirst,
+                      durationMs: rerunOutcome.completeRunDurationMs,
+                      recordPass: !fixHasUnresolvedChecksV1({
+                        rerunPassed: rerunLint.passed,
+                        classification,
+                        priorFailedCount: postFixLint.failedChecks.length,
+                      }),
+                    });
+                    throwIfPublishChecksCancelledV1(cancelToken);
                     // A `status: "failed"` result with an empty/missing
                     // `errorMessage` must still be reported as a failure,
                     // never mistaken for `"cancelled"` (Step 40). RC3 item 11
@@ -1725,44 +1728,6 @@ export async function runLintingFixes(
             // refreshed persisted lint payload.
             await inventory.refresh();
 
-            // Deterministic path: stamp freshness (an awaited step) before the
-            // success flag below is set, so every awaited step has returned
-            // when `fixSucceededV1` flips.
-            if (postFixLint.passed && fixedCount > 0) {
-              const verifiedFolder = postFixLint.verifiedFolder ?? deterministicScopeFolder;
-              const afterSha = await resolveHeadCommitSha(verifiedFolder);
-              const afterFingerprint = await computeTreeFingerprintV1(verifiedFolder);
-              const unchangedHead = Boolean(
-                deterministicBeforeSha && afterSha && deterministicBeforeSha === afterSha
-              );
-              const unchangedFingerprint = Boolean(
-                deterministicBeforeFingerprint &&
-                afterFingerprint &&
-                deterministicBeforeFingerprint === afterFingerprint
-              );
-              const unchangedScope =
-                computePublishScopeId(deterministicScopeFolder) === computePublishScopeId(verifiedFolder);
-
-              if (
-                unchangedHead &&
-                unchangedFingerprint &&
-                unchangedScope &&
-                afterSha &&
-                afterFingerprint
-              ) {
-                throwIfPublishChecksCancelledV1(cancelToken);
-                await writePublishChecksFreshnessStampV1(taskFolderUri, {
-                  formatVersion: 1,
-                  runId: crypto.randomUUID(),
-                  verifiedCommitSha: afterSha,
-                  completedAt: new Date().toISOString(),
-                  scopeId: computePublishScopeId(verifiedFolder),
-                  treeFingerprint: afterFingerprint,
-                  ...withCommandIdentityV1(postFixLint.commandsRun),
-                });
-              }
-            }
-
             throwIfPublishChecksCancelledV1(cancelToken);
 
             // A fix "succeeded" only when the checks it was meant to satisfy pass.
@@ -1835,8 +1800,26 @@ export async function runLintingFixes(
             fixSucceededV1 = false;
             finalChecksV1 = undefined;
             try {
-              await runCompletionLint(taskFolderUri, resolvedTask.progress.implReviewFiles, { token: cancelToken });
+              const errorRunStart = await beginCompletePublishRunV1(
+                resolvePublishScopeFolder(taskFolderUri, resolvedTask.progress).folder
+              );
+              const errorRunLint = await runCompletionLint(taskFolderUri, resolvedTask.progress.implReviewFiles, { token: cancelToken });
               await runPublishScopeCheck(taskFolderUri, resolvedTask.progress);
+              await recordCompletePublishRunV1(taskFolderUri, errorRunStart, errorRunLint, {
+                token: cancelToken,
+                recordPass:
+                  priorFailedChecksV1.length === 0 ||
+                  !fixHasUnresolvedChecksV1({
+                    rerunPassed: errorRunLint.passed,
+                    classification: classifyFixCheckStatusesV1({
+                      priorFailedChecks: priorFailedChecksV1,
+                      rerunFailedChecks: errorRunLint.failedChecks,
+                      rerunCommandsRun: errorRunLint.commandsRun,
+                      rerunExecuted: true,
+                    }),
+                    priorFailedCount: priorFailedChecksV1.length,
+                  }),
+              });
             } catch {
               await persistLintState(
                 false,

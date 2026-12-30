@@ -324,6 +324,11 @@ void describe("commitAndPushTask failing-checks gate (Publish Anyway / Fix with 
       );
 
       assert.equal(lintCallCount, 2, "checks must re-run after the fix pass, before publishing continues");
+      assert.equal(
+        harness.warningCalls.filter((c) => /recorded Publish Checks can't be used/.test(c.message)).length,
+        1,
+        "the re-run after Fix with AI must not ask 'run the checks now?' again"
+      );
       const reviewContent = fs.readFileSync(
         path.join(harness.taskFolderPath, "publish-review.md"),
         "utf8"

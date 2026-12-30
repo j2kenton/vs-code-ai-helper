@@ -13,6 +13,7 @@ import {
   normalizeChecklistItemTextV1,
 } from "./implementationChecklist";
 import { buildMoveOnSummaryV1, classifyRoundItemNoteV1, type MoveOnFactsV1, type RoundItemNoteV1 } from "./moveOnSummaryV1";
+import { formatReviewCoverageV1, type ReviewCoverageCountsV1 } from "./reviewScopeGapV1";
 
 /** The last summary first, then the Implementation and Apply Review run logs, newest number first. */
 async function listRoundReportPathsV1(taskFolderPath: string): Promise<string[]> {
@@ -71,16 +72,36 @@ async function loadRoundItemNotesV1(
   return readAny ? notes : undefined;
 }
 
-/** What the last dispatched review of a task's stage could read: `"full"` or "read N of M changed files". */
-const readCoverageByTaskStage = new Map<string, string>();
+/** What the last dispatched review of a task's stage was given, and whether it could open files itself. */
+const readCoverageByTaskStage = new Map<
+  string,
+  { readonly counts: ReviewCoverageCountsV1 | "full"; readonly canOpenFiles?: boolean }
+>();
 
-export function recordReviewReadCoverageV1(taskFolderPath: string, stage: TaskStage, coverage: string): void {
-  readCoverageByTaskStage.set(`${taskFolderPath}::${stage}`, coverage);
+/** Called at dispatch, before it is known which model answers. */
+export function recordReviewReadCoverageV1(
+  taskFolderPath: string,
+  stage: TaskStage,
+  counts: ReviewCoverageCountsV1 | "full"
+): void {
+  readCoverageByTaskStage.set(`${taskFolderPath}::${stage}`, { counts });
 }
 
-/** `undefined` when no review of that stage was dispatched in this session. */
+/** Called when the review completes, for the model that actually answered. */
+export function recordReviewFileAccessV1(taskFolderPath: string, stage: TaskStage, canOpenFiles: boolean): void {
+  const key = `${taskFolderPath}::${stage}`;
+  const record = readCoverageByTaskStage.get(key);
+  if (record) readCoverageByTaskStage.set(key, { ...record, canOpenFiles });
+}
+
+/**
+ * `"full"`, or the coverage line ("given N of M changed files in full; …"). `undefined` when no review of that
+ * stage was dispatched in this session.
+ */
 export function readReviewReadCoverageV1(taskFolderPath: string, stage: TaskStage): string | undefined {
-  return readCoverageByTaskStage.get(`${taskFolderPath}::${stage}`);
+  const record = readCoverageByTaskStage.get(`${taskFolderPath}::${stage}`);
+  if (record === undefined) return undefined;
+  return record.counts === "full" ? "full" : formatReviewCoverageV1(record.counts, record.canOpenFiles);
 }
 
 export async function loadMoveOnSummaryV1(

@@ -59,7 +59,7 @@ void describe("formatted task facts", () => {
     const long = Array.from({ length: 8 }, () => "x".repeat(590));
     const text = formatTaskDiagnosisV1(
       facts({
-        coverage: { text: "the review read 4 of 9 changed files" },
+        coverage: { text: "the review was given 4 of 9 changed files in full; 5 dropped for size" },
         lastRoundModels: "model-a",
         review: { stage: "s", file: "f.md", score: 6, blockers: long },
         recentRounds: long,
@@ -67,7 +67,7 @@ void describe("formatted task facts", () => {
       })
     );
     assert.match(text, /left out for size/);
-    assert.match(text, /Review coverage: the review read 4 of 9/);
+    assert.match(text, /Review coverage: the review was given 4 of 9 changed files in full/);
     assert.match(text, /Models of the last round: model-a/);
   });
 

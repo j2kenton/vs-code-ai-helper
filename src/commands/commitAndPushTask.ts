@@ -26,6 +26,8 @@ import { decideCommitPushChecksReuseV1 } from "../utils/commitPushChecksReuseV1"
 import { estimateChecksMinutesV1, readPublishChecksOutcomeV1 } from "../utils/publishChecksOutcomeV1";
 import { appendChatMessageV1 } from "../utils/chatHistoryStore";
 import { runPublishScopeCheck } from "../utils/publishScopeCheck";
+import { describeSinceLastPublishPassV1 } from "../utils/lastPublishPassV1";
+import { beginCompletePublishRunV1, recordCompletePublishRunV1 } from "../utils/recordCompletePublishRunV1";
 import { checkPublishPreflight } from "../utils/publishPreflight";
 import { runGitCommand, resolveGitRepo, checkGitPublishReadiness, GitPublishReadiness, resolveHeadCommitSha, repoRelativePathV1 } from "../utils/gitRepoInfo";
 import { buildCommitPushUnstagedListV1, describeCommitPushUnstagedListV1 } from "../utils/commitPushUnstagedListV1";
@@ -2017,9 +2019,15 @@ export type CommitPushCompletionChecksResultV1 =
  * bugs5 Step 10: the chat line that says why the checks run again before Commit & Push, with how
  * long the last run took when that is known. Exported for direct unit testing.
  */
-export function describeCommitPushFreshRunV1(reason: string, minutes: number | undefined): string {
+export function describeCommitPushFreshRunV1(
+  reason: string,
+  minutes: number | undefined,
+  /** When the checks last passed and what has changed since. */
+  sinceLastPass?: string
+): string {
   const duration = minutes !== undefined ? ` The last run took about ${minutes} min.` : "";
-  return `Running the Publish Checks again before committing: ${reason}.${duration}`;
+  const since = sinceLastPass ? ` ${sinceLastPass}` : "";
+  return `Running the Publish Checks again before committing: ${reason}.${duration}${since}`;
 }
 
 /** bugs5 Step 10: the label of the run-the-checks choice, with the last run's length when known. */
@@ -2056,18 +2064,15 @@ async function decideCurrentCommitPushChecksReuseV1(
 }
 
 /**
- * Whether the recorded pass this attempt relied on still matches the tree. True
- * when the attempt ran the checks itself (nothing was relied on).
+ * Whether a recorded pass matches the tree right now, whoever produced it: what
+ * a stopped attempt may promise about the next one.
  *
  * @internal exported for testing
  */
-export async function isReusedCommitPushChecksStillCurrentV1(
+export async function isCommitPushRecordedPassReusableNowV1(
   resolvedTask: ResolvedTaskContext,
   decide?: typeof decideCommitPushChecksReuseV1
 ): Promise<boolean> {
-  if (!commitPushChecksWereReusedV1(resolvedTask.taskFolderPath)) {
-    return true;
-  }
   return (await decideCurrentCommitPushChecksReuseV1(resolvedTask, decide)).reuse;
 }
 
@@ -2248,7 +2253,8 @@ export async function runCommitPushCompletionChecksV1(
   // push), so it's surfaced directly by executeCommitPushV1's own pre-check
   // instead of going through the failing-checks modal below, which is
   // reserved for lint/test failures.
-  let freshChecksRequired = false;
+  // Set once this attempt has started its own check run.
+  let checksRanOnce = false;
   // Set when the owner answers "Not now" to the run-the-checks card; nothing has run or changed.
   let checksRunDeclined = false;
   // The commit, files and command set each check run starts from. The last run's
@@ -2263,29 +2269,37 @@ export async function runCommitPushCompletionChecksV1(
     // commit, working tree, scope and command set stands in for a fresh run (the
     // reported case re-ran a 12-minute `verify` a minute after it passed). A
     // result that is missing, failing, stale or different runs fresh, and says why.
-    // Only the first pass can reuse: after Fix with AI the tree has changed.
-    if (!freshChecksRequired) {
-      const reuse = await decideCurrentCommitPushChecksReuseV1(resolvedTask);
-      if (reuse.reuse) {
-        noteCommitPushChecksReusedV1(resolvedTask.taskFolderPath, true);
-        op.report(reuse.message);
-        await postCommitPushChecksLineV1(resolvedTask, reuse.message);
-        // The chat line is a write into the task folder; the pass is tied to the tree as it is now.
-        checkedIdentity = await captureCommitPushCheckedTreeV1(resolvedTask);
-        return reuse.result;
-      }
-      op.report(`Running the checks fresh: ${reuse.reason}.`);
-      // bugs5 Step 10: said in the chat history, before any check starts, so the owner (and a
-      // later session reading chat-v1.json) can see why the 20-35 minutes are being spent.
-      const lastRun = readPublishChecksOutcomeV1(resolvedTask.taskFolderPath);
-      const minutes = estimateChecksMinutesV1(lastRun);
-      await postCommitPushChecksLineV1(resolvedTask, describeCommitPushFreshRunV1(reuse.reason, minutes));
+    // Asked again after Fix with AI: the fix round records its own complete run,
+    // so its pass is reused when it still matches.
+    const reuse = await decideCurrentCommitPushChecksReuseV1(resolvedTask);
+    if (reuse.reuse) {
+      noteCommitPushChecksReusedV1(resolvedTask.taskFolderPath, true);
+      op.report(reuse.message);
+      await postCommitPushChecksLineV1(resolvedTask, reuse.message);
+      // The chat line is a write into the task folder; the pass is tied to the tree as it is now.
+      checkedIdentity = await captureCommitPushCheckedTreeV1(resolvedTask);
+      return reuse.result;
+    }
+    const scopeFolder = resolvePublishScopeFolder(
+      vscode.Uri.file(resolvedTask.taskFolderPath),
+      resolvedTask.progress
+    ).folder;
+    op.report(`Running the checks fresh: ${reuse.reason}.`);
+    // bugs5 Step 10: said in the chat history, before any check starts, so the owner (and a
+    // later session reading chat-v1.json) can see why the 20-35 minutes are being spent.
+    const lastRun = readPublishChecksOutcomeV1(resolvedTask.taskFolderPath);
+    const minutes = estimateChecksMinutesV1(lastRun);
+    const sinceLastPass = await describeSinceLastPublishPassV1(vscode.Uri.file(resolvedTask.taskFolderPath), scopeFolder);
+    await postCommitPushChecksLineV1(resolvedTask, describeCommitPushFreshRunV1(reuse.reason, minutes, sinceLastPass));
+    // Choosing Fix with AI already asked for the checks to run again, so only the first pass asks.
+    if (!checksRanOnce) {
       // bugs5 Step 10: the owner chooses whether to spend that time now, or stops with nothing touched.
       const runNow = await askCommitPushInChatV1({
         taskFolderUri: vscode.Uri.file(resolvedTask.taskFolderPath),
         decisionKey: "commitPushRunChecksNow",
         whatHappened:
-          `${commitPushTaskLabel(resolvedTask)}: the recorded Publish Checks can't be used because ${reuse.reason}.`,
+          `${commitPushTaskLabel(resolvedTask)}: the recorded Publish Checks can't be used because ${reuse.reason}. ` +
+          sinceLastPass,
         whyUserNeeded:
           "Commit & Push needs passing checks on the files it will commit. Running them takes a while, so it asks first.",
         options: [
@@ -2312,10 +2326,11 @@ export async function runCommitPushCompletionChecksV1(
           missingScripts: [],
         };
       }
-      // Still before any check starts: the identity must not include the chat line just written.
-      checkedIdentity = await captureCommitPushCheckedTreeV1(resolvedTask);
     }
-    freshChecksRequired = true;
+    checksRanOnce = true;
+    // Still before any check starts: the identity must not include the chat line just written.
+    checkedIdentity = await captureCommitPushCheckedTreeV1(resolvedTask);
+    const completeRun = await beginCompletePublishRunV1(scopeFolder);
     const preflight = (await runTrackedOperation(
       lockKey,
       { parent: op, label: "Completion checks", stage: "publish", kind: "completion-checks" },
@@ -2338,6 +2353,12 @@ export async function runCommitPushCompletionChecksV1(
       await runPublishScopeCheck(
         vscode.Uri.file(resolvedTask.taskFolderPath),
         resolvedTask.progress
+      );
+      await recordCompletePublishRunV1(
+        vscode.Uri.file(resolvedTask.taskFolderPath),
+        completeRun,
+        preflight.lintPayload,
+        { token: op.token }
       );
       return preflight.lintPayload;
     }

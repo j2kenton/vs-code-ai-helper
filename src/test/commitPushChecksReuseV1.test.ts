@@ -254,11 +254,17 @@ void describe("what stopped a Commit & Push is named, never 'cancelled by the ow
     assert.doesNotMatch(text ?? "", /cancelled/i);
   });
 
-  void it("does not promise skipped checks unless this attempt reused a recorded result", () => {
-    recordCommitPushStopV1(TASK, "timedOut", "commitPushFinalScopeConfirmation");
-    const text = takeCommitPushStopTextV1(TASK);
+  void it("does not promise skipped checks when no recorded pass is reusable", () => {
+    recordCommitPushStopV1(TASK, "timedOut", "commitPushRunChecksNow");
+    const text = takeCommitPushStopTextV1(TASK, { checksStillReusable: false });
     assert.match(text ?? "", /the checks will run again/);
     assert.doesNotMatch(text ?? "", /will not re-run/);
+  });
+
+  void it("promises no re-run for a pass this attempt produced itself", () => {
+    recordCommitPushStopV1(TASK, "dismissed", "commitPushFinalScopeConfirmation");
+    const text = takeCommitPushStopTextV1(TASK, { checksStillReusable: true });
+    assert.match(text ?? "", /the checks will not re-run/);
   });
 
   void it("an interruption names the reload, and a dismissal names the dismissed step", () => {

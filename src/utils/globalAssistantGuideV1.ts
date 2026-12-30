@@ -28,6 +28,7 @@ REVIEW SCOPE
 
 - "Review scope: partial" means the review was shown only some of the changed files. Its score says nothing about the rest, and the missing coverage can hold the score down, so more fix rounds won't raise it.
 - A file that was cut for size can't be fixed by adding it again. Look at what the review says it left out.
+- "given N of M changed files in full" counts the files whose whole contents were in the review's prompt, not the files it read: a model that can open files may have opened the rest.
 
 A RUN THAT MAY BE DEAD
 

@@ -670,6 +670,10 @@ export async function generateImplReviewContextPack(
   embeddedContentBytes: number;
   /** Relative paths omitted entirely because the content-size budget ran out. */
   omittedRelPaths: readonly string[];
+  /** Included only in part: an excerpt, a truncated file or a "too large to embed" note. */
+  partialRelPaths: readonly string[];
+  /** Tracked paths rejected as unsafe or private, so left out of the review's file list. */
+  withheldRelPaths: readonly string[];
 }> {
   const taskFileUri = vscode.Uri.joinPath(taskFolderUri, TASK_FILENAME);
   const fullTaskContent = await readTextFileIfExists(taskFileUri);
@@ -731,7 +735,14 @@ export async function generateImplReviewContextPack(
       lines.push("- Do not refactor unrelated files.");
       lines.push("- Keep changes scoped to the request above.");
       lines.push("");
-      return { content: lines.join("\n"), isFallback: false, embeddedContentBytes: 0, omittedRelPaths: [] };
+      return {
+        content: lines.join("\n"),
+        isFallback: false,
+        embeddedContentBytes: 0,
+        omittedRelPaths: [],
+        partialRelPaths: [],
+        withheldRelPaths: [],
+      };
     }
 
     lines.push(
@@ -969,6 +980,8 @@ export async function generateImplReviewContextPack(
       isFallback: false,
       embeddedContentBytes,
       omittedRelPaths: omitted.map((o) => o.relPath),
+      partialRelPaths: partialRelPathsV1(included),
+      withheldRelPaths: rejectedPaths,
     };
   }
 
@@ -1018,6 +1031,7 @@ export async function generateImplReviewContextPack(
 
   let fallbackEmbeddedContentBytes = 0;
   let fallbackOmittedRelPaths: string[] = [];
+  let fallbackPartialRelPaths: string[] = [];
   if (uniqueDocs.length > 0) {
     lines.push("## Open Editor Contents (Fallback)");
     lines.push("");
@@ -1043,6 +1057,7 @@ export async function generateImplReviewContextPack(
       0
     );
     fallbackOmittedRelPaths = omitted.map((o) => o.relPath);
+    fallbackPartialRelPaths = partialRelPathsV1(included);
 
     for (const result of included) {
       if (result.content !== undefined) {
@@ -1097,7 +1112,28 @@ export async function generateImplReviewContextPack(
     isFallback: true,
     embeddedContentBytes: fallbackEmbeddedContentBytes,
     omittedRelPaths: fallbackOmittedRelPaths,
+    partialRelPaths: fallbackPartialRelPaths,
+    withheldRelPaths: [],
   };
+}
+
+/** A file deleted from disk has nothing more to give, so it is not "in part". */
+function partialRelPathsV1(
+  included: readonly {
+    readonly relPath: string;
+    readonly content: string | undefined | null;
+    readonly contentKind?: string;
+    readonly isOversizedStanza?: boolean;
+    readonly truncated?: boolean;
+  }[]
+): string[] {
+  return included
+    .filter(
+      (r) =>
+        r.content !== undefined &&
+        (r.contentKind === "changed-regions-excerpt" || r.isOversizedStanza === true || r.truncated === true)
+    )
+    .map((r) => r.relPath);
 }
 
 /**
@@ -1118,8 +1154,10 @@ export async function writeImplReviewContextPack(
   /** See `generateImplReviewContextPack`'s matching field. */
   embeddedContentBytes: number;
   omittedRelPaths: readonly string[];
+  partialRelPaths: readonly string[];
+  withheldRelPaths: readonly string[];
 }> {
-  const { content, isFallback, embeddedContentBytes, omittedRelPaths } =
+  const { content, isFallback, embeddedContentBytes, omittedRelPaths, partialRelPaths, withheldRelPaths } =
     await generateImplReviewContextPack(
       taskFolderUri,
       workspaceUri,
@@ -1129,5 +1167,5 @@ export async function writeImplReviewContextPack(
       maxTotalChars
     );
   const contextPackUri = await writeContextPackContent(taskFolderUri, content);
-  return { contextPackUri, isFallback, embeddedContentBytes, omittedRelPaths };
+  return { contextPackUri, isFallback, embeddedContentBytes, omittedRelPaths, partialRelPaths, withheldRelPaths };
 }

@@ -243,7 +243,7 @@ void describe("replay: the questions of 2026-11-05", () => {
   void it("Why is the review score stuck at 6?", async () => {
     const task = writeTask(fixture<ScenarioV1>("stuck-score.json"));
     const facts = factsOf(await ask(task, "Why is the review score stuck at 6?", deps("2026-11-05T09:00:00.000Z")));
-    assert.match(facts, /the score is held because the review read only 40 of 207 changed files/);
+    assert.match(facts, /the score is held because only 40 of 207 changed files were in the review's list/);
   });
 
   void it("Should I click Build the 69 open plan items?", async () => {

@@ -135,18 +135,89 @@ export function describeReviewedCountV1(gap: ReviewScopeGapV1): string {
   return `${base} (${gap.productionReviewedCount} of ${gap.productionChangedCount} production files)`;
 }
 
+/** How a review was given the changed files; each file is in exactly one group. */
+export interface ReviewCoverageCountsV1 {
+  readonly changed: number;
+  readonly notListed: number;
+  readonly droppedForSize: number;
+  readonly inPart: number;
+  readonly full: number;
+}
+
 /**
- * v1 fixes item 3: "read 4 of 34 changed files", counting a file once whether it was left out of the
- * review's list or had its contents dropped for size. `undefined` when the review got every changed file.
+ * Put each changed file in the first group that applies: not in the review's list, contents dropped for size,
+ * contents given in part, given in full. `undefined` when every changed file was given in full.
  */
-export function describeReadCoverageV1(
+export function countReviewCoverageV1(
   changedFiles: readonly string[],
-  notInScope: readonly string[],
-  omittedForSize: readonly string[]
-): string | undefined {
+  notInList: readonly string[],
+  droppedForSize: readonly string[],
+  givenInPart: readonly string[] = []
+): ReviewCoverageCountsV1 | undefined {
   const changed = new Set(changedFiles.map(normalizeRelV1));
-  const unread = new Set([...notInScope, ...omittedForSize].map(normalizeRelV1).filter((file) => changed.has(file)));
-  return unread.size === 0 ? undefined : `read ${changed.size - unread.size} of ${changed.size} changed files`;
+  const unlisted = new Set(notInList.map(normalizeRelV1));
+  const dropped = new Set(droppedForSize.map(normalizeRelV1));
+  const partial = new Set(givenInPart.map(normalizeRelV1));
+  const counts = { notListed: 0, droppedForSize: 0, inPart: 0, full: 0 };
+  for (const file of changed) {
+    if (unlisted.has(file)) counts.notListed += 1;
+    else if (dropped.has(file)) counts.droppedForSize += 1;
+    else if (partial.has(file)) counts.inPart += 1;
+    else counts.full += 1;
+  }
+  return counts.full === changed.size ? undefined : { changed: changed.size, ...counts };
+}
+
+/**
+ * "given 4 of 36 changed files in full; 21 more were listed for it to open itself; 11 were not in its list".
+ * `canOpenFiles` is undefined until the review has completed. It says what Ensemble gave the reviewer, never
+ * what the reviewer read.
+ */
+export function formatReviewCoverageV1(counts: ReviewCoverageCountsV1, canOpenFiles?: boolean): string {
+  const was = (count: number): string => (count === 1 ? "was" : "were");
+  const { changed, notListed, droppedForSize, inPart, full } = counts;
+  const clauses = [`given ${full} of ${changed} changed files in full`];
+  if (inPart > 0) clauses.push(`${inPart} more in part`);
+  if (canOpenFiles === false) {
+    const notShown = droppedForSize + notListed;
+    if (notShown > 0) {
+      const why = [
+        ...(droppedForSize > 0 ? [`${droppedForSize} dropped for size`] : []),
+        ...(notListed > 0 ? [`${notListed} not in its list`] : []),
+      ];
+      clauses.push(`the other ${notShown} ${was(notShown)} not shown to it (${why.join(", ")})`);
+    }
+  } else if (canOpenFiles === true) {
+    if (droppedForSize > 0) {
+      clauses.push(`${droppedForSize} more ${was(droppedForSize)} listed for it to open itself`);
+    }
+    if (notListed > 0) clauses.push(`${notListed} ${was(notListed)} not in its list`);
+  } else {
+    if (droppedForSize > 0) clauses.push(`${droppedForSize} dropped for size`);
+    if (notListed > 0) clauses.push(`${notListed} not in its list`);
+  }
+  return clauses.join("; ");
+}
+
+const COVERAGE_CLAUSE_V1 = [
+  String.raw`\d+ more in part`,
+  String.raw`\d+ more (?:was|were) listed for it to open itself`,
+  String.raw`\d+ (?:was|were) not in its list`,
+  String.raw`the other \d+ (?:was|were) not shown to it \([^)]*\)`,
+  String.raw`\d+ dropped for size`,
+  String.raw`\d+ not in its list`,
+].join("|");
+const COVERAGE_LINE_RE_V1 = new RegExp(
+  String.raw`\bgiven (\d+) of (\d+) changed files in full(?:; (?:${COVERAGE_CLAUSE_V1}))*`,
+  "i"
+);
+
+/** Read back a line `formatReviewCoverageV1` wrote. */
+export function parseReviewCoverageLineV1(
+  text: string
+): { readonly full: number; readonly changed: number; readonly line: string } | undefined {
+  const match = COVERAGE_LINE_RE_V1.exec(text);
+  return match ? { full: Number(match[1]), changed: Number(match[2]), line: match[0] } : undefined;
 }
 
 const MAX_LISTED_MISSING_V1 = 120;

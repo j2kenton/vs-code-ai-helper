@@ -13,6 +13,7 @@ import {
   type OwnerDecisionRowV1,
 } from "./implementationChecklist";
 import { isNoDeviationStatementV1, parseOwnerDecisionsNeededV1, type ReviewBlocker } from "./reviewReadiness";
+import { parseReviewCoverageLineV1 } from "./reviewScopeGapV1";
 
 const LIST_CAP_V1 = 8;
 
@@ -248,9 +249,13 @@ export interface ReviewCoverageV1 {
   readonly changed?: number;
   readonly text: string;
   readonly estimate?: boolean;
+  /** `read` counts the files in the review's list, not the ones it was given in full. */
+  readonly listOnly?: boolean;
 }
 
-const COVERAGE_V1 = /\b(?:read|reviewed) (\d+) of (\d+) changed files/i;
+/** The ended line's older form, and the saved review's scope note. */
+const OLD_READ_V1 = /\bread (\d+) of (\d+) changed files/i;
+const REVIEWED_NOTE_V1 = /\breviewed (\d+) of (\d+) changed files/i;
 
 export function describeReviewCoverageV1(input: {
   readonly sessionRecord?: string;
@@ -258,12 +263,20 @@ export function describeReviewCoverageV1(input: {
   readonly ledgerChangedFiles?: readonly string[];
   readonly implReviewFiles?: readonly string[];
 }): ReviewCoverageV1 | undefined {
-  if (input.sessionRecord === "full") return { text: "the review read every changed file" };
-  const match = COVERAGE_V1.exec(input.sessionRecord ?? "") ?? COVERAGE_V1.exec(input.scopeNote ?? "");
-  if (match) {
-    const read = Number(match[1]);
-    const changed = Number(match[2]);
-    return { read, changed, text: `the review read ${read} of ${changed} changed files` };
+  if (input.sessionRecord === "full") return { text: "the review was given every changed file in full" };
+  const line = parseReviewCoverageLineV1(input.sessionRecord ?? "");
+  if (line) return { read: line.full, changed: line.changed, text: `the review was ${line.line}` };
+  const old = OLD_READ_V1.exec(input.sessionRecord ?? "");
+  if (old) {
+    const read = Number(old[1]);
+    const changed = Number(old[2]);
+    return { read, changed, text: `the review was given ${read} of ${changed} changed files in full` };
+  }
+  const note = REVIEWED_NOTE_V1.exec(input.scopeNote ?? "");
+  if (note) {
+    const read = Number(note[1]);
+    const changed = Number(note[2]);
+    return { read, changed, listOnly: true, text: `${read} of ${changed} changed files were in the review's list` };
   }
   if (!input.ledgerChangedFiles?.length || !input.implReviewFiles) return undefined;
   const reviewSet = new Set(input.implReviewFiles);
@@ -285,8 +298,12 @@ export function describeStuckScoreV1(input: {
   const partial = coverage.read !== undefined && coverage.changed !== undefined && coverage.read < coverage.changed;
   if (!partial || !input.blockers.some((blocker) => blocker.category === "review-confidence")) return undefined;
   const others = input.blockers.filter((blocker) => blocker.category !== "review-confidence").map((blocker) => blocker.description);
+  const gap =
+    coverage.listOnly || coverage.estimate
+      ? `only ${coverage.read} of ${coverage.changed} changed files were in the review's list`
+      : `the review was given only ${coverage.read} of ${coverage.changed} changed files in full`;
   return (
-    `the score is held because the review read only ${coverage.read} of ${coverage.changed} changed files, so another fix round won't raise it by itself` +
+    `the score is held because ${gap}, so another fix round won't raise it by itself` +
     (others.length ? `. Other open blockers: ${capListV1(others).join("; ")}` : "")
   );
 }

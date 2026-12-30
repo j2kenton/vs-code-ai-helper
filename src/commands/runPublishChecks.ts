@@ -23,6 +23,7 @@ import {
   throwIfPublishChecksCancelledV1,
 } from "../utils/completionLint";
 import { runChecksFailedFirstV1 } from "../utils/failedFirstChecksV1";
+import { writeLastPublishPassV1 } from "../utils/lastPublishPassV1";
 import { runPublishScopeCheck } from "../utils/publishScopeCheck";
 import { maybeWarnAboutAutoUpdateV1 } from "../utils/autoUpdateWarningV1";
 import {
@@ -914,6 +915,15 @@ export async function runPublishChecks(
                   treeFingerprint: afterFingerprint,
                   ...withCommandIdentityV1(result.commandsRun),
                 });
+                if (afterSnapshot) {
+                  await writeLastPublishPassV1(taskFolderUri.fsPath, {
+                    scopeFolder: verifiedFolder,
+                    at: new Date().toISOString(),
+                    commitSha: afterSha,
+                    commandsRun: result.commandsRun,
+                    snapshot: afterSnapshot,
+                  });
+                }
               }
               // A finished run that cannot be tied to one unchanged commit and tree (the working
               // tree advanced mid-run, or HEAD could not be resolved) writes no stamp, and the

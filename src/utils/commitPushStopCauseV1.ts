@@ -9,8 +9,9 @@
  * the next attempt re-ran the 12-minute checks.
  *
  * The confirmation step records the cause here; the terminal presentation reads
- * it once. The note about the checks is only made when this attempt reused a
- * recorded passing result, because only then does the next attempt skip them.
+ * it once. The note about the checks is made from whether a recorded passing
+ * result (reused, or produced by this attempt) still matches the tree, because
+ * only then does the next attempt skip them.
  */
 
 export const COMMIT_PUSH_CONFIRMATION_TIMEOUT_MINUTES_V1 = 10;
@@ -78,6 +79,11 @@ export function describeCommitPushStopV1(stop: RecordedStopV1, checksReused: boo
   }
 }
 
+/** Whether a stop cause is waiting to be reported for this task. */
+export function hasRecordedCommitPushStopV1(taskFolderPath: string): boolean {
+  return stops.has(taskFolderPath);
+}
+
 /**
  * The notice for the cause recorded for this task, consumed so it is read once;
  * undefined when the run was not stopped by one of these causes.
@@ -85,17 +91,17 @@ export function describeCommitPushStopV1(stop: RecordedStopV1, checksReused: boo
 export function takeCommitPushStopTextV1(
   taskFolderPath: string,
   /**
-   * What the recorded result shows NOW. The earlier "this attempt reused it" flag
-   * says what was true when the checks were skipped, not whether the next attempt
-   * will skip them; pass false when the result no longer matches the tree.
+   * Whether a recorded pass matches the tree NOW, so the next attempt will skip
+   * the checks. The "this attempt reused it" flag only stands in when the caller
+   * does not say.
    */
   options?: { readonly checksStillReusable?: boolean }
 ): string | undefined {
   const stop = stops.get(taskFolderPath);
-  const reused = reusedChecks.has(taskFolderPath) && options?.checksStillReusable !== false;
+  const reusable = options?.checksStillReusable ?? reusedChecks.has(taskFolderPath);
   stops.delete(taskFolderPath);
   reusedChecks.delete(taskFolderPath);
-  return stop === undefined ? undefined : describeCommitPushStopV1(stop, reused);
+  return stop === undefined ? undefined : describeCommitPushStopV1(stop, reusable);
 }
 
 /**

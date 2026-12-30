@@ -81,7 +81,7 @@ export interface MoveOnFactsV1 {
   readonly planOfRecord: string;
   readonly itemEvidence?: Parameters<typeof listProvisionalTickedItemsV1>[1];
   readonly ownerDecisions?: readonly OwnerDecisionRowV1[];
-  /** `"full"`, or "read N of M changed files"; omitted when unknown. */
+  /** `"full"`, or the ended line's "given N of M changed files in full; …"; omitted when unknown. */
   readonly coverage?: string;
   /** Who reads the code next when coverage is partial. */
   readonly nextReader?: string;
@@ -106,7 +106,7 @@ function names(items: readonly string[], maxChars: number): string {
 }
 
 const ONE_LINE_SUMMARY_RE_V1 =
-  /^All (\d+) of \1 plan items are settled(?: and the review read every changed file)?(?: \(\d+ owner hand-offs? still to check\))?\.$/;
+  /^All (\d+) of \1 plan items are settled(?: and the review (?:read every changed file|was given every changed file in full))?(?: \(\d+ owner hand-offs? still to check\))?\.$/;
 
 /**
  * A card's own text, without a summary it leads with: for places that quote the card's first line.
@@ -134,7 +134,7 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
   const partial = facts.coverage !== undefined && facts.coverage !== "full" ? facts.coverage : undefined;
   const handOffs = listOpenOwnerHandOffTextsV1(facts.planOfRecord);
   if (remaining === 0 && partial === undefined) {
-    const read = facts.coverage === "full" ? " and the review read every changed file" : "";
+    const read = facts.coverage === "full" ? " and the review was given every changed file in full" : "";
     const waiting = handOffs.length > 0 ? ` (${handOffs.length} owner hand-off${handOffs.length === 1 ? "" : "s"} still to check)` : "";
     return `All ${total} of ${total} plan items are settled${read}${waiting}.`;
   }
@@ -191,7 +191,7 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
 
   const lines = [`${settled} of ${total} plan items are settled (${describeOpenAndHandOffsV1(facts.planOfRecord)}).`];
   if (partial !== undefined) {
-    lines.push(`The review ${partial}${facts.nextReader ? `; ${facts.nextReader} reads the code next` : ""}.`);
+    lines.push(`The review was ${partial}${facts.nextReader ? `; ${facts.nextReader} reads the code next` : ""}.`);
   }
   if (present.length > 0) {
     lines.push(
@@ -206,7 +206,7 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
   const why = facts.why.replace(/\s*\n\s*/g, " ");
   lines.push(`${facts.recommended ? "Why moving on is still right" : "What supports moving on"}: ${why}`);
   const closers = present.map(([, , who]) => who);
-  if (partial !== undefined) closers.push(facts.nextReader ? `${facts.nextReader} covers the unread files` : "a later review covers the unread files");
+  if (partial !== undefined) closers.push(`${facts.nextReader ?? "a later review"} covers the files it wasn't given in full`);
   lines.push(`Who closes the gap: ${closers.join("; ")}.`);
   const risks: string[] = [];
   if (unbuilt.length > 0) risks.push("part of the plan ships unbuilt");
@@ -214,7 +214,7 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
   if (needsMachine.length + unproven.length > 0) risks.push("something written may not work");
   if (unchecked.length + awaitingTests.length > 0) risks.push("something marked done may not work");
   if (handOffs.length > 0) risks.push("a hand-off check may fail after install");
-  if (partial !== undefined) risks.push("a fault in an unread file goes unnoticed");
+  if (partial !== undefined) risks.push("a fault in a file it wasn't given in full goes unnoticed");
   lines.push(`If the gap is real: ${risks.join("; ") || "a remaining item is missed"}.`);
   return lines.join("\n");
 }

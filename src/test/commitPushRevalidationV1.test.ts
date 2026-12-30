@@ -10,7 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe as nodeDescribe, it as nodeIt, type TestContext } from "node:test";
 import {
-  isReusedCommitPushChecksStillCurrentV1,
+  isCommitPushRecordedPassReusableNowV1,
   revalidateReusedCommitPushChecksV1,
   verifyCommitPushCheckedTreeBeforeStagingV1,
   type CommitPushTreeReaderV1,
@@ -57,7 +57,6 @@ void describe("revalidating a reused pass after confirmation (bugs3 Step 17)", (
   it("asks nothing when this attempt ran the checks itself", async () => {
     const stub = deciding(STALE);
     assert.deepEqual(await revalidateReusedCommitPushChecksV1(TASK, stub.decide), { ok: true });
-    assert.equal(await isReusedCommitPushChecksStillCurrentV1(TASK, stub.decide), true);
     assert.equal(stub.calls, 0);
   });
 
@@ -223,6 +222,11 @@ void describe("restart wording follows the result as it is now (bugs3 Step 17)",
     const text = takeCommitPushStopTextV1(TASK_FOLDER, { checksStillReusable: false }) ?? "";
     assert.match(text, /the checks will run again/);
     assert.doesNotMatch(text, /will not re-run/);
+  });
+
+  it("asks the recorded result even when this attempt ran the checks itself", async () => {
+    assert.equal(await isCommitPushRecordedPassReusableNowV1(TASK, deciding(REUSE).decide), true);
+    assert.equal(await isCommitPushRecordedPassReusableNowV1(TASK, deciding(STALE).decide), false);
   });
 
   it("keeps the earlier behaviour when the caller does not say", () => {

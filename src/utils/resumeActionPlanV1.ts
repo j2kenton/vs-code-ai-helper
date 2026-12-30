@@ -422,7 +422,7 @@ export function loadPublishCheckStateFactV1(
     return { state: current ? "passedCurrent" : "passedStale", at: record.at };
   }
   if (record.outcome === "failed") {
-    // A fix round saves its own result but not the run record.
+    // An older version's fix round saved its own result but not the run record.
     const fixedSince = payload?.passed === true && Date.parse(payload.runAt) > Date.parse(record.at);
     const what = fixedSince ? "a fix round has passed since, so run them again." : whatFailed();
     return { state: "failed", at: record.at, what };

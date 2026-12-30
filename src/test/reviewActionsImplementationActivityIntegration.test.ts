@@ -1153,6 +1153,25 @@ void describe("round-progress.md lifecycle through the real implementation dispa
     assert.match(result.summary, /## Plan Item Checklist/);
   });
 
+  void it("writes a named folder with no changed files to the run log", async () => {
+    const changedPath = "src/folder-log-edit.txt";
+    // The stubbed `writeRunLog` only returns this path; the section is appended to an existing log.
+    const logPath = path.join(REAL_ROOT, "runs", "round.md");
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    fs.writeFileSync(logPath, "# Run\n", "utf8");
+    await runReportCorrectionScenario({
+      safeTransport: false,
+      originalFilesChanged: [changedPath],
+      originalSummary: [
+        "## Files Changed", `- \`${changedPath}\`: edit`, "- `docs/nothing/`: notes",
+        "## Verification", "- Not run.", "## Plan Item Checklist", "- [x] Do the thing.",
+      ].join("\n"),
+    });
+    const log = fs.readFileSync(logPath, "utf8");
+    assert.match(log, /## Folders that matched nothing/);
+    assert.match(log, /names the folder `docs\/nothing\/`, which contains none of this round's changed files/);
+  });
+
   void it("does not dispatch a correction when no enforced safe transport exists", async () => {
     const changedPath = "src/report-correction-safe-fallback-edit.txt";
     const result = await runReportCorrectionScenario({ safeTransport: false, originalFilesChanged: [changedPath] });

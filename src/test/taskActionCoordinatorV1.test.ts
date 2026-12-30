@@ -510,6 +510,11 @@ void describe("taskActionCoordinatorV1", () => {
     );
     const outcome = await harness.coordinator.executeAction(baseRequest());
     assert.equal(outcome.kind, "completed");
+    assert.equal(
+      outcome.kind === "completed" ? outcome.provider?.noFileAccess : "not completed",
+      undefined,
+      "a reviewer given read tools can open files"
+    );
     assert.equal(probe.created.value, 1, "a tool-less provider must be given the read session");
     // Attaching tools silently is the same failure as not attaching them: the
     // model has to be told, and told which root id to pass.
@@ -530,6 +535,7 @@ void describe("taskActionCoordinatorV1", () => {
     );
     const outcome = await harness.coordinator.executeAction(baseRequest());
     assert.equal(outcome.kind, "completed");
+    assert.equal(outcome.kind === "completed" ? outcome.provider?.noFileAccess : "not completed", undefined);
     assert.equal(probe.created.value, 0, "a CLI provider already reads files and needs no session");
     assert.doesNotMatch(seen.prompt, /Workspace access/);
   });
@@ -553,6 +559,7 @@ void describe("taskActionCoordinatorV1", () => {
     );
     const outcome = await harness.coordinator.executeAction(baseRequest());
     assert.equal(outcome.kind, "completed", "a failed read-session attach must still run the row, tool-less");
+    assert.equal(outcome.kind === "completed" ? outcome.provider?.noFileAccess : undefined, true);
     assert.doesNotMatch(seen.prompt, /## Workspace access\s*$/m, "must not claim tools it does not have");
     assert.match(seen.prompt, /Workspace access — unavailable this attempt/);
     assert.match(seen.prompt, /could not be attached/);

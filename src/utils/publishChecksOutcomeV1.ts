@@ -304,10 +304,13 @@ export function readPublishChecksOutcomeV1(taskFolderPath: string): PublishCheck
  * move the report's status line off "Not yet reviewed". A report that already
  * holds a real review keeps its own verdict (see `mergePublishStatusLineSection`).
  * Never throws: recording the outcome must not turn a settled run into a crash.
+ * `keepReport` (the Publish review only) leaves the report's stamp and status
+ * line alone, so the review can still be saved; the record still blocks reuse.
  */
 export async function recordPublishChecksOutcomeV1(
   taskFolderUri: vscode.Uri,
-  outcome: PublishChecksOutcomeV1
+  outcome: PublishChecksOutcomeV1,
+  options: { readonly keepReport?: boolean } = {}
 ): Promise<void> {
   try {
     // Let any pending running-record update land first so it cannot overwrite this result.
@@ -325,6 +328,9 @@ export async function recordPublishChecksOutcomeV1(
       toWrite = Number.isFinite(durationMs) && durationMs > 0 ? { ...outcome, durationMs } : outcome;
     }
     await writeFileAtomicV1(outcomeFilePathV1(taskFolderUri.fsPath), `${JSON.stringify({ version: 1, ...toWrite }, null, 2)}\n`);
+    if (options.keepReport) {
+      return;
+    }
     // A failure replaces an earlier pass: a run that failed, or one that was interrupted after one of
     // its own commands had already failed, leaves no passing stamp behind. A run that merely stopped
     // (cancelled, interrupted with no failure) leaves the earlier pass alone.
