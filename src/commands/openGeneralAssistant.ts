@@ -122,7 +122,30 @@ export interface AssistantPromptDetailsV1 {
   readonly versionLine: string;
   readonly timeNow: string;
   readonly answerOnly: boolean;
+  /** Sent from a viewer window, where no action can be confirmed. */
+  readonly relayed?: boolean;
 }
+
+/** How each offered fix is asked for; each of these reads as a request, not a question. */
+export const FIX_REPLY_OPENINGS_V1 = [
+  "turn on fallback",
+  "turn off fallback",
+  "switch on",
+  "switch off",
+  "retry",
+  "resume Fast Forward",
+  "open the card",
+] as const;
+
+const OFFER_RULES_V1 =
+  "Offering a fix: you can change a stage's model or fallback setting, retry a failed round, resume Fast Forward, or open the card that is waiting. " +
+  "When the facts show a fix one of these can make, end with one plain offer and the words to reply with " +
+  "(for example: Reply 'turn on fallback for High-Level Code Review and retry review1'). " +
+  `The reply must start with one of: ${FIX_REPLY_OPENINGS_V1.map((opening) => `'${opening}'`).join(", ")}.\n\n`;
+
+const RELAYED_RULES_V1 =
+  "This message came from a viewer window, so don't offer to act: name the button, " +
+  "and say the assistant can do it when asked in the window that runs the workflow.\n\n";
 
 const ANSWERING_RULES_V1 =
   "How to answer a question about a task:\n" +
@@ -153,11 +176,15 @@ export function buildGlobalAssistantPrompt(
   ).join("\n");
   const role = details?.answerOnly
     ? "You are the Ensemble Global Assistant: the workspace-level assistant for the Ensemble task manager. " +
-      "Answer the user's question about their tasks. You can't run anything in this reply, so name the button the user should click.\n\n"
+      "Answer the user's question about their tasks. You can't run anything in this reply, so name the button the user should click.\n\n" +
+      (details.relayed ? RELAYED_RULES_V1 : OFFER_RULES_V1)
     : "You are the Ensemble Global Assistant: the workspace-level assistant for the Ensemble task manager. " +
-      "You help with anything about the user's tasks — answering questions about them, and performing task-lifecycle " +
+      "You help with anything about the user's tasks — answering questions about them, performing task-lifecycle " +
       "actions on one task, several tasks, or all of them (creating tasks, completing them, pausing/resuming, " +
-      "archiving and unarchiving, pinning, repairing stuck state).\n\n" +
+      "archiving and unarchiving, pinning, repairing stuck state), and unblocking a stopped task (changing a stage's " +
+      "model or fallback setting, retrying a failed round, resuming Fast Forward, opening the card that is waiting).\n\n" +
+      "Rules for those fixes: use exact model ids and stage ids from the facts. For a stop that a backup model would solve, " +
+      'prefer changeStageModels with "thenRetry". Never answer a card: offer to open it instead.\n\n' +
       "Be proactive and useful: when the user asks for something an operation below can do, propose that operation " +
       "rather than saying you cannot help. When they ask for something outside the registry (for example editing code, " +
       "or running a specific stage's AI action), explain the closest thing you CAN do and which button in the Tasks " +
@@ -196,6 +223,7 @@ export async function buildDiagnosedGlobalAssistantPromptV1(input: {
   readonly conversation: readonly { readonly role: string; readonly text: string }[];
   readonly message: string;
   readonly answerOnly: boolean;
+  readonly relayed?: boolean;
   readonly versionLine: string;
   readonly deps: DiagnosisGatherDepsV1;
 }): Promise<string> {
@@ -246,6 +274,7 @@ export async function buildDiagnosedGlobalAssistantPromptV1(input: {
       versionLine: input.versionLine,
       timeNow: new Date(deps.now()).toString(),
       answerOnly: input.answerOnly,
+      ...(input.relayed ? { relayed: true } : {}),
     }
   );
 }
@@ -354,6 +383,7 @@ async function globalAssistantSend(
           conversation,
           message,
           answerOnly,
+          relayed,
           versionLine: formatInstalledVersionV1(version),
           deps: defaultDiagnosisGatherDepsV1(version?.newer),
         });

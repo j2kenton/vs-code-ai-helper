@@ -18,6 +18,7 @@ import { recoverActivationCheckpoint } from "../state/taskActivationCoordinator"
 import { runTrackedOperation, taskOperations } from "./taskOperations";
 import { askChatChoiceV1 } from "./chatChoiceV1";
 import { GLOBAL_ASSISTANT_CANONICAL_ID } from "./chatHistoryConstants";
+import { createGlobalAssistantFixOperationsV1 } from "./globalAssistantFixActionsV1";
 
 /**
  * The global assistant's structured action layer: a typed registry of
@@ -112,7 +113,22 @@ export interface GlobalAssistantOperation {
   /** Tasks the operation would touch — shown in the confirmation dialog. */
   affectedTasks(ctx: GlobalAssistantContext, payload: unknown): TaskWithProgress[];
   execute(ctx: GlobalAssistantContext, payload: unknown): Promise<GlobalActionOutcome>;
+  /**
+   * Works out exactly what would change before the confirmation card: the card shows it, and only
+   * the returned `run` carries it out. A refusal shows no card. Operations with `prepare` are never
+   * run through `execute`.
+   */
+  prepare?(ctx: GlobalAssistantContext, payload: unknown): Promise<GlobalActionPreparationV1>;
 }
+
+export type GlobalActionPreparationV1 =
+  | {
+      readonly kind: "ready";
+      readonly card: string;
+      readonly buttonLabel: string;
+      run(): Promise<GlobalActionOutcome>;
+    }
+  | { readonly kind: "refused"; readonly reason: string };
 
 const ARCHIVE_ELIGIBLE: readonly TaskStatus[] = ["completed"];
 
@@ -1033,6 +1049,7 @@ export const GLOBAL_ASSISTANT_OPERATIONS: readonly GlobalAssistantOperation[] = 
   unarchiveAllTasks,
   unarchiveTasks,
   repairStuckTask,
+  ...createGlobalAssistantFixOperationsV1(findTaskByFolder),
 ];
 
 export function getGlobalAssistantOperation(id: string): GlobalAssistantOperation | undefined {
@@ -1090,12 +1107,26 @@ export async function executeProposedAction(
     return `_The proposed ${operation.id} action was rejected: ${validationError}_`;
   }
 
+  let prepared: Extract<GlobalActionPreparationV1, { kind: "ready" }> | undefined;
   if (operation.requiresConfirmation) {
     if (isUnattendedExecutionV1()) {
       // Relayed from a viewer (unattendedExecutionV1.ts): no dialog here can
       // be answered, so the action is declined rather than left hanging.
       await appendAudit(ctx, operation.id, proposal.payload, [], "declined: no confirmation possible on the runner");
       return `_${unattendedRefusalV1(`Running "${operation.id}"`)}_`;
+    }
+    if (operation.prepare) {
+      let preparation: GlobalActionPreparationV1;
+      try {
+        preparation = await operation.prepare(ctx, proposal.payload);
+      } catch (error) {
+        preparation = { kind: "refused", reason: error instanceof Error ? error.message : String(error) };
+      }
+      if (preparation.kind === "refused") {
+        await appendAudit(ctx, operation.id, proposal.payload, [], `refused: ${preparation.reason}`);
+        return `_The ${operation.id} action can't run: ${preparation.reason}_`;
+      }
+      prepared = preparation;
     }
     const affected = operation.affectedTasks(ctx, proposal.payload);
     const taskList =
@@ -1110,27 +1141,39 @@ export async function executeProposedAction(
         taskName: "Global Assistant",
       },
       decisionKey: "confirmGlobalAssistantAction",
-      whatHappened: `The global assistant wants to run "${operation.id}".\n\nAffected tasks:\n${taskList}`,
+      whatHappened: prepared?.card ?? `The global assistant wants to run "${operation.id}".\n\nAffected tasks:\n${taskList}`,
       whyUserNeeded: "Consequential global assistant actions require explicit confirmation before executing.",
       options: [
-        { optionId: "runAction", label: "Run Action", description: `Execute "${operation.id}" on the affected tasks` },
+        {
+          optionId: "runAction",
+          label: prepared?.buttonLabel ?? "Run Action",
+          description: prepared ? "Do what this card describes" : `Execute "${operation.id}" on the affected tasks`,
+        },
         { optionId: "cancel", label: "Cancel", description: "Do not execute this action" },
       ],
       recommendedOptionId: "runAction",
     });
     if (choice !== "runAction") {
-      await appendAudit(ctx, operation.id, proposal.payload, [], "declined by user");
+      await appendAudit(ctx, operation.id, proposal.payload, [], "declined by user", prepared?.card);
       return `_The ${operation.id} action was not confirmed; nothing was executed._`;
     }
   }
 
-  const outcome = await operation.execute(ctx, proposal.payload);
+  let outcome: GlobalActionOutcome;
+  try {
+    outcome = prepared ? await prepared.run() : await operation.execute(ctx, proposal.payload);
+  } catch (error) {
+    if (!prepared) throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    outcome = { summary: `${operation.id} failed: ${reason}`, succeeded: [], failed: [{ task: operation.id, reason }] };
+  }
   await appendAudit(
     ctx,
     operation.id,
     proposal.payload,
     [...outcome.succeeded, ...outcome.failed.map((f) => f.task)],
-    outcome.failed.length === 0 ? "succeeded" : `partial failure: ${outcome.failed.map((f) => `${f.task} (${f.reason})`).join("; ")}`
+    outcome.failed.length === 0 ? "succeeded" : `partial failure: ${outcome.failed.map((f) => `${f.task} (${f.reason})`).join("; ")}`,
+    prepared?.card
   );
   return outcome.summary;
 }
@@ -1140,7 +1183,9 @@ async function appendAudit(
   operationId: string,
   payload: unknown,
   affectedTasks: string[],
-  outcome: string
+  outcome: string,
+  /** The confirmation card's text, which holds the values before the change. */
+  change?: string
 ): Promise<void> {
   try {
     const auditLogUri = await writeRunLog(
@@ -1155,6 +1200,7 @@ async function appendAudit(
         `- Affected tasks: ${affectedTasks.length > 0 ? affectedTasks.join(", ") : "(none)"}`,
         `- Outcome: ${outcome}`,
         `- At: ${new Date().toISOString()}`,
+        ...(change ? ["", "## Change shown before confirming", "", change] : []),
       ].join("\n")
     );
     // executeProposedAction (this function's only caller) runs inside its

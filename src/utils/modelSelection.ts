@@ -133,8 +133,8 @@ function skipFilteredChainOf(
  * switched off (`backupsEnabled[i] === false`). `skipFilteredChainOf` drops
  * them, so diagnostics read them from the raw setting. Never dispatched.
  */
-export function listStageDisabledBackupsV1(stage: TaskStage): string[] {
-  const setting = getModelSettings()[stage];
+export function listStageDisabledBackupsV1(stage: TaskStage, settings: ModelSettings = getModelSettings()): string[] {
+  const setting = settings[stage];
   if (!setting) {
     return [];
   }
@@ -162,8 +162,8 @@ export function listStageDisabledBackupsV1(stage: TaskStage): string[] {
  * effective chain, so failure explanations read it from the raw setting to
  * list it as disabled. Never dispatched.
  */
-export function getStageDisabledPrimaryV1(stage: TaskStage): string | undefined {
-  const setting = getModelSettings()[stage];
+export function getStageDisabledPrimaryV1(stage: TaskStage, settings: ModelSettings = getModelSettings()): string | undefined {
+  const setting = settings[stage];
   return setting?.primaryEnabled === false &&
     typeof setting.primary === "string" &&
     setting.primary.trim().length > 0

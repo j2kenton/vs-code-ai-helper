@@ -21,7 +21,8 @@ import {
   stripActionEnvelopes,
   GlobalAssistantContext,
 } from "../utils/globalAssistantActions";
-import { buildGlobalAssistantPrompt } from "../commands/openGeneralAssistant";
+import { buildGlobalAssistantPrompt, FIX_REPLY_OPENINGS_V1 } from "../commands/openGeneralAssistant";
+import { runUnattendedV1 } from "../state/unattendedExecutionV1";
 import { TaskInventory, TaskWithProgress } from "../state/taskInventory";
 import { CurrentTaskStore } from "../utils/currentTaskStore";
 import type { TaskProgress } from "../types/taskProgress";
@@ -274,5 +275,48 @@ void describe("typed operation catalog — payload schemas and targeting", () =>
     const ctx = makeContext([makeTask("parked", "archived"), makeTask("live", "active")]);
     const targets = op.affectedTasks(ctx, { taskFolders: ["parked", "live"] });
     assert.deepStrictEqual(targets.map((t) => t.folderName), ["parked"]);
+  });
+});
+
+void describe("the fixing actions", () => {
+  const ids = ["changeStageModels", "retryRound", "resumeFastForward", "openWaitingCard"];
+  const retry = { operationId: "retryRound", payload: { taskFolder: "nope" } };
+
+  void it("are listed and all need confirmation", () => {
+    const prompt = buildGlobalAssistantPrompt("(no tasks)", "", "retry review1");
+    for (const id of ids) {
+      assert.strictEqual(getGlobalAssistantOperation(id)?.requiresConfirmation, true, id);
+      assert.ok(prompt.includes(`- ${id}:`), id);
+    }
+  });
+
+  void it("are declined for a relayed call, with no card", async () => {
+    await withWarningStub("Run Action", async (calls) => {
+      const outcome = await runUnattendedV1(() => executeProposedAction(makeContext([]), retry));
+      assert.match(outcome, /cannot be answered on the runner/);
+      assert.strictEqual(calls.length, 0);
+    });
+  });
+
+  void it("show no card when they refuse", async () => {
+    await withWarningStub("Run Action", async (calls) => {
+      const outcome = await executeProposedAction(makeContext([]), retry);
+      assert.match(outcome, /can't run: No task named "nope"/);
+      assert.strictEqual(calls.length, 0);
+    });
+  });
+
+  void it("are offered in a local question's prompt, and not in a relayed one", () => {
+    const details = { facts: "Task: t", guide: "GUIDE", versionLine: "v", timeNow: "now", answerOnly: true };
+    const local = buildGlobalAssistantPrompt("(no tasks)", "", "why?", details);
+    const relayed = buildGlobalAssistantPrompt("(no tasks)", "", "why?", { ...details, relayed: true });
+    assert.match(local, /end with one plain offer/);
+    for (const opening of FIX_REPLY_OPENINGS_V1) assert.ok(local.includes(`'${opening}'`), opening);
+    assert.doesNotMatch(relayed, /end with one plain offer/);
+    assert.match(relayed, /asked in the window that runs the workflow/);
+    for (const prompt of [local, relayed]) {
+      assert.ok(!prompt.includes("[[ACTION:"));
+      for (const id of ids) assert.ok(!prompt.includes(id), id);
+    }
   });
 });

@@ -28,7 +28,7 @@ function bareModelId(id: string): string {
 }
 
 /** A chain label names a model by its bare id, optionally after a provider label ("devpass-code llm/x@high"). */
-function labelNamesModel(label: string, modelId: string): boolean {
+export function labelNamesModel(label: string, modelId: string): boolean {
   const wanted = label.trim().toLowerCase();
   const stored = modelId.trim().toLowerCase();
   const bare = bareModelId(modelId).toLowerCase();

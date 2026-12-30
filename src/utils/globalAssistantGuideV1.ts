@@ -24,6 +24,13 @@ MODELS AND FALLBACK
 - A timeout: run the stage again, or use a faster model. A command-line model run is stopped at 60 minutes.
 - A model's output isn't saved while it works, so a long quiet round can be normal.
 
+WHAT THE GLOBAL ASSISTANT CAN FIX
+
+- It can switch a stage's model on or off, tick or untick 'Fall back to backup models', retry a failed round, resume Fast Forward and open the card that is waiting. It says what will change and waits for a yes every time.
+- It never answers or dismisses a card, writes into a task's description, edits code, or edits or ticks plan items.
+- A model change applies to every task. When the workflow runs on another machine, that machine's settings are the ones that count.
+- These actions work only in the window that runs the workflow. From any other window, ask there.
+
 REVIEW SCOPE
 
 - "Review scope: partial" means the review was shown only some of the changed files. Its score says nothing about the rest, and the missing coverage can hold the score down, so more fix rounds won't raise it.

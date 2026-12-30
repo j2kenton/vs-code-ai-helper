@@ -115,6 +115,11 @@ export async function runWithNotificationTaskContextV1<T>(
   }
 }
 
+/** Runs `fn` with no task context, for a run that outlives the operation that started it. */
+export function runOutsideNotificationTaskContextV1<T>(fn: () => T): T {
+  return storage.exit(fn);
+}
+
 /**
  * Warning/error notices raised while a command runs, so a caller that only
  * gets `false` back can name the command's own stated cause. Keyed to the

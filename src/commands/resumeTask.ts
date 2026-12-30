@@ -49,6 +49,8 @@ import {
 } from "./fastForwardResumeSuffixV1";
 import { getFastForwardSessionIdV1 } from "../utils/activeFastForwardRunsV1";
 import { getLiveTaskOperationV1 } from "../utils/liveTaskOperationLookupV1";
+import { REVIEW_TARGETS } from "../utils/reviewReadiness";
+import { watchTaskOperationV1 } from "../utils/taskOperationWatchV1";
 
 /**
  * Accepted argument shapes for resumeTask.
@@ -1094,6 +1096,92 @@ export async function resumeAndRerunReviewV1(
 }
 
 /**
+ * Resume a paused task straight into Fast Forward. Stricter than the other composed resumes: when
+ * Fast Forward is refused or fails before any model runs, the task is paused again. Internal only;
+ * the Global Assistant is its caller.
+ */
+export async function resumeAndFastForwardV1(
+  inventory: TaskInventory,
+  currentTaskStore: CurrentTaskStore,
+  explicitArg?: ResumeTaskArg
+): Promise<boolean> {
+  const target = await resolveTaskContext(
+    inventory,
+    normalizeResumeTaskArg(explicitArg),
+    { allowPaused: true },
+    currentTaskStore
+  );
+  if (!target) {
+    return false;
+  }
+  const taskName = target.progress.displayName ?? target.folderName;
+  const persisted = await readTaskProgressStrictV1(vscode.Uri.file(target.taskFolderPath));
+  if (!persisted.ok) {
+    NotificationRouter.showWarning(`"${taskName}" stays paused: its progress file could not be read. ${persisted.reason}`);
+    return false;
+  }
+  const { currentStage } = persisted.decoded.progress;
+  const reviewStage = REVIEW_TARGETS[currentStage];
+  if (!reviewStage) {
+    NotificationRouter.showWarning(
+      `"${taskName}" stays paused: Fast Forward can't run at ${STAGE_DISPLAY_NAMES[currentStage]}.`
+    );
+    return false;
+  }
+  if (await refuseFixedDispatchV1(target, "review", reviewStage)) {
+    return false;
+  }
+
+  let started = false;
+  let thrown: { readonly error: unknown } | undefined;
+  await resumeThenDispatchV1(
+    inventory,
+    currentTaskStore,
+    explicitArg,
+    target.taskFolderPath,
+    async (admissionHandoffToken): Promise<boolean> => {
+      const watch = watchTaskOperationV1(target.taskFolderPath);
+      try {
+        let result: unknown;
+        try {
+          result = await vscode.commands.executeCommand("vs-code-ai-helper.fastForwardReviewWithAI", {
+            taskFolderPath: target.taskFolderPath,
+            admissionHandoffTokenV1: admissionHandoffToken,
+          });
+        } catch (error) {
+          if (watch.current()?.modelId || getLiveTaskOperationV1(target.taskFolderPath)) {
+            throw error;
+          }
+          thrown = { error };
+          return false;
+        }
+        const operation = watch.current();
+        // Something else holds the task: pausing it would stop that work.
+        if (getLiveTaskOperationV1(target.taskFolderPath)) {
+          started = operation !== undefined;
+          return true;
+        }
+        const endedBeforeModel = operation && !operation.modelId ? operation.ended?.state : undefined;
+        if (endedBeforeModel === "succeeded" || endedBeforeModel === "cancelled") {
+          return true;
+        }
+        if (result === false || !operation || endedBeforeModel === "refused" || endedBeforeModel === "failed") {
+          return false;
+        }
+        started = true;
+        return true;
+      } finally {
+        watch.dispose();
+      }
+    }
+  );
+  if (thrown) {
+    throw thrown.error;
+  }
+  return started;
+}
+
+/**
  * Resume a paused task and immediately re-dispatch Implementation — the
  * `WorkflowDecisionOptionEffectV1` shape only carries one command, so a
  * single-command "keep iterating" option on an implementation-side plateau
@@ -1850,6 +1938,13 @@ export function registerResumeTaskCommand(
       resumeAndRerunReviewV1(inventory, currentTaskStore, arg, reviewOptionsV1)
   );
   context.subscriptions.push(resumeAndRerunReview);
+
+  // Not contributed to package.json's `commands`: the Global Assistant's "resume Fast Forward".
+  const resumeAndFastForward = vscode.commands.registerCommand(
+    "vs-code-ai-helper.resumeAndFastForward",
+    (arg?: ResumeTaskArg) => resumeAndFastForwardV1(inventory, currentTaskStore, arg)
+  );
+  context.subscriptions.push(resumeAndFastForward);
 
   const resumeAndDispatchImplementation = vscode.commands.registerCommand(
     "vs-code-ai-helper.resumeAndDispatchImplementation",

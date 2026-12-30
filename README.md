@@ -157,7 +157,7 @@ Settings live under `ensemble.*` in VS Code Settings. The most useful ones:
 
 ## Troubleshooting
 
-- **Why is a task stuck, and what do I click?** Ask the Global Assistant (**Open AI Assistant**). It can answer why a task is stopped, whether it is really running or looping, which models each stage would use, what the counts mean and which button to click.
+- **Why is a task stuck, and what do I click?** Ask the Global Assistant (**Open AI Assistant**). It can answer why a task is stopped, whether it is really running or looping, which models each stage would use, what the counts mean and which button to click. It can also switch a stage's model or its fallback setting, retry a failed round, resume Fast Forward and open the card that is waiting, and it asks you first every time. When the workflow runs on another machine, ask in that machine's own window.
 - **CLI not found.** The CLI must be on the `PATH` VS Code sees. Installers often add `~/.local/bin` (for example `agy`); restart VS Code after installing.
 - **Sign-in errors.** Kiro needs `KIRO_API_KEY` as well as `kiro-cli login`. OpenCode Zen and Go are separate services: connect the one you selected. Gemini CLI no longer works with a free personal Google account; use Antigravity CLI.
 - **Kimi fails to start.** If you installed it with npm, reinstall with the official installer.

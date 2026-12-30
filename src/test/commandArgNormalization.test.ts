@@ -862,7 +862,9 @@ import {
   resumeAndApplyCurrentStageActionV1,
   resumeAndSetTaskStageV1,
   resumeIfPausedThenGoToReviewAndApplyV1,
+  resumeAndFastForwardV1,
 } from "../commands/resumeTask";
+import { taskOperations } from "../utils/taskOperations";
 import { patchTaskProgressStrictV1 as patchTaskProgress } from "../services/taskProgressWriterV1";
 import { updateTaskStatus, updateTaskProgressStage, updateImplReviewFiles } from "../utils/taskProgressTransforms";
 import type { TaskProgress, TaskStage } from "../types/taskProgress";
@@ -6853,4 +6855,139 @@ void describe("applyHighLevelReviewChanges / applyLowLevelReviewChanges delegati
       }
     }
   );
+});
+
+// ---------------------------------------------------------------------------
+// resumeAndFastForwardV1 — resumes into Fast Forward, and pauses the task again
+// when Fast Forward is refused or fails before any model runs.
+// ---------------------------------------------------------------------------
+
+void describe("resumeAndFastForwardV1 (production code)", () => {
+  type FastForwardStub = (folderPath: string) => unknown;
+
+  async function runCase(
+    name: string,
+    fastForward: FastForwardStub,
+    options: { seedReviewInputs?: boolean } = {}
+  ): Promise<{ status: string; dispatched: Array<{ command: string; arg: unknown }>; error?: unknown }> {
+    const store = new Map<string, string>();
+    const fs = installMemStore(store);
+    const msgs = installMessageCapture();
+    const wsFolders = installWorkspaceFoldersStub();
+    const dispatched: Array<{ command: string; arg: unknown }> = [];
+    const commands = vscode.commands as unknown as Record<string, unknown>;
+    const original = commands.executeCommand;
+    const folderUri = makeTaskFolderUri(`resume-ff-${name}`);
+    const folderPath = folderUri.fsPath;
+    commands.executeCommand = (command: string, arg?: unknown): Promise<unknown> => {
+      if (command !== "vs-code-ai-helper.fastForwardReviewWithAI") return Promise.resolve(undefined);
+      dispatched.push({ command, arg });
+      return new Promise((resolve) => resolve(fastForward(folderPath)));
+    };
+    try {
+      if (options.seedReviewInputs !== false) seedImplReviewArtifacts(store, folderUri);
+      await seedProgress(store, folderUri, {
+        taskFolder: `resume-ff-${name}`,
+        currentStage: "impl-high-review",
+        status: "paused",
+        createdAt: "2026-08-24T00:00:00.000Z",
+        updatedAt: "2026-08-24T00:00:00.000Z",
+      });
+      let error: unknown;
+      try {
+        await resumeAndFastForwardV1(
+          makeInventoryStub(folderPath, folderPath, "paused"),
+          makeCurrentTaskStoreStub(undefined),
+          { taskFolderPath: folderPath }
+        );
+      } catch (caught) {
+        error = caught;
+      }
+      const status = (await readStoredProgress(store, folderUri))!.status!;
+      return { status, dispatched, ...(error ? { error } : {}) };
+    } finally {
+      commands.executeCommand = original;
+      msgs.restore();
+      fs.restore();
+      wsFolders.restore();
+    }
+  }
+
+  const openRun = (folderPath: string) =>
+    taskOperations.begin(folderPath, { label: "Fast Forward Review", taskName: "stub" })!;
+
+  const endedBeforeModel =
+    (state: "refused" | "failed" | "succeeded" | "cancelled"): FastForwardStub =>
+    (folderPath) => {
+      taskOperations.end(openRun(folderPath), state);
+      return undefined;
+    };
+
+  void it("resumes, then dispatches with a handoff token", async () => {
+    const result = await runCase("dispatch", (folderPath) => {
+      const handle = openRun(folderPath);
+      handle.setModel!("claude-cli:claude-opus");
+      taskOperations.end(handle);
+    });
+    assert.strictEqual(result.status, "active");
+    const arg = result.dispatched[0]!.arg as { taskFolderPath: string; admissionHandoffTokenV1: unknown };
+    assert.ok(arg.taskFolderPath.endsWith("resume-ff-dispatch"));
+    assert.strictEqual(typeof arg.admissionHandoffTokenV1, "string");
+  });
+
+  void it("leaves the task paused and dispatches nothing when the start check fails", async () => {
+    const result = await runCase("start-check", () => undefined, { seedReviewInputs: false });
+    assert.strictEqual(result.status, "paused");
+    assert.strictEqual(result.dispatched.length, 0);
+  });
+
+  void it("pauses again after an explicit false", async () => {
+    assert.strictEqual((await runCase("false", () => false)).status, "paused");
+  });
+
+  for (const state of ["refused", "failed"] as const) {
+    void it(`pauses again after an operation that ended as ${state} before a model`, async () => {
+      assert.strictEqual((await runCase(state, endedBeforeModel(state))).status, "paused");
+    });
+  }
+
+  void it("pauses again when no operation was opened", async () => {
+    assert.strictEqual((await runCase("no-operation", () => undefined)).status, "paused");
+  });
+
+  void it("pauses again after a throw before a model, and still reports the error", async () => {
+    const result = await runCase("throws", () => {
+      throw new Error("boom");
+    });
+    assert.strictEqual(result.status, "paused");
+    assert.match(String(result.error), /boom/);
+  });
+
+  for (const state of ["succeeded", "cancelled"] as const) {
+    void it(`does not pause an operation that ended as ${state} before a model`, async () => {
+      assert.strictEqual((await runCase(state, endedBeforeModel(state))).status, "active");
+    });
+  }
+
+  void it("does not pause a run that used a model and ended later", async () => {
+    const result = await runCase("used-model", (folderPath) => {
+      const handle = openRun(folderPath);
+      handle.setModel!("claude-cli:claude-opus");
+      taskOperations.end(handle, "failed");
+    });
+    assert.strictEqual(result.status, "active");
+  });
+
+  void it("does not pause while another operation is running for the task", async () => {
+    let other: ReturnType<typeof openRun> | undefined;
+    try {
+      const result = await runCase("busy", (folderPath) => {
+        other = openRun(folderPath);
+        return false;
+      });
+      assert.strictEqual(result.status, "active");
+    } finally {
+      taskOperations.end(other);
+    }
+  });
 });

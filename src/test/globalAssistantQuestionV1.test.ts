@@ -1,6 +1,7 @@
 import * as assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { FIX_REPLY_OPENINGS_V1 } from "../commands/openGeneralAssistant";
 import { isAnswerOnlySendV1, isAssistantQuestionV1, selectTasksForQuestionV1 } from "../utils/globalAssistantQuestionV1";
 
 const tasks = [
@@ -35,6 +36,29 @@ void describe("which tasks a Global Assistant message is about", () => {
       "2026-11-03_task_1",
       "2026-11-06_task_1",
     ]);
+  });
+});
+
+void describe("replying to an offered fix", () => {
+  const examples: Record<(typeof FIX_REPLY_OPENINGS_V1)[number], string> = {
+    "turn on fallback": "turn on fallback for High-Level Code Review and retry review1",
+    "turn off fallback": "turn off fallback for High-Level Code Review",
+    "switch on": "switch on claude-cli:claude-opus for Implementation",
+    "switch off": "switch off codex-cli:gpt-6 for Implementation",
+    retry: "retry review1",
+    "resume Fast Forward": "resume Fast Forward on review1",
+    "open the card": "open the card review1 is waiting on",
+  };
+
+  void it("reads 'yes, do it' and every reply opening as a request", () => {
+    for (const message of ["yes, do it", ...FIX_REPLY_OPENINGS_V1.map((opening) => examples[opening])]) {
+      assert.strictEqual(isAssistantQuestionV1(message), false, message);
+    }
+  });
+
+  void it("takes a bare 'yes' to mean the task named last in the conversation", () => {
+    const conversation = ["Why is ai1 stopped?", "review1 is stopped. Reply 'retry review1'."];
+    assert.deepStrictEqual(selectTasksForQuestionV1("yes", conversation, tasks), ["2026-11-03_task_1"]);
   });
 });
 
