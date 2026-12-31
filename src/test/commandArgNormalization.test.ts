@@ -3407,6 +3407,75 @@ void describe("resumeAndApplyCurrentStageActionV1 (production code)", () => {
       wsFolders.restore();
     }
   });
+
+  /** A "Keep iterating" that can't resume runs one cycle; returns the cards left afterwards. */
+  async function oneCycleStandIn(name: string, stageAfter: TaskStage): Promise<string[]> {
+    const store = new Map<string, string>();
+    const fs = installMemStore(store);
+    const msgs = installMessageCapture();
+    const wsFolders = installWorkspaceFoldersStub();
+    const backing = new Map<string, unknown>();
+    const memento = {
+      keys: () => [...backing.keys()],
+      get: (key: string, fallback?: unknown) => (backing.has(key) ? backing.get(key) : fallback),
+      update: (key: string, value: unknown) => Promise.resolve(void backing.set(key, value)),
+    } as unknown as vscode.Memento;
+    __extensionContextV1TestOnly.set({
+      subscriptions: [],
+      extensionUri: vscode.Uri.file(REAL_TASK_ROOT),
+      workspaceState: memento,
+      globalState: memento,
+    } as unknown as vscode.ExtensionContext);
+    const folderUri = makeTaskFolderUri(name);
+    const progress: TaskProgress = {
+      taskFolder: name,
+      currentStage: "impl-high-review",
+      status: "paused",
+      stageReviewPasses: { "impl-high-review": 1 },
+      createdAt: "2026-08-24T00:00:00.000Z",
+      updatedAt: "2026-08-24T00:00:00.000Z",
+    };
+    if (!(vscode as unknown as Record<string, unknown>).commands) {
+      (vscode as unknown as Record<string, unknown>).commands = {};
+    }
+    const orig = (vscode.commands as unknown as Record<string, unknown>).executeCommand;
+    let dispatched = false;
+    (vscode.commands as unknown as Record<string, unknown>).executeCommand = async (command: string): Promise<unknown> => {
+      if (command === "vs-code-ai-helper.applyCurrentStageAction") {
+        dispatched = true;
+        const current = (await readStoredProgress(store, folderUri))!;
+        await seedProgress(store, folderUri, { ...current, currentStage: stageAfter });
+      }
+      return true;
+    };
+    try {
+      await seedProgress(store, folderUri, progress);
+      seedImplReviewArtifacts(store, folderUri, "Readiness: 6/10\n\nProse.\n\n<!-- review-pass: 1 -->\n");
+      await resumeAndApplyCurrentStageActionV1(
+        makeInventoryStub(folderUri.fsPath, folderUri.fsPath, "paused"),
+        makeCurrentTaskStoreStub(undefined),
+        { taskFolderPath: folderUri.fsPath, resumeFastForwardV1: { attemptNumber: 1, maxAttempts: 5 } }
+      );
+      assert.ok(dispatched, "the one-cycle stand-in must have run");
+      return new WorkflowDecisionStoreV1(memento).listPending().map((d) => d.decisionKey);
+    } finally {
+      (vscode.commands as unknown as Record<string, unknown>).executeCommand = orig;
+      __extensionContextV1TestOnly.reset();
+      msgs.restore();
+      fs.restore();
+      wsFolders.restore();
+    }
+  }
+
+  void it("offers Fast Forward Review after a one-cycle stand-in that stays at the stage", async () => {
+    const cards = await oneCycleStandIn("stand-in-stays", "impl-high-review");
+    assert.ok(cards.includes("chatActionOffer:fastForwardReviewWithAI"), JSON.stringify(cards));
+  });
+
+  void it("offers nothing when the one-cycle stand-in moved the task to the next stage", async () => {
+    const cards = await oneCycleStandIn("stand-in-moves", "impl-low-review");
+    assert.equal(cards.includes("chatActionOffer:fastForwardReviewWithAI"), false, JSON.stringify(cards));
+  });
 });
 
 // ---------------------------------------------------------------------------

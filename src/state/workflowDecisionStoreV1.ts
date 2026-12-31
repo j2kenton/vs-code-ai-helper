@@ -16,6 +16,7 @@ import {
   liveOperationBlockingOptionV1,
   refreshFastForwardResumeOptionLabelsV1,
   refreshTicksNowOptionTextV1,
+  viewUnresumableKeepIteratingOptionV1,
 } from "../commands/fastForwardResumeSuffixV1";
 import {
   buildHeldTicksAnswerOptionsV1,
@@ -286,7 +287,10 @@ export class WorkflowDecisionStoreV1 {
    * lifts by itself when the operation ends.
    */
   private view(): WorkflowDecisionV1[] {
-    return this.all().map(holdDispatchingOptionsWhileOperationLiveV1).map(viewEndedLiveReferenceV1);
+    return this.all()
+      .map(holdDispatchingOptionsWhileOperationLiveV1)
+      .map(viewEndedLiveReferenceV1)
+      .map(viewUnresumableKeepIteratingOptionV1);
   }
 
   private async saveAll(decisions: readonly WorkflowDecisionV1[]): Promise<void> {
@@ -548,10 +552,14 @@ export class WorkflowDecisionStoreV1 {
       resolvedAt: new Date().toISOString(),
       ...(decision.awaited !== undefined ? { completionReason: "answered" as const } : {}),
     };
+    // The option as the owner saw it, for the "Recorded:" line; read before saving, never saved.
+    const shown =
+      viewUnresumableKeepIteratingOptionV1(answerable).options.find((candidate) => candidate.optionId === optionId) ??
+      option;
     const next = [...existing];
     next[index] = resolved;
     await this.saveAll(next);
-    return { kind: "resolved", decision: resolved, option };
+    return { kind: "resolved", decision: resolved, option: shown };
   }
 
   /**

@@ -94,6 +94,8 @@ export interface MoveOnFactsV1 {
   readonly roundNotes?: ReadonlyMap<string, RoundItemNoteV1>;
   /** Owner checks the Publish review found met; they are not listed as owed. */
   readonly metHandOffs?: readonly MetHandOffV1[];
+  /** Plan items an open plan-deviation card covers: built, but differently from the plan. */
+  readonly awaitingOwnerAnswer?: readonly string[];
 }
 
 const MAX_NAMES_V1 = 5;
@@ -172,8 +174,14 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
   const untickedTests: string[] = [];
   const unproven: string[] = [];
   const needsMachine: string[] = [];
+  const awaitingKeys = new Set((facts.awaitingOwnerAnswer ?? []).map(normalizeChecklistItemTextV1));
+  const awaitingAnswer: string[] = [];
   for (const text of unticked) {
     const key = normalizeChecklistItemTextV1(text);
+    if (awaitingKeys.has(key)) {
+      awaitingAnswer.push(text);
+      continue;
+    }
     const note = facts.roundNotes?.get(key);
     const sign = facts.roundNotes !== undefined && (note?.built ?? (claimed.has(key) || /\[PROVISIONAL/i.test(text)));
     if (sign && note && statesMachineNeedV1(note.note)) {
@@ -193,6 +201,11 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
 
   const kinds: readonly [string, readonly string[], string][] = [
     ["Not built", unbuilt, "an Implementation round builds what is not built"],
+    [
+      "Built differently from the plan, waiting for your answer",
+      awaitingAnswer,
+      "you: answer the open plan-deviation card",
+    ],
     [
       "Not ticked: not built, or built without a test report that counted",
       untickedTests,
@@ -237,6 +250,7 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
   lines.push(`Who closes the gap: ${closers.join("; ")}.`);
   const risks: string[] = [];
   if (unbuilt.length > 0) risks.push("part of the plan ships unbuilt");
+  if (awaitingAnswer.length > 0) risks.push("the change may not be what you want");
   if (untickedTests.length > 0) risks.push("a test item may be missing or unproven");
   if (needsMachine.length + unproven.length > 0) risks.push("something written may not work");
   if (unchecked.length + awaitingTests.length > 0) risks.push("something marked done may not work");

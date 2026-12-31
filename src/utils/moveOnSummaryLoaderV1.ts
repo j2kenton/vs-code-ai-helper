@@ -131,7 +131,7 @@ async function loadMetHandOffsV1(
 
 export async function loadMoveOnSummaryV1(
   folderUri: vscode.Uri,
-  facts: Pick<MoveOnFactsV1, "recommended" | "why"> & { readonly stage?: TaskStage }
+  facts: Pick<MoveOnFactsV1, "recommended" | "why" | "awaitingOwnerAnswer"> & { readonly stage?: TaskStage }
 ): Promise<string | undefined> {
   try {
     const read = await readTaskProgressStrictV1(folderUri);
@@ -150,6 +150,7 @@ export async function loadMoveOnSummaryV1(
     return buildMoveOnSummaryV1({
       ...(metHandOffs.length > 0 ? { metHandOffs } : {}),
       ...(roundNotes ? { roundNotes } : {}),
+      ...(facts.awaitingOwnerAnswer?.length ? { awaitingOwnerAnswer: facts.awaitingOwnerAnswer } : {}),
       recommended: facts.recommended,
       why: facts.why,
       planOfRecord: plan.text,
@@ -172,7 +173,7 @@ export async function withMoveOnSummaryV1<
     readonly options: readonly { readonly optionId: string }[];
     readonly recommendation: { readonly kind: string; readonly optionId?: string; readonly reasoning: string };
   },
->(folderUri: vscode.Uri, stage: TaskStage, input: T): Promise<T> {
+>(folderUri: vscode.Uri, stage: TaskStage, input: T, awaitingOwnerAnswer?: readonly string[]): Promise<T> {
   if (!input.options.some((option) => MOVE_ON_OPTION_IDS_V1.has(option.optionId))) {
     return input;
   }
@@ -181,6 +182,7 @@ export async function withMoveOnSummaryV1<
   const summary = await loadMoveOnSummaryV1(folderUri, {
     stage,
     recommended,
+    ...(awaitingOwnerAnswer ? { awaitingOwnerAnswer } : {}),
     why: recommended
       ? recommendation.reasoning
       : "you can still choose it; what is open stays recorded and is checked again at Publish.",

@@ -16,10 +16,15 @@
  *  - `removeForTask` drops every record for one task.
  */
 import * as assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, it } from "node:test";
 import { MAX_WORKFLOW_DECISIONS_V1, WorkflowDecisionStoreV1 } from "../state/workflowDecisionStoreV1";
+import { safeRemoveDir } from "./testFsUtils";
 import { CreateWorkflowDecisionInputV1, WorkflowDecisionOptionV1, WorkflowDecisionV1 } from "../types/workflowDecisionV1";
 import {
+  __resetFastForwardRunsForTestV1,
   clearFastForwardRunActiveV1,
   clearFastForwardRunPausedProvenanceV1,
   getFastForwardRunStateV1,
@@ -695,6 +700,112 @@ void describe("WorkflowDecisionStoreV1 — Fast Forward resume label freshness (
     } finally {
       clearFastForwardRunActiveV1(folder);
       clearFastForwardRunPausedProvenanceV1(folder);
+    }
+  });
+});
+
+void describe("a stop card's Keep iterating says on the button when Fast Forward can't resume", () => {
+  const STORED_LABEL = "Keep iterating: resume Fast Forward (iteration 0 of 30) from Apply Review";
+  const CANT_RESUME = "Keep iterating: one Apply Review and one re-review (Fast Forward can't resume)";
+
+  async function stopCard(name: string) {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), `ensemble-keep-iterating-${name}-`));
+    const writeProgress = (roundStartedAt?: string): void =>
+      fs.writeFileSync(
+        path.join(folder, "task-progress.json"),
+        JSON.stringify({
+          taskFolder: path.basename(folder),
+          currentStage: "impl-high-review",
+          status: "paused",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          ...(roundStartedAt === undefined
+            ? {}
+            : {
+                roundLedger: [{
+                  roundId: "later",
+                  attemptIds: [],
+                  stage: "impl-high-review",
+                  mode: "review",
+                  startedAt: roundStartedAt,
+                  endedAt: roundStartedAt,
+                  state: "completed",
+                }],
+              }),
+        })
+      );
+    writeProgress();
+    markFastForwardRunActiveV1(folder, { attemptNumber: 0, maxAttempts: 30 });
+    const provenance = stampFastForwardResumeProvenanceV1(folder, "impl-high-review");
+    clearFastForwardRunActiveV1(folder);
+    const memento = new FakeMemento();
+    const store = new WorkflowDecisionStoreV1(memento as unknown as import("vscode").Memento);
+    const posted = await store.post(
+      decisionInput({
+        taskCanonicalId: folder,
+        stage: "impl-high-review",
+        options: [
+          option({
+            optionId: "keepIterating",
+            label: STORED_LABEL,
+            consequence: "Continues Fast Forward.",
+            resumeKind: "continue",
+            effect: {
+              kind: "command",
+              command: "vs-code-ai-helper.resumeAndApplyCurrentStageAction",
+              args: [{ taskFolderPath: folder, resumeFastForwardV1: { attemptNumber: 0, maxAttempts: 30, ...provenance } }],
+            },
+          }),
+        ],
+        recommendation: { kind: "none", reasoning: "Your call." },
+      })
+    );
+    assert.ok(posted.ok);
+    const shown = () => store.listPending(folder)[0]!.options[0]!;
+    const storedLabel = () => memento.get<WorkflowDecisionV1[]>("workflowDecisions", [])[0]!.options[0]!.label;
+    return { folder, store, writeProgress, shown, storedLabel, decisionId: posted.decision.decisionId };
+  }
+
+  void it("changes the label in the same session once the pause is no longer on record, and never saves it", async () => {
+    const card = await stopCard("same-session");
+    try {
+      assert.equal(card.shown().label, STORED_LABEL);
+      clearFastForwardRunPausedProvenanceV1(card.folder);
+      assert.equal(card.shown().label, CANT_RESUME);
+      assert.match(card.shown().consequence, /ended another way, or a different run started/);
+      assert.match(card.shown().consequence, /Choose Fast Forward Review afterwards to keep going\./);
+      assert.equal(card.storedLabel(), STORED_LABEL);
+      const result = await card.store.resolve(card.decisionId, "keepIterating");
+      assert.ok(result.kind === "resolved");
+      assert.equal(result.option.label, CANT_RESUME, "the Recorded line quotes what the owner saw");
+      assert.equal(card.storedLabel(), STORED_LABEL);
+    } finally {
+      safeRemoveDir(card.folder);
+    }
+  });
+
+  void it("changes the label after a restart when a later round started", async () => {
+    const card = await stopCard("later-round");
+    try {
+      __resetFastForwardRunsForTestV1();
+      card.writeProgress(new Date(Date.now() + 60_000).toISOString());
+      assert.equal(card.shown().label, CANT_RESUME);
+      assert.match(card.shown().consequence, /a round started after the card was raised/);
+      assert.equal(card.storedLabel(), STORED_LABEL);
+    } finally {
+      safeRemoveDir(card.folder);
+    }
+  });
+
+  void it("keeps the label after a restart that can still resume, or when the task can't be read", async () => {
+    const card = await stopCard("restart");
+    try {
+      __resetFastForwardRunsForTestV1();
+      assert.equal(card.shown().label, STORED_LABEL);
+      fs.rmSync(path.join(card.folder, "task-progress.json"));
+      assert.equal(card.shown().label, STORED_LABEL);
+    } finally {
+      safeRemoveDir(card.folder);
     }
   });
 });

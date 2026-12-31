@@ -80,13 +80,13 @@ const runEpochs = new Map<string, number>();
  * question: "of the runs that have started for this folder, does the most
  * recent one's ending still represent an unresolved pause awaiting exactly
  * this decision?" `fastForwardReviewWithAI` (`reviewActions.ts`) records one
- * of two outcomes into it, in its own `finally`, once it knows why it is
- * exiting: {@link recordFastForwardRunPausedV1} when the loop stopped
- * because `improveReviewScore` reported `paused` (a card was raised and not
- * ridden through), or {@link clearFastForwardRunPausedProvenanceV1} for
- * every other exit (success, stalled, exhausted attempts, a thrown error) —
- * an ending "for an unrelated reason" invalidates any pause this run might
- * otherwise seem to still own. A captured card's provenance is trusted (see
+ * of two outcomes into it, in its own `finally`, once it knows how it is
+ * exiting: {@link recordFastForwardRunPausedV1} when the task is left paused
+ * for this run's card (the loop reported `paused`, or the run's own
+ * escalation still holds the task when it ends another way), or
+ * {@link clearFastForwardRunPausedProvenanceV1} otherwise (cancelled, failed,
+ * no pause, moved to another stage, attempt budget used up) — such an ending
+ * invalidates any pause this run might otherwise seem to still own. A captured card's provenance is trusted (see
  * `isFastForwardResumeStateTrustedV1` in `fastForwardResumeSuffixV1.ts`)
  * only when this map's current record for the folder still names the EXACT
  * session and epoch the card was built from.
@@ -123,8 +123,8 @@ export function recordFastForwardRunPausedV1(taskFolderPath: string): void {
 
 /**
  * Invalidates any pending pause record for this folder — called for every
- * `fastForwardReviewWithAI` exit that is NOT a paused-for-a-card stop
- * (success, stalled, exhausted attempts, a thrown error), so a card raised
+ * `fastForwardReviewWithAI` exit that does NOT leave the task paused for this
+ * run's card, so a card raised
  * by an EARLIER pause of the same run generation can never be resumed once
  * that run has gone on to end for an unrelated reason.
  */
@@ -174,8 +174,8 @@ export function isFastForwardRunPausedProvenanceCurrentV1(
  * instead closes that window at its source. The `finally` block's own call
  * is unchanged and still runs later: it is now a harmless, idempotent
  * re-confirmation on the paused-exit path, and remains the sole place that
- * INVALIDATES a pause recorded here when the same run goes on to end for an
- * unrelated reason (success, stall, exhausted attempts, an error).
+ * INVALIDATES a pause recorded here when the same run goes on to end without
+ * leaving the task paused for it.
  */
 export function stampFastForwardResumeProvenanceV1(
   taskFolderPath: string,
