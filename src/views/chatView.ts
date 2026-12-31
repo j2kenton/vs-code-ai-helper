@@ -187,6 +187,7 @@ import {
   formatNotificationTaskLabelV1,
   notificationTaskDisplayNameV1,
 } from "../utils/notificationTaskContextV1";
+import { PaneFilterV1, toggledChoicesV1 } from "./paneFilterMenuV1";
 
 export type { ChatMessage };
 
@@ -1303,7 +1304,22 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   /** The search (session-only, one chat) and the filter (remembered, every chat); see chatPaneFilterV1.ts. */
   private searchQueryV1 = "";
   private rowFilterV1: ReadonlySet<ChatRowKindV1>;
-  private clearIconShownV1 = false;
+  /** The page's number for the last typing in its search box, sent back so the page can tell an older answer. */
+  private searchEditV1 = 0;
+  private focusSearchWhenReadyV1 = false;
+  private readonly rowFilterChangedV1 = new vscode.EventEmitter<void>();
+  /** What the filter menu needs (paneFilterMenuV1.ts). */
+  readonly filterMenu: PaneFilterV1 = {
+    isShown: (kind) => (this.rowFilterV1 as ReadonlySet<string>).has(kind),
+    isNarrowed: () => this.rowFilterV1.size < CHAT_ROW_KINDS_V1.length,
+    toggle: async (kind) => {
+      const all = CHAT_ROW_KINDS_V1.map((row) => row.kind);
+      const shown = toggledChoicesV1(this.rowFilterV1, kind, all);
+      await this.setRowFilterV1(all.filter((each) => shown.has(each)));
+      await this.applyPaneFilterV1();
+    },
+  };
+  readonly onDidChangeRowFilter = this.rowFilterChangedV1.event;
   /** How many rows of each kind the last paint held, for the filter list. */
   private rowCountsV1: Readonly<Record<ChatRowKindV1, number>> | undefined;
 
@@ -1396,20 +1412,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     void this.view?.webview.postMessage({ type: "scrollToDecision", decisionId });
   }
 
-  /** The title bar's search icon: the same input box as the Tasks and Notifications search. */
+  /** Open the chat and put the cursor in its search box. */
   async searchChat(): Promise<void> {
-    const query = await vscode.window.showInputBox({
-      title: "Search chat",
-      prompt: "Show only messages and cards containing every word. Leave empty to clear.",
-      value: this.searchQueryV1,
-    });
-    // Esc leaves the current query untouched; an empty submit clears it.
-    if (query === undefined) return;
+    this.focusSearchWhenReadyV1 = this.view === undefined;
+    await vscode.commands.executeCommand(`${ChatViewProvider.viewType}.focus`);
+    if (!this.focusSearchWhenReadyV1) void this.view?.webview.postMessage({ type: "focusSearch" });
+  }
+
+  /** What was typed in the page's search box. */
+  private async searchTypedV1(query: string, edit: number): Promise<void> {
     this.searchQueryV1 = query.trim();
+    this.searchEditV1 = edit;
     await this.applyPaneFilterV1();
   }
 
-  /** The title bar's filter icon: the same checkbox list as the Notifications filter. */
+  /** The filter as a checkbox list, for the Command Palette; the search box has it as a menu. */
   async chooseChatFilter(): Promise<void> {
     const counts = this.rowCountsV1;
     const picked = await vscode.window.showQuickPick(
@@ -1426,7 +1443,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     await this.applyPaneFilterV1();
   }
 
-  /** The title bar's clear icon, shown only while a search is on: it clears the search, as in Notifications. */
+  /** The search box's own clear button does this too. */
   async clearChatSearch(): Promise<void> {
     this.searchQueryV1 = "";
     await this.applyPaneFilterV1();
@@ -1453,6 +1470,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 
   private async setRowFilterV1(kinds: readonly ChatRowKindV1[]): Promise<void> {
     this.rowFilterV1 = normalizeChatRowFilterV1(kinds);
+    this.rowFilterChangedV1.fire();
     try {
       await this.state.update(CHAT_ROW_FILTER_KEY_V1, [...this.rowFilterV1]);
     } catch {
@@ -1516,16 +1534,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     });
   }
 
-  /** Tell the page what to show, and show or hide the title bar's clear icon. */
-  private async applyPaneFilterV1(): Promise<void> {
+  /** Tell the page what to show. */
+  private applyPaneFilterV1(): Promise<void> {
     void this.view?.webview.postMessage({
       type: "paneFilter",
       paneFilter: chatPaneFilterPayloadV1(this.searchQueryV1, this.rowFilterV1),
+      searchEdit: this.searchEditV1,
     });
-    const active = this.searchQueryV1.length > 0;
-    if (active === this.clearIconShownV1) return;
-    this.clearIconShownV1 = active;
-    await vscode.commands.executeCommand("setContext", "vs-code-ai-helper.chatSearchActive", active);
+    return Promise.resolve();
   }
 
   dispose(): void {
@@ -1599,6 +1615,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         // is exactly what left the panel stuck on "Loading chat…". Send the
         // current state now that we know someone is listening.
         void this.render();
+        if (this.focusSearchWhenReadyV1) {
+          this.focusSearchWhenReadyV1 = false;
+          void view.webview.postMessage({ type: "focusSearch" });
+        }
+        return;
+      }
+      if (message && typeof message === "object" && (message as { type?: unknown }).type === "searchChat") {
+        const { query, edit } = message as { query?: unknown; edit?: unknown };
+        if (typeof query === "string" && typeof edit === "number") await this.searchTypedV1(query, edit);
         return;
       }
       // chat1 Step 6: the strip's two links. Notifications has no way to select one row, so the link
@@ -5252,6 +5277,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       errorMessage,
       emptyNotice,
       paneFilter: chatPaneFilterPayloadV1(this.searchQueryV1, this.rowFilterV1),
+      searchEdit: this.searchEditV1,
     });
   }
 
@@ -5575,18 +5601,30 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         #stage-nav .stage-nav-next { margin-left: auto; }
         /* The Tasks pane's "needs you" yellow (charts.yellow), so the two read as one signal. */
         #stage-nav button.stage-nav-attention { color: var(--vscode-charts-yellow); border-color: var(--vscode-charts-yellow); font-weight: bold; }
-        /* What the title bar's search and filter leave on; it stays at the top while the chat scrolls. */
-        :root { --ensemble-tools-height: 28px; --ensemble-sync-height: 0px; }
+        /* The search box, with clear and filter inside it, as in VS Code's Extensions view. It and the line saying
+           what the search and filter leave on stay at the top while the chat scrolls. */
+        :root { --ensemble-tools-height: 28px; --ensemble-sync-height: 0px; --ensemble-search-height: 34px; }
+        #search-row { position: sticky; top: var(--ensemble-sync-height); z-index: 3; box-sizing: border-box; height: var(--ensemble-search-height); margin-bottom: var(--ensemble-space-1); padding: 4px 0; background-color: var(--vscode-editor-background); }
+        #search-field { display: flex; align-items: center; box-sizing: border-box; height: 100%; padding: 0 2px 0 6px; color: var(--vscode-input-foreground); background-color: var(--vscode-input-background); border: var(--ensemble-border-width) solid var(--vscode-input-border, var(--vscode-widget-border, transparent)); border-radius: var(--ensemble-radius); }
+        #search-field:focus-within { border-color: var(--vscode-focusBorder); }
+        #search-box { flex: 1; min-width: 0; padding: 0; border: none; outline: none; background: none; color: inherit; font: inherit; }
+        #search-box::placeholder { color: var(--vscode-input-placeholderForeground); }
+        #search-field button { display: grid; place-items: center; flex: none; width: 22px; height: 20px; padding: 0; border: none; background: none; color: var(--vscode-icon-foreground); border-radius: var(--ensemble-radius); cursor: pointer; }
+        #search-field button:hover { background-color: var(--vscode-toolbar-hoverBackground); }
+        #search-field button:focus-visible { outline: var(--ensemble-border-width) solid var(--vscode-focusBorder); }
+        #search-field button:disabled { opacity: 0.4; cursor: default; background: none; }
+        #search-field #search-filter.on { background-color: var(--vscode-inputOption-activeBackground); color: var(--vscode-inputOption-activeForeground); }
+        #search-field svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
         /* The "Not in sync" headline (chatSyncNoticeV1.ts): above everything, and it stays there while the
-           chat scrolls, because a chat opens at its end. The filter line sticks right under it. */
-        #sync-notice { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ensemble-space-1) var(--ensemble-space-2); margin-bottom: var(--ensemble-space-2); padding: var(--ensemble-space-2); font-weight: bold; color: var(--vscode-inputValidation-infoForeground, var(--ensemble-primary-foreground)); background-color: var(--vscode-inputValidation-infoBackground, var(--vscode-sideBar-background)); border: var(--ensemble-border-width) solid var(--vscode-inputValidation-infoBorder, var(--vscode-focusBorder)); border-radius: var(--ensemble-radius); }
+           chat scrolls, because a chat opens at its end. The search box and the filter line stick right under it. */
+        #sync-notice { position: sticky; top: 0; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ensemble-space-1) var(--ensemble-space-2); margin-bottom: var(--ensemble-space-2); padding: var(--ensemble-space-2); font-weight: bold; color: var(--vscode-inputValidation-infoForeground, var(--ensemble-primary-foreground)); background-color: var(--vscode-inputValidation-infoBackground, var(--vscode-sideBar-background)); border: var(--ensemble-border-width) solid var(--vscode-inputValidation-infoBorder, var(--vscode-focusBorder)); border-radius: var(--ensemble-radius); }
         #sync-jump { background-color: var(--vscode-button-background); color: var(--vscode-button-foreground); border: var(--ensemble-border-width) solid var(--vscode-button-border, transparent); padding: var(--ensemble-space-1) var(--ensemble-space-3); cursor: pointer; border-radius: var(--ensemble-radius); font-family: inherit; }
         #sync-jump:hover { background-color: var(--vscode-button-hoverBackground); }
         #sync-jump:focus-visible { outline: var(--ensemble-focus-width) solid var(--vscode-focusBorder); outline-offset: var(--ensemble-border-width); }
-        #filter-line { position: sticky; top: var(--ensemble-sync-height); z-index: 2; margin-bottom: var(--ensemble-space-2); padding: var(--ensemble-space-1) 0; color: var(--ensemble-muted-foreground); background-color: var(--vscode-editor-background); overflow-wrap: anywhere; }
+        #filter-line { position: sticky; top: calc(var(--ensemble-sync-height) + var(--ensemble-search-height)); z-index: 2; margin-bottom: var(--ensemble-space-2); padding: var(--ensemble-space-1) 0; color: var(--ensemble-muted-foreground); background-color: var(--vscode-editor-background); overflow-wrap: anywhere; }
         #filter-empty button { padding: 0; border: none; background: none; color: var(--vscode-textLink-foreground); font: inherit; cursor: pointer; text-decoration: underline; }
         #filter-empty button:focus-visible { outline: var(--ensemble-focus-width) solid var(--vscode-focusBorder); outline-offset: var(--ensemble-border-width); }
-        .msg-row, .decision-card, .interaction-card, .interaction-question, .status-group, .status-line { scroll-margin-top: calc(var(--ensemble-tools-height) + var(--ensemble-sync-height)); }
+        .msg-row, .decision-card, .interaction-card, .interaction-question, .status-group, .status-line { scroll-margin-top: calc(var(--ensemble-tools-height) + var(--ensemble-search-height) + var(--ensemble-sync-height)); }
         [hidden] { display: none !important; }
         /* chat2: one muted row per run of Ensemble's own status lines. */
         .status-group { margin: 0 0 var(--ensemble-space-2); color: var(--ensemble-muted-foreground); font-size: 0.9em; }
@@ -5599,6 +5637,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       </style>
       </head><body>
       <div id="sync-notice" hidden><span id="sync-text" role="status"></span><button type="button" id="sync-jump"></button></div>
+      <div id="search-row" role="search"><div id="search-field"><input type="text" id="search-box" placeholder="Search chat" aria-label="Search chat" autocomplete="off" spellcheck="false"><button type="button" id="search-clear" title="Clear Search" aria-label="Clear search" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7.5 4H14M7.5 8H14M2 12h12M2 3.5 5.5 7M5.5 3.5 2 7"/></svg></button><button type="button" id="search-filter" title="Filter Chat by Type" aria-label="Filter chat by type" aria-haspopup="menu" data-vscode-context='{"ensembleChatFilter":true,"preventDefaultContextMenuItems":true}'><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 2.5h12.4L9.5 8.3v4.2l-3 1.5V8.3z"/></svg></button></div></div>
       <div id="context" role="status">Loading chat…</div>
       <div id="filter-line" role="status" hidden></div>
       <div id="filter-empty" hidden>Nothing in this chat matches. <button type="button" id="filter-show-all">Show everything</button></div>
@@ -5807,6 +5846,29 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         else if(was){ window.scrollTo(0,scrollBeforeSearch===null?end:scrollBeforeSearch); }
         else if(atEnd){ window.scrollTo(0,end); }
       }
+      // The search box. Each edit is numbered, and the chat sends the number back, so an answer to earlier typing
+      // never overwrites what is in the box now; a search cleared elsewhere empties it.
+      const box=document.getElementById('search-box'), boxClear=document.getElementById('search-clear'), boxFilter=document.getElementById('search-filter');
+      var boxEdit=null, boxTimer;
+      function sendSearch(){ clearTimeout(boxTimer); boxTimer=undefined; v.postMessage({type:'searchChat',query:box.value,edit:boxEdit}); }
+      function boxEdited(){ boxEdit=(boxEdit||0)+1; boxClear.disabled=!box.value; }
+      function syncSearchBox(edit){
+        boxFilter.classList.toggle('on',paneFilter.kinds!==null);
+        if(boxEdit===null){ boxEdit=edit||0; }
+        if(edit===boxEdit&&box.value.trim()!==paneFilter.query){ box.value=paneFilter.query; }
+        boxClear.disabled=!box.value;
+      }
+      function clearSearch(){ box.value=''; boxEdited(); sendSearch(); box.focus(); }
+      box.addEventListener('input',()=>{ boxEdited(); clearTimeout(boxTimer); boxTimer=setTimeout(sendSearch,150); });
+      box.addEventListener('keydown',e=>{ if(e.key==='Enter'&&boxTimer!==undefined){ sendSearch(); }else if(e.key==='Escape'&&box.value){ clearSearch(); } });
+      boxClear.addEventListener('click',clearSearch);
+      // VS Code opens a page's own menu entries (package.json's webview/context) on a right-click, so a click on
+      // the filter icon sends one, placed under the icon.
+      boxFilter.addEventListener('click',e=>{
+        e.preventDefault(); e.stopPropagation();
+        const at=boxFilter.getBoundingClientRect();
+        boxFilter.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:at.left,clientY:at.bottom+4}));
+      });
       document.getElementById('filter-show-all').addEventListener('click',()=>v.postMessage({type:'clearChatSearchAndFilter'}));
       // chat2: one collapsed button per run of status lines, and one per line that is longer than its summary.
       function statusToggle(id,className,label,body,expanded){
@@ -6471,14 +6533,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           }
           e.style.display=e.textContent?'block':'none';return;
         }
-        if(s.type==='paneFilter'){ setPaneFilter(s.paneFilter); return; }
+        if(s.type==='paneFilter'){ setPaneFilter(s.paneFilter); syncSearchBox(s.searchEdit); return; }
+        if(s.type==='focusSearch'){ box.focus(); box.select(); return; }
         if(s.type==='syncNotice'){ setSyncNotice(s.syncNotice); return; }
         if(s.type!=='state')return;
         const nextKey=targetKey(s.target);
         const switchedChat=nextKey!==currentKey;
         if(switchedChat){ keepDrafts(); }
         const drafts=switchedChat?leftDrafts[nextKey]:captureDrafts();
-        if(s.paneFilter){ paneFilter=s.paneFilter; }
+        if(s.paneFilter){ paneFilter=s.paneFilter; syncSearchBox(s.searchEdit); }
         if(switchedChat){ scrollBeforeSearch=null; }
         const searching=isSearching();
         const stick=!switchedChat&&!searching&&isNearBottom();

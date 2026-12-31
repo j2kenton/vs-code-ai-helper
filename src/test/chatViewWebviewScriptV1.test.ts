@@ -64,6 +64,7 @@ interface FakeElement {
   removeAttribute(name: string): void;
   getAttribute(name: string): string | null;
   focus(): void;
+  select(): void;
   blur(): void;
   remove(): void;
   scrollIntoView(): void;
@@ -131,6 +132,7 @@ function makeElement(tagName: string, id = ""): FakeElement {
     removeAttribute: (name) => void attributes.delete(name),
     getAttribute: (name) => attributes.get(name) ?? null,
     focus: () => void focusLog.push(element.getAttribute("data-card-id") ?? element.tagName),
+    select: () => undefined,
     blur: () => undefined,
     remove: () => undefined,
     scrollIntoView: () => void scrollLog.push(element.getAttribute("data-card-id") ?? element.tagName),
@@ -194,6 +196,9 @@ function runPanel(options: { readonly scrollY?: number } = {}): PanelHarness {
     "sync-notice",
     "sync-text",
     "sync-jump",
+    "search-box",
+    "search-clear",
+    "search-filter",
   ]) {
     elements.set(id, makeElement("div", id));
   }
@@ -250,6 +255,11 @@ function runPanel(options: { readonly scrollY?: number } = {}): PanelHarness {
         return node;
       },
       addEventListener: () => undefined,
+    },
+    MouseEvent: class {
+      constructor(type: string, init: Record<string, unknown>) {
+        Object.assign(this, { type, ...init });
+      }
     },
     JSON,
     Object,
@@ -700,7 +710,7 @@ void describe("the chat panel's interaction and decision cards", () => {
       ],
     },
   });
-  /** What the extension posts when the owner searches or filters from the title bar. */
+  /** What the extension posts when the owner searches or filters. */
   const paneFilter = (query: string, kinds: readonly string[] = []): Record<string, unknown> =>
     ({ ...chatPaneFilterPayloadV1(query, normalizeChatRowFilterV1(kinds)) });
   const narrow = (panel: PanelHarness, query: string, kinds: readonly string[] = []): void =>
@@ -815,12 +825,85 @@ void describe("the chat panel's interaction and decision cards", () => {
     return ids;
   };
 
-  void it("has no search or filter controls of its own: they are in the title bar", () => {
+  void it("has one search box, with clear and filter inside it, above the chat", () => {
     const html = panelHtml();
-    assert.doesNotMatch(html, /id="(chat-tools|chat-search|open-cards|search-toggle)"/);
+    const at = ["sync-notice", "search-row", "search-box", "search-clear", "search-filter", "context", "filter-line"].map(
+      (id) => html.indexOf(` id="${id}"`)
+    );
+    assert.ok(at.every((index) => index > 0));
+    assert.deepEqual(at, [...at].sort((a, b) => a - b));
+    assert.match(html, /id="search-filter"[^>]*data-vscode-context='\{"ensembleChatFilter":true,"preventDefaultContextMenuItems":true\}'/);
     assert.match(html, /<div id="filter-line" role="status" hidden>/);
     assert.match(html, /<div id="filter-empty" hidden>/);
     assert.match(html, /\[hidden\] \{ display: none !important; \}/);
+  });
+
+  const send = (element: FakeElement, type: string, event: unknown = {}): void =>
+    element.listeners.get(type)!.forEach((listener) => listener(event));
+  const typeInBox = (panel: PanelHarness, value: string): void => {
+    panel.byId("search-box").value = value;
+    send(panel.byId("search-box"), "input");
+  };
+  const answer = (panel: PanelHarness, query: string, searchEdit: number, kinds: readonly string[] = []): void =>
+    panel.post({ type: "paneFilter", paneFilter: paneFilter(query, kinds), searchEdit });
+  const searches = (panel: PanelHarness): unknown[] =>
+    panel.outbound.filter((m) => (m as { type: string }).type === "searchChat").map(plain);
+
+  void it("sends what is typed after a short pause, or at once on Enter, and Escape or the clear button empties it", async () => {
+    const panel = runPanel();
+    panel.post(stateMessage({ timeline: messages(2), paneFilter: paneFilter(""), searchEdit: 0 }));
+    const box = panel.byId("search-box");
+    assert.equal(panel.byId("search-clear").disabled, true);
+    typeInBox(panel, "re");
+    typeInBox(panel, "rep");
+    assert.deepEqual(searches(panel), []);
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    assert.deepEqual(searches(panel), [{ type: "searchChat", query: "rep", edit: 2 }]);
+    assert.equal(panel.byId("search-clear").disabled, false);
+    typeInBox(panel, "reply");
+    send(box, "keydown", { key: "Enter" });
+    assert.deepEqual(searches(panel).at(-1), { type: "searchChat", query: "reply", edit: 3 });
+    send(box, "keydown", { key: "Escape" });
+    assert.equal(box.value, "");
+    assert.deepEqual(searches(panel).at(-1), { type: "searchChat", query: "", edit: 4 });
+    typeInBox(panel, "x");
+    click(panel.byId("search-clear"));
+    assert.equal(box.value, "");
+    assert.equal(panel.byId("search-clear").disabled, true);
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    assert.equal(searches(panel).length, 4, "what was cleared is not sent afterwards");
+  });
+
+  void it("never puts an older answer over newer typing, and follows a search cleared elsewhere", () => {
+    const panel = runPanel();
+    const box = panel.byId("search-box");
+    panel.post(stateMessage({ timeline: messages(2), paneFilter: paneFilter("kept"), searchEdit: 7 }));
+    assert.equal(box.value, "kept", "a page that is drawn again shows the search that is on");
+    typeInBox(panel, "new ");
+    answer(panel, "kept", 7);
+    assert.equal(box.value, "new ");
+    answer(panel, "new", 8);
+    assert.equal(box.value, "new ", "a space just typed stays");
+    answer(panel, "", 8);
+    assert.equal(box.value, "", "another chat opened, or Show everything");
+    panel.post({ type: "focusSearch" });
+    assert.equal(focusLog.at(-1), "DIV");
+  });
+
+  void it("opens the filter menu under its icon, and marks the icon while a filter is on", () => {
+    const panel = runPanel();
+    const icon = panel.byId("search-filter");
+    const opened: { type: string; clientX: number; clientY: number; bubbles: boolean }[] = [];
+    Object.assign(icon, {
+      getBoundingClientRect: () => ({ left: 200, bottom: 30 }),
+      dispatchEvent: (event: (typeof opened)[number]) => opened.push(event),
+    });
+    send(icon, "click", { preventDefault: () => undefined, stopPropagation: () => undefined });
+    assert.deepEqual(opened.map(plain), [{ type: "contextmenu", bubbles: true, cancelable: true, clientX: 200, clientY: 34 }]);
+    answer(panel, "", 0, ["message"]);
+    assert.equal(icon.classList.has("on"), true);
+    answer(panel, "", 0);
+    assert.equal(icon.classList.has("on"), false);
   });
 
   void it("filters by kind: open cards, closed cards, messages and status updates", () => {

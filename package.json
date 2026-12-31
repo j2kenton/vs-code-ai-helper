@@ -144,10 +144,15 @@
         "icon": "$(collapse-all)"
       },
       {
-        "command": "vs-code-ai-helper.searchAudit",
-        "title": "Search Audit",
+        "command": "vs-code-ai-helper.findInAudit",
+        "title": "Find in Audit",
         "category": "Ensemble",
         "icon": "$(search)"
+      },
+      {
+        "command": "vs-code-ai-helper.searchAudit",
+        "title": "Search Audit (Show Only Matches)…",
+        "category": "Ensemble"
       },
       {
         "command": "vs-code-ai-helper.clearAuditSearch",
@@ -285,10 +290,15 @@
         "icon": "$(clear-all)"
       },
       {
-        "command": "vs-code-ai-helper.searchTasks",
-        "title": "Search Tasks",
+        "command": "vs-code-ai-helper.findInTasks",
+        "title": "Find in Tasks",
         "category": "Ensemble",
         "icon": "$(search)"
+      },
+      {
+        "command": "vs-code-ai-helper.searchTasks",
+        "title": "Search Tasks (Show Only Matches)…",
+        "category": "Ensemble"
       },
       {
         "command": "vs-code-ai-helper.clearTasksSearch",
@@ -297,10 +307,15 @@
         "icon": "$(search-stop)"
       },
       {
-        "command": "vs-code-ai-helper.searchNotifications",
-        "title": "Search Notifications",
+        "command": "vs-code-ai-helper.findInNotifications",
+        "title": "Find in Notifications",
         "category": "Ensemble",
         "icon": "$(search)"
+      },
+      {
+        "command": "vs-code-ai-helper.searchNotifications",
+        "title": "Search Notifications (Show Only Matches)…",
+        "category": "Ensemble"
       },
       {
         "command": "vs-code-ai-helper.clearNotificationsSearch",
@@ -573,6 +588,142 @@
         "title": "Resolve Round Git Interference",
         "category": "Ensemble",
         "icon": "$(warning)"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.tasks.creating.hide",
+        "title": "✓ Creating"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.tasks.creating.show",
+        "title": "​  Creating"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.tasks.active.hide",
+        "title": "✓ Active"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.tasks.active.show",
+        "title": "​  Active"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.tasks.paused.hide",
+        "title": "✓ Paused"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.tasks.paused.show",
+        "title": "​  Paused"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.tasks.completed.hide",
+        "title": "✓ Completed"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.tasks.completed.show",
+        "title": "​  Completed"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.tasks.archived.hide",
+        "title": "✓ Archived"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.tasks.archived.show",
+        "title": "​  Archived"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.notifications.info.hide",
+        "title": "✓ Info"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.notifications.info.show",
+        "title": "​  Info"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.notifications.warning.hide",
+        "title": "✓ Warning"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.notifications.warning.show",
+        "title": "​  Warning"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.notifications.error.hide",
+        "title": "✓ Error"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.notifications.error.show",
+        "title": "​  Error"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.audit.creating.hide",
+        "title": "✓ Creating"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.audit.creating.show",
+        "title": "​  Creating"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.audit.active.hide",
+        "title": "✓ Active"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.audit.active.show",
+        "title": "​  Active"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.audit.paused.hide",
+        "title": "✓ Paused"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.audit.paused.show",
+        "title": "​  Paused"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.audit.completed.hide",
+        "title": "✓ Completed"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.audit.completed.show",
+        "title": "​  Completed"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.audit.archived.hide",
+        "title": "✓ Archived"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.audit.archived.show",
+        "title": "​  Archived"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.chat.openCard.hide",
+        "title": "✓ Open Cards"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.chat.openCard.show",
+        "title": "​  Open Cards"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.chat.closedCard.hide",
+        "title": "✓ Closed Cards"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.chat.closedCard.show",
+        "title": "​  Closed Cards"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.chat.message.hide",
+        "title": "✓ Messages"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.chat.message.show",
+        "title": "​  Messages"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.chat.status.hide",
+        "title": "✓ Status Updates"
+      },
+      {
+        "command": "vs-code-ai-helper.paneFilter.chat.status.show",
+        "title": "​  Status Updates"
       }
     ],
     "keybindings": [
@@ -704,6 +855,142 @@
         {
           "command": "vs-code-ai-helper.acceptPlanItemNarrowingV1",
           "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.creating.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.creating.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.active.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.active.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.paused.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.paused.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.completed.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.completed.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.archived.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.archived.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.info.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.info.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.warning.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.warning.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.error.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.error.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.creating.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.creating.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.active.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.active.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.paused.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.paused.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.completed.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.completed.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.archived.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.archived.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.openCard.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.openCard.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.closedCard.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.closedCard.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.message.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.message.show",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.status.hide",
+          "when": "false"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.status.show",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -728,8 +1015,13 @@
           "group": "navigation@0"
         },
         {
-          "command": "vs-code-ai-helper.filterAuditByStatus",
-          "when": "view == vs-code-ai-helper.auditView",
+          "submenu": "vs-code-ai-helper.paneFilterMenu.audit",
+          "when": "view == vs-code-ai-helper.auditView && !vs-code-ai-helper.paneFilter.audit.narrowed",
+          "group": "navigation@1"
+        },
+        {
+          "submenu": "vs-code-ai-helper.paneFilterMenu.audit.narrowed",
+          "when": "view == vs-code-ai-helper.auditView && vs-code-ai-helper.paneFilter.audit.narrowed",
           "group": "navigation@1"
         },
         {
@@ -743,9 +1035,14 @@
           "group": "navigation@2"
         },
         {
-          "command": "vs-code-ai-helper.searchAudit",
+          "command": "vs-code-ai-helper.findInAudit",
           "when": "view == vs-code-ai-helper.auditView",
           "group": "navigation@3"
+        },
+        {
+          "command": "vs-code-ai-helper.searchAudit",
+          "when": "view == vs-code-ai-helper.auditView",
+          "group": "1_search@1"
         },
         {
           "command": "vs-code-ai-helper.clearAuditSearch",
@@ -758,14 +1055,24 @@
           "group": "navigation@7"
         },
         {
-          "command": "vs-code-ai-helper.filterTasksByStatus",
-          "when": "view == vs-code-ai-helper.tasksView",
+          "submenu": "vs-code-ai-helper.paneFilterMenu.tasks",
+          "when": "view == vs-code-ai-helper.tasksView && !vs-code-ai-helper.paneFilter.tasks.narrowed",
           "group": "navigation@3"
+        },
+        {
+          "submenu": "vs-code-ai-helper.paneFilterMenu.tasks.narrowed",
+          "when": "view == vs-code-ai-helper.tasksView && vs-code-ai-helper.paneFilter.tasks.narrowed",
+          "group": "navigation@3"
+        },
+        {
+          "command": "vs-code-ai-helper.findInTasks",
+          "when": "view == vs-code-ai-helper.tasksView",
+          "group": "navigation@5"
         },
         {
           "command": "vs-code-ai-helper.searchTasks",
           "when": "view == vs-code-ai-helper.tasksView",
-          "group": "navigation@5"
+          "group": "1_search@1"
         },
         {
           "command": "vs-code-ai-helper.clearTasksSearch",
@@ -788,8 +1095,13 @@
           "group": "navigation@9"
         },
         {
-          "command": "vs-code-ai-helper.filterNotifications",
-          "when": "view == vs-code-ai-helper.statusView",
+          "submenu": "vs-code-ai-helper.paneFilterMenu.notifications",
+          "when": "view == vs-code-ai-helper.statusView && !vs-code-ai-helper.paneFilter.notifications.narrowed",
+          "group": "navigation@1"
+        },
+        {
+          "submenu": "vs-code-ai-helper.paneFilterMenu.notifications.narrowed",
+          "when": "view == vs-code-ai-helper.statusView && vs-code-ai-helper.paneFilter.notifications.narrowed",
           "group": "navigation@1"
         },
         {
@@ -798,28 +1110,18 @@
           "group": "navigation@2"
         },
         {
-          "command": "vs-code-ai-helper.searchNotifications",
+          "command": "vs-code-ai-helper.findInNotifications",
           "when": "view == vs-code-ai-helper.statusView",
           "group": "navigation@3"
         },
         {
+          "command": "vs-code-ai-helper.searchNotifications",
+          "when": "view == vs-code-ai-helper.statusView",
+          "group": "1_search@1"
+        },
+        {
           "command": "vs-code-ai-helper.clearNotificationsSearch",
           "when": "view == vs-code-ai-helper.statusView && vs-code-ai-helper.notificationsSearchActive",
-          "group": "navigation@4"
-        },
-        {
-          "command": "vs-code-ai-helper.filterChat",
-          "when": "view == vs-code-ai-helper.chatView",
-          "group": "navigation@1"
-        },
-        {
-          "command": "vs-code-ai-helper.searchChat",
-          "when": "view == vs-code-ai-helper.chatView",
-          "group": "navigation@3"
-        },
-        {
-          "command": "vs-code-ai-helper.clearChatSearch",
-          "when": "view == vs-code-ai-helper.chatView && vs-code-ai-helper.chatSearchActive",
           "group": "navigation@4"
         }
       ],
@@ -1108,6 +1410,320 @@
           "command": "vs-code-ai-helper.settleChecklistItem",
           "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /^task/",
           "group": "9_troubleshoot"
+        }
+      ],
+      "vs-code-ai-helper.paneFilterMenu.tasks": [
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.creating.hide",
+          "when": "vs-code-ai-helper.paneFilter.tasks.creating",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.creating.show",
+          "when": "!vs-code-ai-helper.paneFilter.tasks.creating",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.active.hide",
+          "when": "vs-code-ai-helper.paneFilter.tasks.active",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.active.show",
+          "when": "!vs-code-ai-helper.paneFilter.tasks.active",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.paused.hide",
+          "when": "vs-code-ai-helper.paneFilter.tasks.paused",
+          "group": "1_choices@3"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.paused.show",
+          "when": "!vs-code-ai-helper.paneFilter.tasks.paused",
+          "group": "1_choices@3"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.completed.hide",
+          "when": "vs-code-ai-helper.paneFilter.tasks.completed",
+          "group": "1_choices@4"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.completed.show",
+          "when": "!vs-code-ai-helper.paneFilter.tasks.completed",
+          "group": "1_choices@4"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.archived.hide",
+          "when": "vs-code-ai-helper.paneFilter.tasks.archived",
+          "group": "1_choices@5"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.archived.show",
+          "when": "!vs-code-ai-helper.paneFilter.tasks.archived",
+          "group": "1_choices@5"
+        }
+      ],
+      "vs-code-ai-helper.paneFilterMenu.tasks.narrowed": [
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.creating.hide",
+          "when": "vs-code-ai-helper.paneFilter.tasks.creating",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.creating.show",
+          "when": "!vs-code-ai-helper.paneFilter.tasks.creating",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.active.hide",
+          "when": "vs-code-ai-helper.paneFilter.tasks.active",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.active.show",
+          "when": "!vs-code-ai-helper.paneFilter.tasks.active",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.paused.hide",
+          "when": "vs-code-ai-helper.paneFilter.tasks.paused",
+          "group": "1_choices@3"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.paused.show",
+          "when": "!vs-code-ai-helper.paneFilter.tasks.paused",
+          "group": "1_choices@3"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.completed.hide",
+          "when": "vs-code-ai-helper.paneFilter.tasks.completed",
+          "group": "1_choices@4"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.completed.show",
+          "when": "!vs-code-ai-helper.paneFilter.tasks.completed",
+          "group": "1_choices@4"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.archived.hide",
+          "when": "vs-code-ai-helper.paneFilter.tasks.archived",
+          "group": "1_choices@5"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.tasks.archived.show",
+          "when": "!vs-code-ai-helper.paneFilter.tasks.archived",
+          "group": "1_choices@5"
+        }
+      ],
+      "vs-code-ai-helper.paneFilterMenu.notifications": [
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.info.hide",
+          "when": "vs-code-ai-helper.paneFilter.notifications.info",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.info.show",
+          "when": "!vs-code-ai-helper.paneFilter.notifications.info",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.warning.hide",
+          "when": "vs-code-ai-helper.paneFilter.notifications.warning",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.warning.show",
+          "when": "!vs-code-ai-helper.paneFilter.notifications.warning",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.error.hide",
+          "when": "vs-code-ai-helper.paneFilter.notifications.error",
+          "group": "1_choices@3"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.error.show",
+          "when": "!vs-code-ai-helper.paneFilter.notifications.error",
+          "group": "1_choices@3"
+        }
+      ],
+      "vs-code-ai-helper.paneFilterMenu.notifications.narrowed": [
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.info.hide",
+          "when": "vs-code-ai-helper.paneFilter.notifications.info",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.info.show",
+          "when": "!vs-code-ai-helper.paneFilter.notifications.info",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.warning.hide",
+          "when": "vs-code-ai-helper.paneFilter.notifications.warning",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.warning.show",
+          "when": "!vs-code-ai-helper.paneFilter.notifications.warning",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.error.hide",
+          "when": "vs-code-ai-helper.paneFilter.notifications.error",
+          "group": "1_choices@3"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.notifications.error.show",
+          "when": "!vs-code-ai-helper.paneFilter.notifications.error",
+          "group": "1_choices@3"
+        }
+      ],
+      "vs-code-ai-helper.paneFilterMenu.audit": [
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.creating.hide",
+          "when": "vs-code-ai-helper.paneFilter.audit.creating",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.creating.show",
+          "when": "!vs-code-ai-helper.paneFilter.audit.creating",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.active.hide",
+          "when": "vs-code-ai-helper.paneFilter.audit.active",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.active.show",
+          "when": "!vs-code-ai-helper.paneFilter.audit.active",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.paused.hide",
+          "when": "vs-code-ai-helper.paneFilter.audit.paused",
+          "group": "1_choices@3"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.paused.show",
+          "when": "!vs-code-ai-helper.paneFilter.audit.paused",
+          "group": "1_choices@3"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.completed.hide",
+          "when": "vs-code-ai-helper.paneFilter.audit.completed",
+          "group": "1_choices@4"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.completed.show",
+          "when": "!vs-code-ai-helper.paneFilter.audit.completed",
+          "group": "1_choices@4"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.archived.hide",
+          "when": "vs-code-ai-helper.paneFilter.audit.archived",
+          "group": "1_choices@5"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.archived.show",
+          "when": "!vs-code-ai-helper.paneFilter.audit.archived",
+          "group": "1_choices@5"
+        }
+      ],
+      "vs-code-ai-helper.paneFilterMenu.audit.narrowed": [
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.creating.hide",
+          "when": "vs-code-ai-helper.paneFilter.audit.creating",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.creating.show",
+          "when": "!vs-code-ai-helper.paneFilter.audit.creating",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.active.hide",
+          "when": "vs-code-ai-helper.paneFilter.audit.active",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.active.show",
+          "when": "!vs-code-ai-helper.paneFilter.audit.active",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.paused.hide",
+          "when": "vs-code-ai-helper.paneFilter.audit.paused",
+          "group": "1_choices@3"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.paused.show",
+          "when": "!vs-code-ai-helper.paneFilter.audit.paused",
+          "group": "1_choices@3"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.completed.hide",
+          "when": "vs-code-ai-helper.paneFilter.audit.completed",
+          "group": "1_choices@4"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.completed.show",
+          "when": "!vs-code-ai-helper.paneFilter.audit.completed",
+          "group": "1_choices@4"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.archived.hide",
+          "when": "vs-code-ai-helper.paneFilter.audit.archived",
+          "group": "1_choices@5"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.audit.archived.show",
+          "when": "!vs-code-ai-helper.paneFilter.audit.archived",
+          "group": "1_choices@5"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.openCard.hide",
+          "when": "webviewId == 'vs-code-ai-helper.chatView' && ensembleChatFilter && vs-code-ai-helper.paneFilter.chat.openCard",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.openCard.show",
+          "when": "webviewId == 'vs-code-ai-helper.chatView' && ensembleChatFilter && !vs-code-ai-helper.paneFilter.chat.openCard",
+          "group": "1_choices@1"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.closedCard.hide",
+          "when": "webviewId == 'vs-code-ai-helper.chatView' && ensembleChatFilter && vs-code-ai-helper.paneFilter.chat.closedCard",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.closedCard.show",
+          "when": "webviewId == 'vs-code-ai-helper.chatView' && ensembleChatFilter && !vs-code-ai-helper.paneFilter.chat.closedCard",
+          "group": "1_choices@2"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.message.hide",
+          "when": "webviewId == 'vs-code-ai-helper.chatView' && ensembleChatFilter && vs-code-ai-helper.paneFilter.chat.message",
+          "group": "1_choices@3"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.message.show",
+          "when": "webviewId == 'vs-code-ai-helper.chatView' && ensembleChatFilter && !vs-code-ai-helper.paneFilter.chat.message",
+          "group": "1_choices@3"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.status.hide",
+          "when": "webviewId == 'vs-code-ai-helper.chatView' && ensembleChatFilter && vs-code-ai-helper.paneFilter.chat.status",
+          "group": "1_choices@4"
+        },
+        {
+          "command": "vs-code-ai-helper.paneFilter.chat.status.show",
+          "when": "webviewId == 'vs-code-ai-helper.chatView' && ensembleChatFilter && !vs-code-ai-helper.paneFilter.chat.status",
+          "group": "1_choices@4"
         }
       ]
     },
@@ -1646,7 +2262,39 @@
           "description": "Explicit verification command lines the Publish stage runs (in the task's Publish verification scope) instead of auto-detecting package.json lint/test scripts. Leave empty to use script auto-detection."
         }
       }
-    }
+    },
+    "submenus": [
+      {
+        "id": "vs-code-ai-helper.paneFilterMenu.tasks",
+        "label": "Filter Tasks by Status",
+        "icon": "$(filter)"
+      },
+      {
+        "id": "vs-code-ai-helper.paneFilterMenu.tasks.narrowed",
+        "label": "Filter Tasks by Status",
+        "icon": "$(filter-filled)"
+      },
+      {
+        "id": "vs-code-ai-helper.paneFilterMenu.notifications",
+        "label": "Filter Notifications by Type",
+        "icon": "$(filter)"
+      },
+      {
+        "id": "vs-code-ai-helper.paneFilterMenu.notifications.narrowed",
+        "label": "Filter Notifications by Type",
+        "icon": "$(filter-filled)"
+      },
+      {
+        "id": "vs-code-ai-helper.paneFilterMenu.audit",
+        "label": "Filter Audit by Task Status",
+        "icon": "$(filter)"
+      },
+      {
+        "id": "vs-code-ai-helper.paneFilterMenu.audit.narrowed",
+        "label": "Filter Audit by Task Status",
+        "icon": "$(filter-filled)"
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "pnpm run package && node scripts/verify-package-contents.js",

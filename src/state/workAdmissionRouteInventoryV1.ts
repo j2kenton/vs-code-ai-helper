@@ -46,12 +46,29 @@
  *    workspace-scoped pseudo-task with no `task-progress.json` the watchdog
  *    could ever evaluate).
  */
+import { PANE_FILTER_CHOICES_V1, paneFilterCommandV1, PaneFilterIdV1 } from "../views/paneFilterChoicesV1";
 
 export type WorkAdmissionRouteClassificationV1 =
   | { readonly kind: "admissionWired"; readonly evidence: string }
   | { readonly kind: "delegatesTo"; readonly to: string; readonly evidence: string }
   | { readonly kind: "delegatesDynamically"; readonly evidence: string }
   | { readonly kind: "notWatchdogSusceptible"; readonly reason: string };
+
+/** Every entry of the panes' filter menus: a tick or an untick each, so they are alike. */
+function paneFilterRoutesV1(): Record<string, WorkAdmissionRouteClassificationV1> {
+  const panes = Object.keys(PANE_FILTER_CHOICES_V1) as PaneFilterIdV1[];
+  const ids = panes.flatMap((pane) =>
+    PANE_FILTER_CHOICES_V1[pane].flatMap((choice) =>
+      (["hide", "show"] as const).map((action) => paneFilterCommandV1(pane, choice, action))
+    )
+  );
+  return Object.fromEntries(
+    ids.map((id) => [
+      id.replace("vs-code-ai-helper.", ""),
+      { kind: "notWatchdogSusceptible", reason: "UI filter state only" } as const,
+    ])
+  );
+}
 
 /**
  * Keyed by the command id WITHOUT the `vs-code-ai-helper.` prefix (every
@@ -121,6 +138,10 @@ export const WORK_ADMISSION_ROUTE_INVENTORY_V1: Readonly<Record<string, WorkAdmi
   searchChat: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
   filterChat: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
   clearChatSearch: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
+  findInTasks: { kind: "notWatchdogSusceptible", reason: "opens VS Code's find box in the list" },
+  findInNotifications: { kind: "notWatchdogSusceptible", reason: "opens VS Code's find box in the list" },
+  findInAudit: { kind: "notWatchdogSusceptible", reason: "opens VS Code's find box in the list" },
+  ...paneFilterRoutesV1(),
   clearNotifications: { kind: "notWatchdogSusceptible", reason: "UI state only" },
   cancelOperation: { kind: "notWatchdogSusceptible", reason: "cancels in-flight work; never starts a provider round itself" },
   runNotificationAction: {
