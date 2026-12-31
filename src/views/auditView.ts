@@ -129,7 +129,7 @@ function roundNameV1(round: AuditRoundV1): string {
   if (round.kind === "review") return round.stage === "publish" ? "Publish Review" : stage;
   // The ledger keeps both under one mode, and neither builds anything (see `describeRoundActionV1`).
   if (round.kind === "implementation" && round.stage === "publish") return "Publish Checks or fixes";
-  return name === stage ? name : `${name} (${stage})`;
+  return name === stage ? name : `${name} (${stage.replace(" (Plan)", ", Plan")})`;
 }
 
 /** What the round was and how it ended: "High-Level Code Review: 9/10", "Implementation", "Implementation: cancelled". */
@@ -142,6 +142,7 @@ function roundTitleV1(round: AuditRoundV1): string {
 /** Everything else that is known about a round, for its tooltip and for the rows inside it. */
 function roundDetailsV1(round: AuditRoundV1): readonly (readonly [name: string, value: string])[] {
   const details: (readonly [string, string | undefined])[] = [
+    ["Outcome", round.outcomeText],
     ["Model", round.model],
     ["Time taken", round.durationMs === undefined ? undefined : durationTextV1(round.durationMs)],
     ["Lines changed", isLiveRoundV1(round) ? undefined : round.linesText?.replace(/^lines /, "")],
@@ -173,7 +174,6 @@ function roundNodeV1(parentId: string, round: AuditRoundV1): AuditNodeV1 {
       description,
       `Status: ${roundStateV1(round)}`,
       ...details.map(([name, value]) => `${name}: ${value}`),
-      round.outcomeText,
       round.rejectionReason === undefined ? undefined : `Rejected: ${round.rejectionReason}`,
     ],
     "\n"
@@ -362,7 +362,6 @@ function searchRowsV1(
     if (hasEveryWordV1(words, ...row)) return [node];
     const inside = [
       ...roundDetailsV1(round).map(([, value]) => value),
-      round.outcomeText,
       round.rejectionReason,
       ...round.runFiles.flatMap((file) => [file.name, file.model]),
       ...round.files.map((file) => file.file),

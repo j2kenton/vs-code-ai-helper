@@ -246,8 +246,9 @@ void describe("AuditTreeProviderV1 — plain rows", () => {
       ...(outcome ? { outcome } : {}),
     });
     (task.progress as { roundLedger: unknown[] }).roundLedger = [
-      round("a", 1, "plan", "implementation", "completed", { filesChanged: ["plan.md"] }),
-      round("b", 2, "plan-low-review", "review", "completed", { score: 7, reviewerBlockers: 0 }),
+      round("a", 0, "plan", "implementation", "completed", { filesChanged: ["plan.md"] }),
+      round("b", 1, "plan-low-review", "review", "completed", { score: 7, reviewerBlockers: 0 }),
+      round("b2", 2, "plan-low-review", "apply-review", "completed", { filesChanged: ["plan.md"] }),
       round("c", 3, "impl", "implementation", "failed", {}),
       round("d", 4, "impl-low-review", "apply-review", "completed", { filesChanged: ["src/a.ts"] }),
       round("e", 5, "publish", "implementation", "completed", {}),
@@ -258,7 +259,7 @@ void describe("AuditTreeProviderV1 — plain rows", () => {
     const [root] = await provider.getChildren();
     assert.equal(root!.description, "Active · last review 7/10 (plan)");
     const [summary, rounds] = await provider.getChildren(root);
-    assert.match(summary!.label, /^7 rounds, last review 7\/10 \(plan\), /);
+    assert.match(summary!.label, /^8 rounds, last review 7\/10 \(plan\), /);
     assert.deepEqual(
       (await provider.getChildren(rounds)).map((node) => [node.label, node.description!.replace(/2026.*/, "at")]),
       [
@@ -267,10 +268,26 @@ void describe("AuditTreeProviderV1 — plain rows", () => {
         ["Publish Checks or fixes", "files changed: not recorded · at"],
         ["Apply Review (Low-Level Code Review)", "1 file changed · at"],
         ["Implementation: failed", "files changed: not recorded · at"],
+        ["Apply Review (Low-Level Review, Plan)", "1 file changed · at"],
         ["Low-Level Review (Plan): 7/10", "no blockers · at"],
         ["Plan", "1 file changed · at"],
       ]
     );
+  });
+
+  void it("says inside a fix round how it ended", async () => {
+    const { tasks } = makeWorkspace();
+    fs.writeFileSync(
+      path.join(tasks[0]!.taskFolderPath, "runs", "002-fix.md"),
+      "# Fix Linting & Code Errors\n\nOutcome: failed: checks still fail\nChanged files: none reported\n"
+    );
+    const provider = new AuditTreeProviderV1({ getTasks: () => tasks.slice(0, 1) }, { get: () => undefined });
+    provider.setSearchQuery("still fail");
+    const [rounds] = await provider.getChildren((await provider.getChildren())[0]);
+    const [fix] = await provider.getChildren(rounds);
+    assert.deepEqual([fix!.label, fix!.expanded], ["Fix Linting & Code Errors: failed", true]);
+    const [outcome] = await provider.getChildren(fix);
+    assert.deepEqual([outcome!.label, outcome!.description], ["Outcome", "failed: checks still fail"]);
   });
 
   void it("finds a task by the status its row shows, and only by that", async () => {
