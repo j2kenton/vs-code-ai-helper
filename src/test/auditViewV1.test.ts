@@ -132,7 +132,7 @@ void describe("AuditTreeProviderV1", () => {
       roots.map((node) => node.description),
       ["Active", "current · Active"]
     );
-    assert.equal(roots[1]!.tooltip, "Folder: 2026-12-01_task_1");
+    assert.equal(roots[1]!.tooltip, "current · Active\nFolder: 2026-12-01_task_1");
     const groups = await provider.getChildren(roots[0]);
     assert.deepEqual(
       groups.map((node) => node.label),
@@ -155,8 +155,7 @@ void describe("AuditTreeProviderV1", () => {
     assert.deepEqual(snapshot(taskFolder), beforeRead);
 
     const find = (label: string): AuditNodeV1 => nodes.find((node) => node.label === label)!;
-    assert.match(find("Apply Review").description!, /^2 files changed · 2026-12-0\d \d\d:\d\d$/);
-    assert.equal(find("Stage").description, "Implementation");
+    assert.match(find("Apply Review (Implementation)").description!, /^2 files changed · 2026-12-0\d \d\d:\d\d$/);
     assert.equal(find("Full record of this round").description, "001-claude-cli-impl.md");
     assert.equal(target(find("Full record of this round")), path.join(taskFolder, "runs", "001-claude-cli-impl.md"));
     assert.equal(target(find("src/a.ts")), path.join(workspace, "src", "a.ts"));
@@ -202,7 +201,7 @@ void describe("AuditTreeProviderV1 — plain rows", () => {
     assert.equal(root!.description, "Active · last review 9/10", "known without reading the task's files");
     const [summary, rounds] = await provider.getChildren(root);
     assert.equal(summary!.label, "4 rounds, last review 9/10, 1 commit");
-    const rows = (await provider.getChildren(rounds)).filter((node) => node.label !== "Apply Review");
+    const rows = (await provider.getChildren(rounds)).filter((node) => !node.label.startsWith("Apply Review"));
     assert.deepEqual(
       rows.map((node) => [node.label, node.description]),
       [
@@ -220,7 +219,82 @@ void describe("AuditTreeProviderV1 — plain rows", () => {
         ["Full record of this round", "002-codex-cli-impl-high-review.md"],
       ]
     );
-    assert.match(rows[1]!.tooltip!, /Model: Codex \(some-model\)\nTime taken: 7 min/);
+    assert.match(rows[1]!.tooltip!, /Status: completed\nModel: Codex \(some-model\)\nTime taken: 7 min/);
+
+    // A detail that is only inside the round is found, and shown; the names of the details are not searched.
+    provider.setSearchQuery("some-model");
+    const [found] = await provider.getChildren();
+    const [foundRounds] = await provider.getChildren(found);
+    assert.deepEqual(
+      (await provider.getChildren(foundRounds)).map((node) => [node.label, node.expanded]),
+      [["High-Level Code Review: 9/10", true]]
+    );
+    provider.setSearchQuery("time taken");
+    assert.match((await provider.getChildren())[0]!.label, /^Nothing matches/);
+  });
+
+  void it("names the stage a round ran at, says what is still running, and marks a plan's score", async () => {
+    const { tasks } = makeWorkspace();
+    const task = tasks[0]!;
+    const round = (roundId: string, minute: number, stage: string, mode: string, state: string, outcome?: object): object => ({
+      roundId,
+      attemptIds: [],
+      stage,
+      mode,
+      state,
+      startedAt: new Date(2026, 11, 1, 10, minute).toISOString(),
+      ...(outcome ? { outcome } : {}),
+    });
+    (task.progress as { roundLedger: unknown[] }).roundLedger = [
+      round("a", 1, "plan", "implementation", "completed", { filesChanged: ["plan.md"] }),
+      round("b", 2, "plan-low-review", "review", "completed", { score: 7, reviewerBlockers: 0 }),
+      round("c", 3, "impl", "implementation", "failed", {}),
+      round("d", 4, "impl-low-review", "apply-review", "completed", { filesChanged: ["src/a.ts"] }),
+      round("e", 5, "publish", "implementation", "completed", {}),
+      round("f", 6, "publish", "review", "cancelled", {}),
+      round("g", 7, "impl-high-review", "apply-review", "open"),
+    ];
+    const provider = new AuditTreeProviderV1({ getTasks: () => [task] }, { get: () => undefined });
+    const [root] = await provider.getChildren();
+    assert.equal(root!.description, "Active · last review 7/10 (plan)");
+    const [summary, rounds] = await provider.getChildren(root);
+    assert.match(summary!.label, /^7 rounds, last review 7\/10 \(plan\), /);
+    assert.deepEqual(
+      (await provider.getChildren(rounds)).map((node) => [node.label, node.description!.replace(/2026.*/, "at")]),
+      [
+        ["Apply Review (High-Level Code Review): in progress", "at"],
+        ["Publish Review: cancelled", "at"],
+        ["Publish Checks or fixes", "files changed: not recorded · at"],
+        ["Apply Review (Low-Level Code Review)", "1 file changed · at"],
+        ["Implementation: failed", "files changed: not recorded · at"],
+        ["Low-Level Review (Plan): 7/10", "no blockers · at"],
+        ["Plan", "1 file changed · at"],
+      ]
+    );
+  });
+
+  void it("finds a task by the status its row shows, and only by that", async () => {
+    const { tasks } = makeWorkspace();
+    (tasks[1]!.progress as { status: string }).status = "paused";
+    const provider = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => undefined });
+    provider.setSearchQuery("paused");
+    assert.deepEqual((await provider.getChildren()).map((node) => node.label), ["2026-12-02_task_1"]);
+    provider.setSearchQuery("completed");
+    assert.match((await provider.getChildren())[0]!.label, /^Nothing matches/);
+  });
+
+  void it("doesn't call a full ledger's rounds all of them, or a task without a ledger new", async () => {
+    const { tasks } = makeWorkspace();
+    const task = tasks[0]!;
+    const progress = task.progress as { roundLedger: object[] };
+    const first = progress.roundLedger[0]!;
+    const provider = new AuditTreeProviderV1({ getTasks: () => [task] }, { get: () => undefined });
+    const summary = async (): Promise<string> =>
+      (await provider.getChildren((await provider.getChildren())[0]))[0]!.label;
+    progress.roundLedger = Array.from({ length: 200 }, (_, index) => ({ ...first, roundId: `r${index}` }));
+    assert.match(await summary(), /^at least 200 rounds, /);
+    progress.roundLedger = [];
+    assert.match(await summary(), /^No rounds recorded, /);
   });
 
   void it("keeps run files that belong to no round under Raw files", async () => {
@@ -326,12 +400,10 @@ void describe("AuditTreeProviderV1 — search and status filter", () => {
       const sections = await provider.getChildren((await provider.getChildren())[0]);
       return provider.getChildren(sections.find((node) => node.label === "Rounds"));
     };
-    assert.deepEqual((await rounds("gone.ts")).map((node) => [node.label, node.expanded]), [["Apply Review", true]]);
-    assert.deepEqual((await rounds("completed apply")).map((node) => [node.label, node.expanded]), [
-      ["Apply Review", undefined],
+    assert.deepEqual((await rounds("gone.ts")).map((node) => [node.label, node.expanded]), [["Apply Review (Implementation)", true]]);
+    assert.deepEqual((await rounds("changed apply")).map((node) => [node.label, node.expanded]), [
+      ["Apply Review (Implementation)", undefined],
     ]);
-    // What the row no longer shows can still be searched for.
-    assert.deepEqual((await rounds("stage: implementation")).map((node) => node.label), ["Apply Review"]);
     // The words can be split between the task's name and the round.
     assert.equal((await rounds("2026-12-02 gone.ts")).length, 1);
     assert.equal((await provider.getChildren()).length, 1);

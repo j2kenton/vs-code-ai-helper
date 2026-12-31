@@ -21,7 +21,7 @@ import {
   readAuditCommitPageV1,
   TaskAuditV1,
 } from "../utils/taskAuditV1";
-import { STAGE_DISPLAY_NAMES, TASK_STATUSES } from "../types/taskProgress";
+import { MAX_ROUND_LEDGER_ENTRIES, STAGE_DISPLAY_NAMES, TASK_STATUSES, TaskStage } from "../types/taskProgress";
 
 export const AUDIT_VIEW_ID = "vs-code-ai-helper.auditView";
 export const AUDIT_COMMIT_SCHEME_V1 = "ensemble-audit-commit";
@@ -116,21 +116,35 @@ const blockersTextV1 = (blockers: number | undefined): string | undefined =>
 const joinV1 = (parts: readonly (string | undefined)[], separator: string): string =>
   parts.filter((part): part is string => part !== undefined && part !== "").join(separator);
 
+/** Announced or running: its files and lines aren't missing, there are none yet. */
+const isLiveRoundV1 = (round: AuditRoundV1): boolean => round.state === "open" || round.state === "scheduled";
+
+const roundStateV1 = (round: AuditRoundV1): string => (round.state === "open" ? "in progress" : round.state);
+
+/** The round's name, with the stage it ran at when the name alone doesn't say it. */
+function roundNameV1(round: AuditRoundV1): string {
+  const name = round.label.slice(0, round.label.lastIndexOf(`: ${round.state}`));
+  if (round.stage === undefined) return name;
+  const stage = STAGE_DISPLAY_NAMES[round.stage];
+  if (round.kind === "review") return round.stage === "publish" ? "Publish Review" : stage;
+  // The ledger keeps both under one mode, and neither builds anything (see `describeRoundActionV1`).
+  if (round.kind === "implementation" && round.stage === "publish") return "Publish Checks or fixes";
+  return name === stage ? name : `${name} (${stage})`;
+}
+
 /** What the round was and how it ended: "High-Level Code Review: 9/10", "Implementation", "Implementation: cancelled". */
 function roundTitleV1(round: AuditRoundV1): string {
-  if (round.kind !== "review" || round.stage === undefined) return round.label.replace(/: completed$/, "");
-  const ended = round.state === "completed" && round.score !== undefined ? `${round.score}/10` : round.state;
-  return `${STAGE_DISPLAY_NAMES[round.stage]}: ${ended}`;
+  if (round.state !== "completed") return `${roundNameV1(round)}: ${roundStateV1(round)}`;
+  if (round.kind !== "review") return roundNameV1(round);
+  return `${roundNameV1(round)}: ${round.score === undefined ? round.state : `${round.score}/10`}`;
 }
 
 /** Everything else that is known about a round, for its tooltip and for the rows inside it. */
 function roundDetailsV1(round: AuditRoundV1): readonly (readonly [name: string, value: string])[] {
-  const stage = round.stage === undefined ? undefined : STAGE_DISPLAY_NAMES[round.stage];
   const details: (readonly [string, string | undefined])[] = [
-    ["Stage", stage !== undefined && roundTitleV1(round).startsWith(stage) ? undefined : stage],
     ["Model", round.model],
     ["Time taken", round.durationMs === undefined ? undefined : durationTextV1(round.durationMs)],
-    ["Lines changed", round.linesText?.replace(/^lines /, "")],
+    ["Lines changed", isLiveRoundV1(round) ? undefined : round.linesText?.replace(/^lines /, "")],
   ];
   return details.filter((detail): detail is readonly [string, string] => detail[1] !== undefined);
 }
@@ -148,13 +162,16 @@ function roundNodeV1(parentId: string, round: AuditRoundV1): AuditNodeV1 {
           ],
           ", "
         )
-      : round.filesText?.replace(/^(\d+ files?)$/, "$1 changed");
+      : isLiveRoundV1(round)
+        ? undefined
+        : round.filesText?.replace(/^(\d+ files?)$/, "$1 changed");
   const description = joinV1([result, round.startedAt === undefined ? undefined : timeTextV1(round.startedAt)], " · ");
   const details = roundDetailsV1(round);
   const tooltip = joinV1(
     [
       title,
       description,
+      `Status: ${roundStateV1(round)}`,
       ...details.map(([name, value]) => `${name}: ${value}`),
       round.outcomeText,
       round.rejectionReason === undefined ? undefined : `Rejected: ${round.rejectionReason}`,
@@ -205,14 +222,21 @@ function roundNodeV1(parentId: string, round: AuditRoundV1): AuditNodeV1 {
   };
 }
 
+/** A score given to the plan says nothing about the code, so it says so. */
+const lastReviewTextV1 = (stage: TaskStage | undefined, score: number): string =>
+  `last review ${score}/10${stage?.startsWith("plan") ? " (plan)" : ""}`;
+
 /** "6 rounds, last review 9/10, 1 commit" */
 function taskSummaryV1(audit: TaskAuditV1): string {
-  const reviewed = audit.rounds.find((round) => round.kind === "review" && round.score !== undefined);
+  const { rounds } = audit;
+  const reviewed = rounds.find((round) => round.kind === "review" && round.score !== undefined);
+  // A full ledger drops its oldest rounds.
+  const isFull = rounds.filter((round) => round.source === "ledger").length >= MAX_ROUND_LEDGER_ENTRIES;
   const { commits, more, explanation } = audit.commits;
   return joinV1(
     [
-      audit.rounds.length === 0 ? "No rounds yet" : countV1(audit.rounds.length, "round"),
-      reviewed && `last review ${reviewed.score}/10`,
+      rounds.length === 0 ? "No rounds recorded" : `${isFull ? "at least " : ""}${countV1(rounds.length, "round")}`,
+      reviewed && lastReviewTextV1(reviewed.stage, reviewed.score!),
       explanation !== undefined
         ? undefined
         : more
@@ -226,7 +250,7 @@ function taskSummaryV1(audit: TaskAuditV1): string {
 }
 
 /** The last score in the task's own ledger, which is already in memory: a closed task's files are never read. */
-function lastReviewTextV1(task: TaskWithProgress): string | undefined {
+function lastLedgerReviewTextV1(task: TaskWithProgress): string | undefined {
   const scored = (task.progress.roundLedger ?? []).filter(
     (row) => row.mode === "review" && row.outcome?.score !== undefined
   );
@@ -234,7 +258,7 @@ function lastReviewTextV1(task: TaskWithProgress): string | undefined {
     (latest, row) => (latest === undefined || row.startedAt >= latest.startedAt ? row : latest),
     undefined
   );
-  return last && `last review ${last.outcome!.score}/10`;
+  return last && lastReviewTextV1(last.stage, last.outcome!.score!);
 }
 
 function commitNodesV1(commits: AuditCommitsV1): AuditNodeV1[] {
@@ -320,8 +344,9 @@ interface AuditTaskViewV1 {
   readonly search?: { readonly words: readonly string[]; readonly taskText: string };
 }
 
+/** The status too, because the row shows it. */
 const taskTextV1 = (task: TaskWithProgress): string =>
-  [task.progress.displayName, task.folderName].filter(Boolean).join("\n");
+  joinV1([task.progress.displayName, task.folderName, statusLabelV1(statusOfV1(task))], "\n");
 
 /** The parts of a task a search looks through; a round found only by what is inside it is opened. */
 function searchRowsV1(
@@ -333,9 +358,12 @@ function searchRowsV1(
   const { words, taskText } = view.search;
   const rounds = roundNodes.flatMap((node, index) => {
     const round = audit.rounds[index]!;
-    const row = [taskText, round.label, node.tooltip];
+    const row = [taskText, node.label, node.description];
     if (hasEveryWordV1(words, ...row)) return [node];
     const inside = [
+      ...roundDetailsV1(round).map(([, value]) => value),
+      round.outcomeText,
+      round.rejectionReason,
       ...round.runFiles.flatMap((file) => [file.name, file.model]),
       ...round.files.map((file) => file.file),
     ];
@@ -575,14 +603,15 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
       sectionsOpen: this.expansion === "all" || found !== undefined,
       ...(found ? { search: found.search } : {}),
     };
+    const description = joinV1(
+      [isCurrent ? "current" : undefined, statusLabelV1(statusOfV1(task)), lastLedgerReviewTextV1(task)],
+      " · "
+    );
     return {
       id,
       label: task.progress.displayName ?? task.folderName,
-      description: joinV1(
-        [isCurrent ? "current" : undefined, statusLabelV1(statusOfV1(task)), lastReviewTextV1(task)],
-        " · "
-      ),
-      tooltip: joinV1([task.progress.displayName, `Folder: ${task.folderName}`], "\n"),
+      description,
+      tooltip: joinV1([task.progress.displayName, description, `Folder: ${task.folderName}`], "\n"),
       icon: isCurrent ? AUDIT_ICONS_V1.currentTask : AUDIT_ICONS_V1.task,
       expanded: found
         ? !this.searchCollapsed
