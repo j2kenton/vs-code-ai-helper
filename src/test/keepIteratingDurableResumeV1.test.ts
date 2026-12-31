@@ -11,6 +11,7 @@ import { describe, it } from "node:test";
 import {
   buildFastForwardResumeDispatchV1,
   decideDurableFastForwardResumeV1,
+  describeKeepIteratingMovedOnV1,
   describeKeepIteratingStandInEndedNoteV1,
   type DurableFastForwardResumeFactsV1,
   type FastForwardResumeStateV1,
@@ -191,6 +192,29 @@ void describe("bugs5 Step 19: the Ended line of a one-cycle stand-in says why Fa
     assert.match(applyLine ?? "", /^Ended Apply Review — succeeded: one cycle finished/);
     assert.match(applyLine ?? "", /Fast Forward did not continue — the run has since ended/);
     assert.match(applyLine ?? "", /choose Fast Forward Review to keep iterating\.$/);
+  });
+
+  void it("a note evaluated at the end names the stage the task moved to, and asks for nothing", () => {
+    const lineFor = (progress: { status: "active"; currentStage: "impl-high-review" | "impl-low-review" }) => {
+      let current: typeof progress = { status: "active", currentStage: "impl-high-review" };
+      setPendingEndedLineNoteV1(TASK, () =>
+        describeKeepIteratingStandInEndedNoteV1(
+          "the run has since ended",
+          describeKeepIteratingMovedOnV1(current, "impl-high-review")
+        )
+      );
+      // The run moves the task after the note is set and before the line is written.
+      current = progress;
+      const tracker = new OperationEndedLineTrackerV1(TASK);
+      tracker.register({ id: `note-${progress.currentStage}`, label: "Apply Review" });
+      return tracker.ended({ id: `note-${progress.currentStage}`, label: "Apply Review", state: "succeeded" }) ?? "";
+    };
+    const moved = lineFor({ status: "active", currentStage: "impl-low-review" });
+    assert.match(moved, /the task moved on to Low-Level Code Review\.$/);
+    assert.doesNotMatch(moved, /keep iterating|did not continue/);
+    const stayed = lineFor({ status: "active", currentStage: "impl-high-review" });
+    assert.match(stayed, /choose Fast Forward Review to keep iterating\.$/);
+    assert.equal(describeKeepIteratingMovedOnV1({ status: "completed" }, "publish"), "the task is completed");
   });
 
   void it("a failed operation keeps its own reason", () => {

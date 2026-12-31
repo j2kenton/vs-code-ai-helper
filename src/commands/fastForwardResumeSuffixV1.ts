@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
+import { decodeTaskProgressTextV1 } from "../services/taskProgressDecoderV1";
+import { STAGE_DISPLAY_NAMES, TASK_PROGRESS_FILENAME, TaskStage, TaskStatus } from "../types/taskProgress";
 import {
   FastForwardRunStateV1,
+  getFastForwardSessionIdV1,
   isFastForwardRunPausedProvenanceCurrentV1,
   stampFastForwardResumeProvenanceV1,
 } from "../utils/activeFastForwardRunsV1";
@@ -153,6 +158,90 @@ export function isFastForwardResumeStateTrustedV1(
     state.fastForwardSessionIdV1,
     state.fastForwardRunEpochV1
   );
+}
+
+/** Start time (ms) of the newest round-ledger row, if any. */
+export function latestRoundStartedAtMsV1(
+  ledger: readonly { readonly startedAt: string }[] | undefined
+): number | undefined {
+  let latest: number | undefined;
+  for (const row of ledger ?? []) {
+    const ms = Date.parse(row.startedAt);
+    if (Number.isFinite(ms) && (latest === undefined || ms > latest)) {
+      latest = ms;
+    }
+  }
+  return latest;
+}
+
+/** The task's own records the resume decision reads; synchronous for card views, `undefined` when unreadable. */
+export function readDurableFastForwardResumeProgressV1(
+  taskFolderPath: string
+):
+  | (Pick<DurableFastForwardResumeFactsV1, "latestRoundStartedAtMs"> & {
+      readonly status: TaskStatus | undefined;
+      readonly currentStage: TaskStage;
+    })
+  | undefined {
+  try {
+    const decoded = decodeTaskProgressTextV1(readFileSync(path.join(taskFolderPath, TASK_PROGRESS_FILENAME), "utf8"));
+    if (!decoded.ok) {
+      return undefined;
+    }
+    const { status, currentStage, roundLedger } = decoded.decoded.progress;
+    return { status, currentStage, latestRoundStartedAtMs: latestRoundStartedAtMsV1(roundLedger) };
+  } catch {
+    return undefined;
+  }
+}
+
+export const UNRESUMABLE_KEEP_ITERATING_LABEL_V1 =
+  "Keep iterating: one Apply Review and one re-review (Fast Forward can't resume)";
+
+/**
+ * A pending stop card whose "Keep iterating" can no longer resume Fast Forward says so on the button, before
+ * it is pressed. A view only: the stored card and the option's arguments are unchanged. When the task's records
+ * cannot be read, the label stays as it is.
+ */
+export function viewUnresumableKeepIteratingOptionV1(record: WorkflowDecisionV1): WorkflowDecisionV1 {
+  if (record.state !== "pending") {
+    return record;
+  }
+  let changed = false;
+  const options = record.options.map((option) => {
+    if (option.optionId !== "keepIterating" || option.effect.kind !== "command") {
+      return option;
+    }
+    const found = findResumeFastForwardStateInArgsV1(option.effect.args);
+    if (!found) {
+      return option;
+    }
+    const taskFolderPath = found.taskFolderPath ?? record.taskCanonicalId;
+    if (isFastForwardResumeStateTrustedV1(found.state, taskFolderPath)) {
+      return option;
+    }
+    const progress = readDurableFastForwardResumeProgressV1(taskFolderPath);
+    if (!progress) {
+      return option;
+    }
+    const decision = decideDurableFastForwardResumeV1(found.state, {
+      ...progress,
+      currentSessionId: getFastForwardSessionIdV1(),
+      hasLiveOperation: getLiveTaskOperationV1(taskFolderPath) !== undefined,
+    });
+    if (decision.trusted) {
+      return option;
+    }
+    changed = true;
+    return {
+      ...option,
+      label: UNRESUMABLE_KEEP_ITERATING_LABEL_V1,
+      consequence:
+        `Resumes the task and runs one Apply Review and one re-review, then stops. Fast Forward can't resume: ` +
+        `${decision.reason}. Choose Fast Forward Review afterwards to keep going.`,
+    };
+  });
+  return changed ? { ...record, options } : record;
 }
 
 /** Exact text of the trusted-resume label suffix for a given captured
@@ -507,11 +596,31 @@ function holdDispatchingOptionsV1(record: WorkflowDecisionV1): WorkflowDecisionV
  * Fast Forward run could not be resumed. It says what ran, why Fast Forward did not continue, and what to
  * choose next, so the line never reads as a bare "succeeded" with nothing scheduled.
  */
-export function describeKeepIteratingStandInEndedNoteV1(untrustedReason: string): string {
+export function describeKeepIteratingStandInEndedNoteV1(untrustedReason: string, movedOn?: string): string {
+  if (movedOn !== undefined) {
+    return `one cycle finished (Apply Review, then a review) and ${movedOn}`;
+  }
   return (
     `one cycle finished (Apply Review, then a review) but Fast Forward did not continue — ${untrustedReason}. ` +
     "Next: choose Fast Forward Review to keep iterating"
   );
+}
+
+/**
+ * How the task has left the stage it was at when "Keep iterating" was pressed, or `undefined` while it is still
+ * there. Once it has, there is nothing left to ask the owner to keep iterating.
+ */
+export function describeKeepIteratingMovedOnV1(
+  progress: { readonly status?: TaskStatus; readonly currentStage?: TaskStage } | undefined,
+  stageAtPress: TaskStage
+): string | undefined {
+  if (progress?.status === "completed" || progress?.status === "archived") {
+    return `the task is ${progress.status}`;
+  }
+  const stage = progress?.currentStage;
+  return stage !== undefined && stage !== stageAtPress
+    ? `the task moved on to ${STAGE_DISPLAY_NAMES[stage]}`
+    : undefined;
 }
 
 /**

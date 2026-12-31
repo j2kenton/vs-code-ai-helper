@@ -310,6 +310,31 @@ void describe("the move-on summary", () => {
     assert.equal(stripMoveOnSummaryV1(`${withNotes}\n\nThe card's own text.`), "The card's own text.");
   });
 
+  void it("lists an item awaiting an owner answer as built differently, not as not built", () => {
+    const plan = [
+      "<!-- ensemble:implementation-checklist -->",
+      "- [ ] Check the message has a subject and a body.",
+      "- [ ] Wire the new button.",
+      "",
+    ].join("\n");
+    const facts = { planOfRecord: plan, recommended: false, why };
+    const without = buildMoveOnSummaryV1(facts) ?? "";
+    const awaiting = buildMoveOnSummaryV1({
+      ...facts,
+      awaitingOwnerAnswer: ["Check the message has a subject and a body."],
+    }) ?? "";
+    assert.match(
+      awaiting,
+      /- Built differently from the plan, waiting for your answer \(1\): "Check the message has a subject and a body\."/
+    );
+    assert.match(awaiting, /- Not built \(1\): "Wire the new button\."/);
+    assert.match(awaiting, /you: answer the open plan-deviation card/);
+    assert.match(awaiting, /the change may not be what you want/);
+    assert.equal(awaiting.split("\n")[0], without.split("\n")[0]);
+    assert.equal(buildMoveOnSummaryV1({ ...facts, awaitingOwnerAnswer: [] }), without);
+    assert.doesNotMatch(without, /Built differently/);
+  });
+
   void it("says nothing at a planning stage, where plan-final.md is a rolled-back leftover", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-move-on-"));
     fs.writeFileSync(path.join(dir, "plan-final.md"), PLAN, "utf8");
