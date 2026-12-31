@@ -76,6 +76,10 @@ export class TaskInventory {
 
   readonly onDidChange = this._onDidChange.event;
 
+  /** Fires when a command or a finished step refreshes, not when a file watcher does. */
+  private readonly _onDidAskForRefresh = new vscode.EventEmitter<void>();
+  readonly onDidAskForRefresh = this._onDidAskForRefresh.event;
+
   // Must match the normalization in taskRoot.ts's normalizePath, since
   // canonicalId (used as the map key) is produced there. path.normalize
   // preserves platform-native separators (backslashes on Windows), so
@@ -134,8 +138,10 @@ export class TaskInventory {
 
   /**
    * Refresh the task inventory by discovering all tasks and loading their progress.
+   * `byWatcher`: a run rewrites its progress file every moment, so nobody is waiting for this one.
    */
-  async refresh(): Promise<void> {
+  async refresh(options: { readonly byWatcher?: boolean } = {}): Promise<void> {
+    if (!options.byWatcher) this._onDidAskForRefresh.fire();
     this.loading = true;
     void vscode.commands.executeCommand("setContext", "vs-code-ai-helper.isLoadingTasks", true);
     try {

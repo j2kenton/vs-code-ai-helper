@@ -565,7 +565,9 @@ void describe("AuditTreeProviderV1 — search and status filter", () => {
     queue(["paused"]);
     await provider.chooseStatusFilter();
     const none = await provider.getChildren();
-    assert.equal(none[0]!.command?.command, "vs-code-ai-helper.filterAuditByStatus");
+    assert.equal(none[0]!.command?.command, "vs-code-ai-helper.resetAuditStatusFilter");
+    await provider.resetStatusFilter();
+    assert.equal((await provider.getChildren()).length, 2);
 
     queue([]);
     await provider.chooseStatusFilter();
@@ -671,7 +673,7 @@ void describe("Audit — package.json", () => {
     const order = (id: string): number => Number(/@(\d+)$/.exec(find(titleBar, id).group!)![1]);
     for (const [audit, tasks] of pairs) {
       const icon = (id: string): string | undefined =>
-        (find(manifest.contributes.commands, id) ?? manifest.contributes.submenus.find((menu) => menu.id === `vs-code-ai-helper.${id}`))!.icon;
+        (find(manifest.contributes.commands, id) ?? manifest.contributes.submenus.find((menu) => menu.id === `vs-code-ai-helper.${id}`))?.icon;
       assert.ok(icon(audit));
       assert.equal(icon(audit), icon(tasks));
       assert.match(find(titleBar, audit).when!, /^view == vs-code-ai-helper\.auditView/);

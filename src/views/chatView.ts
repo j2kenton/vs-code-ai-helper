@@ -5613,7 +5613,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         #search-field button:hover { background-color: var(--vscode-toolbar-hoverBackground); }
         #search-field button:focus-visible { outline: var(--ensemble-border-width) solid var(--vscode-focusBorder); }
         #search-field button:disabled { opacity: 0.4; cursor: default; background: none; }
-        #search-field #search-filter.on { background-color: var(--vscode-inputOption-activeBackground); color: var(--vscode-inputOption-activeForeground); }
+        #search-field #search-filter.on { background-color: var(--vscode-inputOption-activeBackground); color: var(--vscode-inputOption-activeForeground); outline: var(--ensemble-border-width) solid var(--vscode-inputOption-activeBorder, transparent); outline-offset: calc(-1 * var(--ensemble-border-width)); }
         #search-field svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
         /* The "Not in sync" headline (chatSyncNoticeV1.ts): above everything, and it stays there while the
            chat scrolls, because a chat opens at its end. The search box and the filter line stick right under it. */
@@ -5777,7 +5777,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       var cardSeq=0;
       var renderedCards=[];
       var seenCardIds={};
-      // The title bar's search and filter (chatPaneFilterV1.ts): the extension says what to show, and this
+      // The box's search and filter (chatPaneFilterV1.ts): the extension says what to show, and this
       // hides the other rows. Nothing here is saved: a match opens what hides it only while the search is on.
       var filterLine=document.getElementById('filter-line'), filterEmpty=document.getElementById('filter-empty');
       var rows=[], searchOpened=[], paneFilter={query:'',words:[],kinds:null,kindLabels:''}, scrollBeforeSearch=null;
@@ -5863,9 +5863,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       box.addEventListener('keydown',e=>{ if(e.key==='Enter'&&boxTimer!==undefined){ sendSearch(); }else if(e.key==='Escape'&&box.value){ clearSearch(); } });
       boxClear.addEventListener('click',clearSearch);
       // VS Code opens a page's own menu entries (package.json's webview/context) on a right-click, so a click on
-      // the filter icon sends one, placed under the icon.
+      // the filter icon sends one, placed under the icon. The page gets the focus back when the menu closes, and
+      // the icon with it.
+      var menuOpen=false;
+      window.addEventListener('focus',()=>{ if(menuOpen){ menuOpen=false; boxFilter.focus(); } });
       boxFilter.addEventListener('click',e=>{
         e.preventDefault(); e.stopPropagation();
+        menuOpen=true;
         const at=boxFilter.getBoundingClientRect();
         boxFilter.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:at.left,clientY:at.bottom+4}));
       });

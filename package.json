@@ -290,6 +290,12 @@
         "icon": "$(clear-all)"
       },
       {
+        "command": "vs-code-ai-helper.resetAuditStatusFilter",
+        "title": "Reset Audit Status Filter",
+        "category": "Ensemble",
+        "icon": "$(clear-all)"
+      },
+      {
         "command": "vs-code-ai-helper.findInTasks",
         "title": "Find in Tasks",
         "category": "Ensemble",

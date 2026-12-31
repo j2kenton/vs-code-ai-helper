@@ -2,6 +2,7 @@
 import * as assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import * as vscode from "vscode";
+import { TaskInventory } from "../state/taskInventory";
 import { HeldTreeDataV1, PaneFindV1 } from "../views/paneFindV1";
 
 void describe("PaneFindV1", () => {
@@ -12,9 +13,10 @@ void describe("PaneFindV1", () => {
   let originalConfiguration: unknown;
   let settings: Record<string, string>;
   let ran: string[];
-  const target = (hidesOthers: boolean): Parameters<PaneFindV1["open"]>[0] => ({
+  const target = (hidesOthers: boolean, isVisible = true): Parameters<PaneFindV1["open"]>[0] => ({
     viewId: "view",
     data: { hold: () => ran.push("hold"), release: () => ran.push("release") },
+    isVisible: () => isVisible,
     hidesOthers,
   });
   beforeEach(() => {
@@ -48,6 +50,12 @@ void describe("PaneFindV1", () => {
     ran.length = 0;
     await new PaneFindV1().open(target(false), true);
     assert.deepEqual(ran, ["view.focus", "list.toggleFindMode", "hold", "list.find"]);
+  });
+
+  void it("gives a hidden pane a moment, then goes to its list again, because the first time can miss", async () => {
+    settings = { defaultFindMode: "filter", defaultFindMatchType: "contiguous" };
+    await new PaneFindV1().open(target(true, false), true);
+    assert.deepEqual(ran, ["view.focus", "view.focus", "hold", "list.find"]);
   });
 
   void it("never opens for an empty list, where the box would open in another view", async () => {
@@ -96,6 +104,20 @@ void describe("HeldTreeDataV1", () => {
     fire();
     await new Promise((resolve) => setTimeout(resolve, 60));
     assert.equal(seen.length, 1);
+    held.dispose();
+  });
+
+  void it("lets go when a command refreshes the tasks, and not when a run's own file does", async () => {
+    const { held, fire, seen } = make();
+    const inventory = new TaskInventory();
+    inventory.onDidAskForRefresh(() => held.release());
+    held.hold();
+    fire();
+    await inventory.refresh({ byWatcher: true });
+    assert.equal(seen.length, 0);
+    const asked = inventory.refresh();
+    assert.equal(seen.length, 1, "before the files are read, so that what they change is shown at once");
+    await asked;
     held.dispose();
   });
 

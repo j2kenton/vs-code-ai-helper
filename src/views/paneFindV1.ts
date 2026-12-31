@@ -6,11 +6,16 @@
  * - It looks only at the labels of rows that are loaded.
  * - Whenever a list is repainted while it has the focus, VS Code moves the cursor from the box to the list, and
  *   these lists repaint every second during a run. `HeldTreeDataV1` holds the repaints while the search is typed.
+ *   Commands that change a list call `release` first, so that a button never seems dead (`releaseHeldLists` in
+ *   extension.ts).
  */
 import * as vscode from "vscode";
 
-/** Long enough to type a search. The list is behind for at most this long, and any use of it ends the wait. */
-export const PANE_FIND_HOLD_MS_V1 = 6_000;
+/** Long enough to type a search and look through its matches. Using the list, or a command on it, ends the wait. */
+export const PANE_FIND_HOLD_MS_V1 = 20_000;
+
+/** A pane that was hidden or collapsed takes a moment before its list can have the focus. */
+const SHOW_MS = 300;
 
 /** A list's data, with a way to hold its repaints for a moment. */
 export class HeldTreeDataV1<T> implements vscode.TreeDataProvider<T>, vscode.Disposable {
@@ -60,7 +65,7 @@ export class HeldTreeDataV1<T> implements vscode.TreeDataProvider<T>, vscode.Dis
       view.onDidCollapseElement(release),
       view.onDidChangeVisibility(release),
     ];
-    return { dispose: () => all.forEach((each) => each.dispose()) };
+    return { dispose: () => all.forEach((each) => void each.dispose()) };
   }
 
   dispose(): void {
@@ -74,6 +79,7 @@ export class HeldTreeDataV1<T> implements vscode.TreeDataProvider<T>, vscode.Dis
 export interface PaneFindTargetV1 {
   readonly viewId: string;
   readonly data: { hold(): void; release(): void };
+  readonly isVisible: () => boolean;
   /**
    * Whether the box hides the rows that don't match. VS Code never hides a closed row whose inside it hasn't
    * loaded, so in Tasks, where most are closed, the box marks the matches and goes to them instead.
@@ -89,8 +95,13 @@ export class PaneFindV1 {
    * goes to the last list that had focus, so the box would open in the Explorer or another view.
    */
   async open(target: PaneFindTargetV1, hasRows: boolean): Promise<void> {
+    const wasVisible = target.isVisible();
     await vscode.commands.executeCommand(`${target.viewId}.focus`);
     if (!hasRows) return;
+    if (!wasVisible) {
+      await new Promise((resolve) => setTimeout(resolve, SHOW_MS));
+      await vscode.commands.executeCommand(`${target.viewId}.focus`);
+    }
     await this.prepare(target);
     target.data.hold();
     await vscode.commands.executeCommand("list.find");

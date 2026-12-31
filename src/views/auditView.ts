@@ -557,6 +557,10 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
     await this.showStatuses(new Set(picked.length === 0 ? TASK_STATUSES : picked.map((item) => item.status)));
   }
 
+  async resetStatusFilter(): Promise<void> {
+    await this.showStatuses(new Set(TASK_STATUSES));
+  }
+
   private async showStatuses(shown: ReadonlySet<string>): Promise<void> {
     this.hiddenStatuses = new Set(TASK_STATUSES.filter((status) => !shown.has(status)));
     this.refresh();
@@ -652,9 +656,9 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
       return [
         {
           label: "No matching tasks",
-          description: "Click to change the status filter.",
+          description: "Click to show every status.",
           icon: AUDIT_ICONS_V1.info,
-          command: { command: "vs-code-ai-helper.filterAuditByStatus", title: "Filter Audit by Task Status" },
+          command: { command: "vs-code-ai-helper.resetAuditStatusFilter", title: "Reset Audit Status Filter" },
         },
       ];
     }

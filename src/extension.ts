@@ -1244,11 +1244,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // As in Tasks: the title bar has its own Expand All / Collapse All button.
     showCollapseAll: false,
   });
+  // A list whose search is being typed waits to repaint (paneFindV1.ts). Whatever the user does to a list ends that.
+  const releaseHeldLists = (): void => {
+    heldTasks.release();
+    heldNotifications.release();
+    heldAudit.release();
+  };
   const auditRefresh = new AuditRefreshSchedulerV1(() => auditTreeProvider.refresh());
   context.subscriptions.push(
     auditTreeProvider,
     auditTreeView,
     auditRefresh,
+    inventory.onDidAskForRefresh(releaseHeldLists),
+    currentTaskStore.onDidChange(releaseHeldLists),
+    taskOperations.onDidChange((event) => {
+      if (event.persistenceRelevant) releaseHeldLists();
+    }),
     inventory.onDidChange(() => auditRefresh.request()),
     currentTaskStore.onDidChange(() => auditRefresh.request()),
     taskOperations.onDidChange((event) => auditRefresh.requestForOperation(event)),
@@ -1595,11 +1606,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
   context.subscriptions.push(vscode.commands.registerCommand(
     "vs-code-ai-helper.clearNotifications",
-    () => statusTreeProvider.clear()
+    () => {
+      releaseHeldLists();
+      statusTreeProvider.clear();
+    }
   ));
   context.subscriptions.push(vscode.commands.registerCommand(
     "vs-code-ai-helper.filterNotifications",
-    () => statusTreeProvider.chooseLevelFilter()
+    () => {
+      releaseHeldLists();
+      return statusTreeProvider.chooseLevelFilter();
+    }
   ));
   // Pane search (session-only; see TaskTreeProvider/StatusTreeProvider). The
   // banner (`TreeView.message`) is what keeps an active filter from looking
@@ -1613,6 +1630,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       : undefined;
   };
   const applyTasksSearch = async (query: string): Promise<void> => {
+    releaseHeldLists();
     taskTreeProvider.setSearchQuery(query);
     await vscode.commands.executeCommand(
       "setContext",
@@ -1622,9 +1640,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     refreshTasksSearchBanner();
   };
   const paneFind = new PaneFindV1();
-  const findInTasks = { viewId: TASKS_VIEW_ID, data: heldTasks, hidesOthers: false };
-  const findInNotifications = { viewId: STATUS_VIEW_ID, data: heldNotifications, hidesOthers: true };
-  const findInAudit = { viewId: AUDIT_VIEW_ID, data: heldAudit, hidesOthers: true };
+  const findInTasks = { viewId: TASKS_VIEW_ID, data: heldTasks, isVisible: () => tasksTreeView.visible, hidesOthers: false };
+  const findInNotifications = { viewId: STATUS_VIEW_ID, data: heldNotifications, isVisible: () => statusTreeView.visible, hidesOthers: true };
+  const findInAudit = { viewId: AUDIT_VIEW_ID, data: heldAudit, isVisible: () => auditTreeView.visible, hidesOthers: true };
   const refreshNotificationsSearchBanner = (): void => {
     const summary = statusTreeProvider.getSearchSummary();
     statusTreeView.message = summary
@@ -1632,6 +1650,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       : undefined;
   };
   const applyNotificationsSearch = async (query: string): Promise<void> => {
+    releaseHeldLists();
     statusTreeProvider.setSearchQuery(query);
     await vscode.commands.executeCommand(
       "setContext",
@@ -1733,6 +1752,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     "vs-code-ai-helper.runNotificationAction",
     (node?: unknown) => {
       if (!node) return;
+      releaseHeldLists();
       statusTreeProvider.runAction(node as Parameters<StatusTreeProvider["runAction"]>[0]);
     }
   ));
@@ -2177,10 +2197,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     );
   };
   const applyAuditSearch = (query: string): void => {
+    releaseHeldLists();
     auditTreeProvider.setSearchQuery(query);
     syncAuditView();
   };
   const setAuditAllExpanded = (expanded: boolean): void => {
+    releaseHeldLists();
     auditTreeProvider.setAllExpanded(expanded);
     syncAuditView();
   };
@@ -2189,22 +2211,32 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     auditTreeProvider.onDidLoad(syncAuditView),
     registerPaneFilterMenuV1("audit", auditTreeProvider.filterMenu, auditTreeProvider.onDidChangeTreeData, heldAudit),
     vscode.commands.registerCommand("vs-code-ai-helper.findInAudit", async () => {
-      if (!auditTreeProvider.isFinding()) {
+      // A hidden list loads nothing, so it is shown first.
+      if (!auditTreeView.visible) await vscode.commands.executeCommand(`${AUDIT_VIEW_ID}.focus`);
+      const hasTasks = inventory.getTasks().length > 0;
+      if (hasTasks && !auditTreeProvider.isFinding()) {
         auditTreeProvider.setFinding(true);
         syncAuditView();
         // The box opens after the rows are in, or their repaint would take the cursor out of it.
         await vscode.window.withProgress({ location: { viewId: AUDIT_VIEW_ID } }, () => auditTreeProvider.whenLoaded());
         if (!auditTreeProvider.isFinding()) return;
       }
-      // The list always has a row: it says so when there is nothing to show.
-      await paneFind.open(findInAudit, true);
+      await paneFind.open(findInAudit, hasTasks);
     }),
-    vscode.commands.registerCommand("vs-code-ai-helper.refreshAudit", () => auditTreeProvider.refresh()),
+    vscode.commands.registerCommand("vs-code-ai-helper.refreshAudit", () => {
+      releaseHeldLists();
+      auditTreeProvider.refresh();
+    }),
     vscode.commands.registerCommand("vs-code-ai-helper.expandAllAudit", () => setAuditAllExpanded(true)),
     vscode.commands.registerCommand("vs-code-ai-helper.collapseAllAudit", () => setAuditAllExpanded(false)),
-    vscode.commands.registerCommand("vs-code-ai-helper.filterAuditByStatus", () =>
-      auditTreeProvider.chooseStatusFilter()
-    ),
+    vscode.commands.registerCommand("vs-code-ai-helper.filterAuditByStatus", () => {
+      releaseHeldLists();
+      return auditTreeProvider.chooseStatusFilter();
+    }),
+    vscode.commands.registerCommand("vs-code-ai-helper.resetAuditStatusFilter", () => {
+      releaseHeldLists();
+      return auditTreeProvider.resetStatusFilter();
+    }),
     vscode.commands.registerCommand("vs-code-ai-helper.searchAudit", async () => {
       const query = await vscode.window.showInputBox({
         title: "Search audit",
@@ -2228,6 +2260,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const expandAllCommand = vscode.commands.registerCommand(
     "vs-code-ai-helper.expandAllTasks",
     async () => {
+      releaseHeldLists();
       await taskTreeProvider.expandAll(tasksTreeView);
       void vscode.commands.executeCommand(
         "setContext",
@@ -2239,6 +2272,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const collapseAllCommand = vscode.commands.registerCommand(
     "vs-code-ai-helper.collapseAllTasks",
     () => {
+      releaseHeldLists();
       taskTreeProvider.collapseAll();
       void vscode.commands.executeCommand(
         "setContext",
@@ -2254,11 +2288,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
   context.subscriptions.push(vscode.commands.registerCommand(
     "vs-code-ai-helper.filterTasksByStatus",
-    () => taskTreeProvider.chooseStatusFilter()
+    () => {
+      releaseHeldLists();
+      return taskTreeProvider.chooseStatusFilter();
+    }
   ));
   context.subscriptions.push(vscode.commands.registerCommand(
     "vs-code-ai-helper.resetTaskStatusFilter",
-    () => taskTreeProvider.resetStatusFilter()
+    () => {
+      releaseHeldLists();
+      return taskTreeProvider.resetStatusFilter();
+    }
   ));
   // Bound as the click command for stage rows whose artifact doesn't exist
   // on disk yet (e.g. an auto-triggered review is still generating it) so
@@ -2307,7 +2347,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
     progressRefreshTimer = setTimeout(() => {
       progressRefreshTimer = undefined;
-      void startupGateReady.then(() => inventory.refresh()).then(async () => {
+      void startupGateReady.then(() => inventory.refresh({ byWatcher: true })).then(async () => {
         await armSchedulesUnlessViewer();
         taskTreeProvider.refresh();
       });

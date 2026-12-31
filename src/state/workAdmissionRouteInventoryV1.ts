@@ -131,6 +131,7 @@ export const WORK_ADMISSION_ROUTE_INVENTORY_V1: Readonly<Record<string, WorkAdmi
   choosePublishScope: { kind: "notWatchdogSusceptible", reason: "UI picker; no provider dispatch" },
   filterTasksByStatus: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
   resetTaskStatusFilter: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
+  resetAuditStatusFilter: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
   searchTasks: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
   clearTasksSearch: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },
   searchNotifications: { kind: "notWatchdogSusceptible", reason: "UI filter state only" },

@@ -60,5 +60,5 @@ export function registerPaneFilterMenuV1(
     )
   );
   const all = [onDidChange(sync), ...commands];
-  return { dispose: () => all.forEach((each) => each.dispose()) };
+  return { dispose: () => all.forEach((each) => void each.dispose()) };
 }
