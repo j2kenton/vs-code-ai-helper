@@ -50,7 +50,8 @@ import {
   getFastForwardRunEpochV1,
 } from "../utils/activeFastForwardRunsV1";
 import { withdrawWorkflowDecisionsByKeyV1 } from "../utils/workflowDecisionDispatchV1";
-import { ReviewBlocker } from "../utils/reviewReadiness";
+import { parseReviewBlockers, ReviewBlocker } from "../utils/reviewReadiness";
+import { acceptPlanItemNarrowingV1, AcceptPlanItemNarrowingArgV1 } from "../commands/acceptPlanItemNarrowingV1";
 import { normalizePath } from "../utils/taskRoot";
 import { safeRemoveDir } from "./testFsUtils";
 
@@ -3285,7 +3286,10 @@ void describe("postEnvironmentalAdvanceNoticeV1 — B4's advance-with-note notic
 
   void it("says to answer the open deviation cards first when they are all that holds the stage", async () => {
     const card = await plateauCardWithOpenDeviationCards("cards-first", DEVIATION_BLOCKERS, BUILT_PLAN);
-    assert.match(card.whatHappened, /Answer the 2 open decision cards first; they settle these blockers\./);
+    assert.match(
+      card.whatHappened,
+      /Answer the 2 open decision cards \("A deviation\."; "A deviation\."\) first; they settle these blockers, then choose Keep iterating on this card\./
+    );
     assert.equal(card.recommendation.kind, "none");
   });
 
@@ -3300,6 +3304,9 @@ void describe("postEnvironmentalAdvanceNoticeV1 — B4's advance-with-note notic
     ]) {
       assert.doesNotMatch(card.whatHappened, /open decision cards first/);
       assert.doesNotMatch(card.recommendation.reasoning, /open decision cards first/);
+      // Card names can sit inside the sentence, so also match its ending.
+      assert.doesNotMatch(card.whatHappened, /settles? these blockers/);
+      assert.doesNotMatch(card.recommendation.reasoning, /settles? these blockers/);
     }
   });
 
@@ -3480,5 +3487,161 @@ void describe("postEnvironmentalAdvanceNoticeV1 — B4's advance-with-note notic
     } finally {
       deactivateNotificationRouter();
     }
+  });
+});
+
+void describe("the stop card and an item built differently from the plan (f8, 2026-12-30)", () => {
+  const FIXTURE_DIR = path.join(__dirname, "..", "..", "src", "test", "fixtures", "f9-2026-12-30");
+  const fixture = (name: string): string =>
+    fs.readFileSync(path.join(FIXTURE_DIR, name), "utf8").replace(/\r\n/g, "\n");
+  const SUBJECT_ONLY = "A subject-only message is accepted from the runner.";
+  const UNTICKED = "Check the returned message before use:";
+
+  async function postCard(options: {
+    name: string;
+    plan: string;
+    content: string;
+    blockers: ReviewBlocker[];
+    deviations?: ReadonlyArray<readonly [string, string]>;
+    verifiedTicks: number;
+  }): Promise<{ card: ReturnType<WorkflowDecisionStoreV1["listPending"]>[number]; folderUri: vscode.Uri }> {
+    const store = new Map<string, string>();
+    installMemStore(store);
+    initNotificationRouter(new RecordingSurface());
+    const context = makeExtensionContext();
+    __extensionContextV1TestOnly.set(context);
+    const folderUri = makeTaskFolderUri(options.name);
+    const planItemEvidence = [...options.plan.matchAll(/^- \[x\] (.+)$/gm)]
+      .slice(0, options.verifiedTicks)
+      .map(([, itemText]) => ({
+        planRevision: getPlanRevisionV1(options.plan),
+        itemKey: normalizeChecklistItemTextV1(itemText!),
+        itemText: itemText!,
+        claims: [],
+        verifications: [{ at: "2026-01-01T00:00:00.000Z", evidence: "verified by review" }],
+      }));
+    const progress = {
+      ...baseProgress({ status: "active", currentStage: "impl-high-review", reviewAttemptId: "a" }),
+      taskFolder: path.basename(folderUri.fsPath),
+      planItemEvidence,
+    };
+    // Real files: the accept command writes the plan and reads the progress from disk.
+    fs.mkdirSync(folderUri.fsPath, { recursive: true });
+    fs.writeFileSync(path.join(folderUri.fsPath, "plan-final.md"), options.plan);
+    fs.writeFileSync(path.join(folderUri.fsPath, "task-progress.json"), JSON.stringify(progress, null, 2));
+    const decisions = new WorkflowDecisionStoreV1(context.workspaceState);
+    for (const [id, description] of options.deviations ?? []) {
+      await decisions.post({
+        decisionId: `${options.name}-${id}`,
+        decisionKey: `ownerPlanDecision:${id}`,
+        taskCanonicalId: normalizePath(folderUri.fsPath),
+        stage: "impl-high-review",
+        whatHappened: "The plan and the build differ.",
+        whyUserNeeded: "Yours to approve.",
+        options: [{
+          optionId: "approve-deviation",
+          label: "Approve plan deviation",
+          consequence: "Records it.",
+          resumeKind: "unpause",
+          effect: { kind: "command", command: "vs-code-ai-helper.recordOwnerPlanDecisionV1", args: [{ description }] },
+        }],
+        recommendation: { kind: "none", reasoning: "Your call." },
+        createdAt: new Date().toISOString(),
+      });
+    }
+    try {
+      await escalateReviewToHuman(folderUri, "impl-high-review", "plateau", "stuck", "a", undefined, false, undefined, {
+        content: options.content,
+        blockers: options.blockers,
+        taskFixableCount: 0,
+      });
+      const card = decisions.listPending().find((d) => d.decisionKey === "reviewPlateauEscalation");
+      assert.ok(card, "the stop card must be posted");
+      return { card, folderUri };
+    } finally {
+      deactivateNotificationRouter();
+      __extensionContextV1TestOnly.reset();
+    }
+  }
+
+  void it("points to the subject-only deviation card and recommends nothing", async () => {
+    const content = fixture("impl-high-review_prev.md");
+    const plan = fixture("plan-final_prev.md");
+    assert.match(content, /^Readiness: 7\/10$/m);
+    assert.match(plan, /^- \[ \] Check the returned message before use:/m);
+    const { card } = await postCard({
+      name: "f9-replay",
+      plan,
+      content,
+      blockers: parseReviewBlockers(content),
+      deviations: [
+        ["plan-deviation-d5182581", SUBJECT_ONLY],
+        ["plan-deviation-64a4a279", "`..` is refused only as a whole path segment."],
+        ["plan-deviation-23fa9e7b", "Stricter evidence in the marked block."],
+      ],
+      verifiedTicks: 59,
+    });
+    const sentence =
+      `Answer the open decision card ("${SUBJECT_ONLY}") first; it settles these blockers, ` +
+      "then choose Keep iterating on this card.";
+    assert.ok(card.whatHappened.includes(sentence), card.whatHappened);
+    assert.deepEqual(card.recommendation, { kind: "none", reasoning: sentence });
+    assert.equal(card.evidence?.find((e) => e.label === "What clears this")?.detail, sentence);
+    assert.equal(card.options.some((o) => o.optionId === "acceptNarrowing" || o.optionId === "keepItemOpen"), false);
+    assert.doesNotMatch(card.whatHappened, /- Not built \(/);
+    assert.ok(
+      card.whatHappened.includes(`- Built differently from the plan, waiting for your answer (1): "${UNTICKED}`),
+      card.whatHappened
+    );
+    assert.match(card.whatHappened, /you: answer the open plan-deviation card/);
+  });
+
+  const ITEM = "Update `a.test.ts` and `b.test.ts` for the new policy";
+  const narrowingBlocker: ReviewBlocker = {
+    category: "completion",
+    resolver: "environmental",
+    description: `Narrowing needs an owner decision: \`${ITEM}\` — b.test.ts was not updated`,
+  };
+  const narrowingPlan = (tick: " " | "x"): string =>
+    ["<!-- ensemble:implementation-checklist -->", `- [${tick}] ${ITEM}`, "- [ ] Another item", ""].join("\n");
+
+  void it("offers no Accept button for an unticked item, and says why", async () => {
+    const { card } = await postCard({
+      name: "f9-unticked",
+      plan: narrowingPlan(" "),
+      content: "Readiness: 6/10\n",
+      blockers: [narrowingBlocker],
+      verifiedTicks: 0,
+    });
+    assert.equal(card.options.some((o) => o.optionId === "acceptNarrowing" || o.optionId === "keepItemOpen"), false);
+    assert.equal(card.recommendation.kind === "option" && card.recommendation.optionId, "handleMyself");
+    assert.equal(card.evidence?.find((e) => e.label === "Plan item")?.detail, ITEM);
+    assert.match(
+      card.evidence?.find((e) => e.label === "Why there is no Accept button")?.detail ?? "",
+      /isn't ticked in `plan-final\.md`/
+    );
+    assert.doesNotMatch(
+      card.evidence?.find((e) => e.label === "What clears this")?.detail ?? "",
+      /Accept this narrowing|Keep the item open/
+    );
+  });
+
+  void it("still offers and recommends Accept for a ticked item, and pressing it works", async () => {
+    const { card, folderUri } = await postCard({
+      name: "f9-ticked",
+      plan: narrowingPlan("x"),
+      content: "Readiness: 6/10\n",
+      blockers: [narrowingBlocker],
+      verifiedTicks: 1,
+    });
+    assert.equal(card.recommendation.kind === "option" && card.recommendation.optionId, "acceptNarrowing");
+    const effect = card.options.find((o) => o.optionId === "acceptNarrowing")?.effect;
+    assert.ok(effect?.kind === "command");
+    const result = await acceptPlanItemNarrowingV1(effect.args?.[0] as AcceptPlanItemNarrowingArgV1, {
+      readCurrentStage: () => Promise.resolve("impl-high-review"),
+      rerunReview: () => Promise.resolve(true),
+    });
+    assert.equal(result.outcome, "done");
+    assert.match(fs.readFileSync(path.join(folderUri.fsPath, "plan-final.md"), "utf8"), /## Accepted Non-Goals/);
   });
 });

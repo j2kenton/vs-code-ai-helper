@@ -26,8 +26,15 @@ export function countOpenCardsSettlingBlockersV1(
   return named.size;
 }
 
-export function describeAnswerCardsFirstV1(count: number): string {
-  return count === 1
-    ? "Answer the open decision card first; it settles these blockers."
-    : `Answer the ${count} open decision cards first; they settle these blockers.`;
+export function describeAnswerCardsFirstV1(
+  count: number,
+  details?: { readonly cardNames?: readonly string[]; readonly nextPress?: string }
+): string {
+  const names = details?.cardNames ?? [];
+  const named = names.length > 0 ? ` (${names.map((name) => `"${name}"`).join("; ")})` : "";
+  const sentence =
+    count === 1
+      ? `Answer the open decision card${named} first; it settles these blockers`
+      : `Answer the ${count} open decision cards${named} first; they settle these blockers`;
+  return details?.nextPress ? `${sentence}, ${details.nextPress}.` : `${sentence}.`;
 }

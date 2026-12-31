@@ -57,6 +57,7 @@ import {
   describeChecklistGateGapV1,
   describeOpenAndHandOffsV1,
   listProvisionalTickedItemsV1,
+  listUnsettledPlanItemsV1,
   normalizeChecklistItemTextV1,
   resolveBlockerPlanReferencesV1,
   resolveExcludedOwnerHandoffV1,
@@ -67,6 +68,7 @@ import * as path from "path";
 import {
   AGENT_CAN_GATHER_RE,
   BlockerResolver,
+  describePlanDeviationV1,
   parseOwnerDecisionsNeededV1,
   parseReviewVerifiedCompleteV1,
   ReviewBlocker,
@@ -85,6 +87,7 @@ import {
   WorkflowDecisionOptionEffectV1,
   WorkflowDecisionOptionV1,
   WorkflowDecisionRecommendationV1,
+  WorkflowDecisionV1,
 } from "../types/workflowDecisionV1";
 import { QuestionOptionV1, StructuredQuestionV1 } from "../types/structuredQuestionV1";
 import { LOCAL_ONLY_INTERACTION_ACTION_KEY_V1 } from "./chatHistoryStore";
@@ -797,6 +800,8 @@ export interface EscalationPlateauContextV1 {
     readonly reasonSource: string;
     readonly evidence: string;
     readonly evidenceSource: string;
+    /** The Accept command refuses an unticked item, so the card offers neither narrowing option. */
+    readonly itemUnticked?: boolean;
   };
 }
 
@@ -960,6 +965,7 @@ export function buildEscalationDecisionV1(
       unbuiltWorkReferences = [],
       ownerChecksOwed = [],
     } = plateauContext;
+    const narrowingOffered = narrowing !== undefined && !narrowing.itemUnticked;
     // bugs4 item 18: unbuilt work is among the task-fixable blockers and recent Apply Reviews closed
     // no open item, so another Apply Review is not the step that moves this task. Specific defects
     // are carried into the Implementation round's guidance or left to the review that follows.
@@ -1048,7 +1054,7 @@ export function buildEscalationDecisionV1(
       // owner to discover the override for the first time in a modal at
       // publish time. Only offered when such a blocker is actually present.
       ...(hasNonFixableBlocker ? [buildPublishAnywayOptionV1(target.taskFolderPath)] : []),
-      ...(narrowing
+      ...(narrowing && narrowingOffered
         ? [
             {
               optionId: "acceptNarrowing",
@@ -1161,7 +1167,7 @@ export function buildEscalationDecisionV1(
           allBlockersNeedOwnerDecision
         ? {
             kind: "option",
-            optionId: narrowing ? "acceptNarrowing" : "handleMyself",
+            optionId: narrowingOffered ? "acceptNarrowing" : "handleMyself",
             reasoning:
               "Every remaining blocker clears only through an owner decision, so advancing would skip the " +
               "decision and the same blocker would block Publish later.",
@@ -1308,6 +1314,14 @@ export function buildEscalationDecisionV1(
               { label: "Plan item", detail: narrowing.itemText },
               { label: "The round's reason", detail: `${narrowing.reason} (${narrowing.reasonSource})` },
               { label: "The round's evidence", detail: `${narrowing.evidence} (${narrowing.evidenceSource})` },
+              ...(narrowing.itemUnticked
+                ? [
+                    {
+                      label: "Why there is no Accept button",
+                      detail: "Accepting this narrowing isn't offered because the item isn't ticked in `plan-final.md`.",
+                    },
+                  ]
+                : []),
             ]
           : []),
         ...dispatchModeEvidence,
@@ -2215,6 +2229,33 @@ export function describeBlockerLineageV1(blockers: readonly ReviewBlocker[]): st
   return ` Lineage: ${parts.join("; ")}.`;
 }
 
+/** The plan items named by blockers that also name an open plan-deviation card. */
+function listItemsUnderOpenDeviationCardsV1(
+  blockers: readonly ReviewBlocker[],
+  planOfRecord: string | undefined,
+  openDecisionKeys: readonly string[]
+): readonly string[] {
+  const deviationKeys = openDecisionKeys.filter((key) => key.startsWith("ownerPlanDecision:plan-deviation-"));
+  const items = blockers.flatMap((blocker) => {
+    if (countOpenCardsSettlingBlockersV1([blocker.description], deviationKeys) === 0) return [];
+    const found = findNarrowingBlockerV1([blocker], planOfRecord, undefined, undefined);
+    return found ? [found.itemText] : [];
+  });
+  return [...new Set(items)];
+}
+
+/** A card's short name: the deviation's recorded description, else what the card says happened. */
+function describeSettlingCardNameV1(card: WorkflowDecisionV1): string {
+  const recorded = card.options
+    .map((option) =>
+      option.effect.kind === "command"
+        ? (option.effect.args?.[0] as { description?: unknown } | undefined)?.description
+        : undefined
+    )
+    .find((description): description is string => typeof description === "string" && description.trim() !== "");
+  return describePlanDeviationV1(recorded ?? card.whatHappened);
+}
+
 /**
  * Build and post the `reviewPlateauEscalation` decision (item 7b's target
  * shape): quote the blocker verbatim rather than its category taxonomy, show
@@ -2399,6 +2440,7 @@ async function postReviewPlateauDecisionV1(
         reasonSource: found.reasonSource,
         evidence: found.evidence,
         evidenceSource: found.evidenceSource,
+        ...(found.itemTicked ? {} : { itemUnticked: true }),
       };
     }
     }
@@ -2530,13 +2572,14 @@ async function postReviewPlateauDecisionV1(
   } catch {
     applyReviewRoundsClosedNone = 0;
   }
+  const narrowingOffered = narrowing !== undefined && !narrowing.itemUnticked;
   const ownerDecisionClearing = carriedEvidence.allCarried
     ? describeCarriedGateClearingV1(carriedEvidence, stageName)
     : allBlockersNeedOwnerDecision
     ? [
         ...new Set(
           normalized.blockers.map((b) =>
-            describeResolverClearingActionV1(b.resolver, b.description, stageName, narrowing !== undefined)
+            describeResolverClearingActionV1(b.resolver, b.description, stageName, narrowingOffered)
           )
         ),
       ].join("; and ")
@@ -2558,7 +2601,7 @@ async function postReviewPlateauDecisionV1(
         `editing the workspace to address ${evidence.taskFixableCount === 1 ? "it" : "them"}, then re-reviews ` +
         `${stageName} for a fresh verdict.`
       : primaryBlocker
-        ? `Clears via: ${describeResolverClearingActionV1(primaryBlocker.resolver, primaryBlocker.description, stageName, narrowing !== undefined)}`
+        ? `Clears via: ${describeResolverClearingActionV1(primaryBlocker.resolver, primaryBlocker.description, stageName, narrowingOffered)}`
         : "Clears via: an action outside this task — no command in this product can resolve it. Once done, " +
           `"Keep iterating" resumes the task and re-runs ${stageName} to confirm.`;
 
@@ -2598,22 +2641,42 @@ async function postReviewPlateauDecisionV1(
   // remaining job is exactly the async evidence-gathering above, which the
   // synchronous builder cannot do itself (it has no `folderUri`).
   // Open decision cards that are all that holds the stage come first: the stop card then recommends nothing.
+  const openCards = listPendingWorkflowDecisionsForTaskV1(target.canonicalId);
+  const openCardKeys = openCards.map((d) => d.decisionKey);
+  const coveredItems = listItemsUnderOpenDeviationCardsV1(normalized.blockers, planOfRecordText, openCardKeys);
+  const coveredKeys = new Set(coveredItems.map(normalizeChecklistItemTextV1));
+  // A ticked item awaiting verification does not stand in the way; an unrelated unticked one does.
+  const openItemsCovered =
+    planItemsOpen === 0 ||
+    (planOfRecordText !== undefined &&
+      listUnsettledPlanItemsV1(planOfRecordText).every((item) =>
+        coveredKeys.has(normalizeChecklistItemTextV1(item.text))
+      ));
   const settlingCards =
-    evidence.taskFixableCount === 0 && planItemsOpen === 0
+    evidence.taskFixableCount === 0 && openItemsCovered
       ? countOpenCardsSettlingBlockersV1(
           normalized.blockers.map((b) => b.description),
-          listPendingWorkflowDecisionsForTaskV1(target.canonicalId).map((d) => d.decisionKey)
+          openCardKeys
         )
       : 0;
   const answerCardsFirst = (input: PostWorkflowDecisionInputV1): PostWorkflowDecisionInputV1 => {
     if (settlingCards === 0) {
       return input;
     }
-    const sentence = describeAnswerCardsFirstV1(settlingCards);
+    const namedCards = openCards.filter((card) =>
+      normalized.blockers.some((b) => countOpenCardsSettlingBlockersV1([b.description], [card.decisionKey]) > 0)
+    );
+    const sentence = describeAnswerCardsFirstV1(settlingCards, {
+      cardNames: namedCards.map(describeSettlingCardNameV1),
+      nextPress: "then choose Keep iterating on this card",
+    });
     return {
       ...input,
       whatHappened: `${sentence}\n\n${input.whatHappened}`,
       recommendation: { kind: "none", reasoning: sentence },
+      evidence: (input.evidence ?? []).map((row) =>
+        row.label === "What clears this" ? { ...row, detail: sentence } : row
+      ),
     };
   };
   const decision = await postWorkflowDecisionV1(
@@ -2643,7 +2706,7 @@ async function postReviewPlateauDecisionV1(
       unbuiltWorkReferences,
       ownerChecksOwed,
       ...(narrowing ? { narrowing } : {}),
-    }))),
+    })), coveredItems),
     target
   );
   return decision !== undefined;

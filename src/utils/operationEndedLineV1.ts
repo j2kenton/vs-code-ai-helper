@@ -119,14 +119,15 @@ export function terminalOutcomeFromTaskActionOutcomeV1(
   }
 }
 
-const pendingEndedLineNotesV1 = new Map<string, string>();
+const pendingEndedLineNotesV1 = new Map<string, string | (() => string)>();
 
 /**
  * bugs5 Step 19: a note for the next outermost operation of `taskKey` that ends as "succeeded", so its Ended
  * line says what did NOT happen and what to do next (a one-cycle stand-in for Fast Forward never ends as a
- * bare "succeeded"). `taskKey` is the same normalized key `taskOperations` uses.
+ * bare "succeeded"). `taskKey` is the same normalized key `taskOperations` uses. A function is evaluated when
+ * the line is written, for a note that depends on how the run left the task.
  */
-export function setPendingEndedLineNoteV1(taskKey: string, note: string): void {
+export function setPendingEndedLineNoteV1(taskKey: string, note: string | (() => string)): void {
   pendingEndedLineNotesV1.set(taskKey, note);
 }
 
@@ -203,7 +204,8 @@ export class OperationEndedLineTrackerV1 {
         : undefined;
     if (pendingNote !== undefined && this.taskKey !== undefined) {
       pendingEndedLineNotesV1.delete(this.taskKey);
-      return describeSettledOutcomeV1(operation.label, { state: effective.state, reason: pendingNote });
+      const reason = typeof pendingNote === "function" ? pendingNote() : pendingNote;
+      return describeSettledOutcomeV1(operation.label, { state: effective.state, reason });
     }
     return describeSettledOutcomeV1(operation.label, effective);
   }

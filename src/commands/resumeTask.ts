@@ -44,8 +44,11 @@ import {
   FastForwardResumeStateV1,
   buildFastForwardResumeDispatchV1,
   decideDurableFastForwardResumeV1,
+  describeKeepIteratingMovedOnV1,
   describeKeepIteratingStandInEndedNoteV1,
   isFastForwardResumeStateTrustedV1,
+  latestRoundStartedAtMsV1,
+  readDurableFastForwardResumeProgressV1,
 } from "./fastForwardResumeSuffixV1";
 import { getFastForwardSessionIdV1 } from "../utils/activeFastForwardRunsV1";
 import { getLiveTaskOperationV1 } from "../utils/liveTaskOperationLookupV1";
@@ -1420,8 +1423,14 @@ export async function resumeAndApplyCurrentStageActionV1(
   }
   // bugs5 Step 19: the one-cycle stand-in's own Ended line says why Fast Forward did not continue.
   const standInTaskKey = taskKey(target.taskFolderPath);
+  const stageAtPress = currentProgress.currentStage;
   if (resumeFastForwardCandidate !== undefined) {
-    setPendingEndedLineNoteV1(standInTaskKey, describeKeepIteratingStandInEndedNoteV1(untrustedReason));
+    setPendingEndedLineNoteV1(standInTaskKey, () =>
+      describeKeepIteratingStandInEndedNoteV1(
+        untrustedReason,
+        describeKeepIteratingMovedOnV1(readDurableFastForwardResumeProgressV1(target.taskFolderPath), stageAtPress)
+      )
+    );
   }
   let dispatched: unknown;
   if (explicitArg?.focusBlocker && plan.kind !== "run-review") {
@@ -1465,6 +1474,10 @@ export async function resumeAndApplyCurrentStageActionV1(
   // bugs5 Step 19: a one-cycle run that stands in for a Keep iterating answer never ends as a bare "succeeded".
   // Say why Fast Forward did not continue and what to choose next.
   if (resumeFastForwardCandidate !== undefined) {
+    const after = await readTaskProgressStrictV1(vscode.Uri.file(target.taskFolderPath));
+    if (after.ok && describeKeepIteratingMovedOnV1(after.decoded.progress, stageAtPress) !== undefined) {
+      return;
+    }
     await offerActionInChatV1({
       taskFolderPath: target.taskFolderPath,
       taskLabel: taskName,
@@ -1477,17 +1490,6 @@ export async function resumeAndApplyCurrentStageActionV1(
       optional: true,
     });
   }
-}
-
-function latestRoundStartedAtMsV1(ledger: readonly { readonly startedAt: string }[] | undefined): number | undefined {
-  let latest: number | undefined;
-  for (const row of ledger ?? []) {
-    const ms = Date.parse(row.startedAt);
-    if (Number.isFinite(ms) && (latest === undefined || ms > latest)) {
-      latest = ms;
-    }
-  }
-  return latest;
 }
 
 /**

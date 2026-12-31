@@ -2094,6 +2094,28 @@ export function isFreshEscalationForRideThroughV1(
 }
 
 /**
+ * Whether this Fast Forward run's own escalation still has the task paused. A run can end without reporting
+ * `paused` (its initial review escalated, or a hold came first), and the card it raised must stay resumable.
+ * An escalation the run rode through does not count: its card holds an out-of-date attempt count.
+ */
+export function isPausedByThisRunsEscalationV1(options: {
+  progress: Pick<TaskProgress, "status" | "currentStage" | "escalation"> | undefined;
+  targetStage: TaskStage;
+  runStartedAtMs: number;
+  lastRiddenThroughEscalationAt: string | undefined;
+}): boolean {
+  const { progress, targetStage } = options;
+  const escalation = progress?.escalation;
+  return (
+    progress?.status === "paused" &&
+    progress.currentStage === targetStage &&
+    escalation?.stage === targetStage &&
+    escalation.at !== options.lastRiddenThroughEscalationAt &&
+    Date.parse(escalation.at) >= options.runStartedAtMs
+  );
+}
+
+/**
  * Item 13 review finding (2026-08-20): the write-time CAS that un-pauses the
  * task for a ride-through previously checked only `status === "paused"` and
  * `escalation.stage === targetStage`. Between the read that decided to ride
@@ -11178,15 +11200,13 @@ export async function fastForwardReviewWithAI(
   // see activeFastForwardRunsV1.ts's doc comment for why this must be
   // captured now rather than re-derived when a human later answers the card.
   let ffActiveFolderPath: string | undefined;
-  // Review-flagged completion fix, round 2 (2026-09-30): whether THIS call is
-  // ending because its own loop paused to raise a decision card (as opposed
-  // to succeeding, stalling, exhausting its attempts, or throwing) — read in
-  // the `finally` below to record (or invalidate) this run's pause
-  // provenance, so a card's "resume Fast Forward" option is trusted only
-  // while its own run's ending is still on record as this exact pause, not a
-  // later, unrelated one. Defaults to false so every early return (before
-  // the loop below ever runs) conservatively invalidates any stale pause
-  // record left by an earlier run for this same folder.
+  // Whether THIS call ends with the task paused to raise a decision card: the
+  // loop reported `paused`, or this run's own escalation still holds the task
+  // (`isPausedByThisRunsEscalationV1`). Read in the `finally` below to record or
+  // invalidate the pause, so a card's "resume Fast Forward" option is trusted
+  // only while that pause stands. False by default: a run that never started
+  // its review, was cancelled, failed, moved on or had no budget left
+  // invalidates any stale record.
   let ffEndedViaPauseV1 = false;
   // Item 2 / Step 57a: hoisted above `try` so the `finally` below can read
   // the most recent attempt's coordinator outcome before releasing this
@@ -11577,6 +11597,8 @@ export async function fastForwardReviewWithAI(
       if (resumeFromAttempt !== undefined) resumeReReviewNotice = countedRunReReviewNoticeV1(targetStage);
     }
   }
+  // A resumed run that still holds the earlier review: its button promised an Apply Review first.
+  const ffReusesEarlierReviewV1 = resumeFromAttempt !== undefined && Boolean(initialContent);
   // RC3 item 6 (Step 8): a Publish review can never be dispatched while
   // Publish Checks are stale or missing — `requirePublishChecksFreshnessOrWarnV1`
   // inside `runReviewForFolder` refuses it outright, leaving `reviewUri`
@@ -11907,6 +11929,23 @@ export async function fastForwardReviewWithAI(
     }
   }
 
+  const notePauseStandingV1 = async (lastRiddenThroughEscalationAt?: string): Promise<void> => {
+    if (op.token?.isCancellationRequested) {
+      return;
+    }
+    const progress = await readTaskProgressAdvisoryV1(resolved.folderUri).catch(() => undefined);
+    if (
+      isPausedByThisRunsEscalationV1({
+        progress,
+        targetStage,
+        runStartedAtMs: ffRunStartedAtV1,
+        lastRiddenThroughEscalationAt,
+      })
+    ) {
+      ffEndedViaPauseV1 = true;
+    }
+  };
+
   const initialScore = parseReadiness(initialContent).score;
   if (initialScore === null) {
     const block = await describeUnusableReviewBlockV1(resolved.folderUri, targetStage);
@@ -11941,6 +11980,7 @@ export async function fastForwardReviewWithAI(
       undefined,
       chatPointer
     );
+    await notePauseStandingV1();
     return false;
   }
   const baselineScore = initialScore;
@@ -11958,7 +11998,9 @@ export async function fastForwardReviewWithAI(
         await readPlanChecklistProgressV1(resolved.folderUri)
       );
   const preLoopEvidence = {
-    zeroFixableEvidence: resolveZeroFixableEvidenceV1(initialMechanicalBlockers, initialContent),
+    // A reused review must not stop a resumed run before the Apply Review its card promised.
+    zeroFixableEvidence:
+      !ffReusesEarlierReviewV1 && resolveZeroFixableEvidenceV1(initialMechanicalBlockers, initialContent),
     planIncomplete: isPlanIncomplete(initialProgress),
     // Lets the loop seed `previousComplete` from the actual baseline instead
     // of leaving the first in-loop build round exempt from the stall guard
@@ -12030,6 +12072,7 @@ export async function fastForwardReviewWithAI(
     baselineScore >= configuredStopLevel &&
     reviewNamesNoBlockersV1(resolved.folderUri, targetStage, initialContent)
   ) {
+    await notePauseStandingV1();
     return;
   }
 
@@ -12039,7 +12082,7 @@ export async function fastForwardReviewWithAI(
   const initialAllNeedOwner =
     initialDetailed.blockers.length > 0 &&
     initialDetailed.blockers.every((b) => isOwnerDecisionBlockerV1(b, initialOwnerBlocks));
-  if (initialAllNeedOwner) {
+  if (initialAllNeedOwner && !ffReusesEarlierReviewV1) {
     if (initialOwnerBlocks.length > 0) {
       await raiseOwnerDecisionCardsFromReviewV1(resolved.folderUri.fsPath, targetStage, initialContent).catch(() => []);
       await applyPlanDeviationAdviceV1(resolved.folderUri.fsPath, initialContent).catch(() => undefined);
@@ -12065,6 +12108,7 @@ export async function fastForwardReviewWithAI(
     NotificationRouter.showWarning(
       `Fast Forward Review stopped: every blocker holding the score requires an owner decision. Review the decision card(s) in Chat.`
     );
+    await notePauseStandingV1();
     return;
   }
 
@@ -12580,6 +12624,7 @@ export async function fastForwardReviewWithAI(
     });
     return;
   }
+  await notePauseStandingV1(lastRiddenThroughEscalationAt);
   if (outcome.escalationDeferred) {
     // 2a: an escalation fired during the run but (per
     // ensemble.resilience.fastForwardSurvivesEscalation) did not abort it.
@@ -12973,11 +13018,10 @@ export async function fastForwardReviewWithAI(
   } finally {
     if (ffActiveFolderPath) {
       // Review-flagged completion fix, round 2 (2026-09-30): record which
-      // way this run ended BEFORE clearing liveness — a paused-for-a-card
-      // ending leaves this run's pause on record as resumable, while every
-      // other ending (success, stalled, exhausted attempts, a thrown error)
-      // invalidates any pause record this run (or an earlier one, if this
-      // call returned before ever reaching its own loop) might have left.
+      // way this run ended BEFORE clearing liveness — an ending with the task
+      // still paused for this run's card (`ffEndedViaPauseV1`) leaves the
+      // pause on record as resumable; any other ending invalidates whatever
+      // pause record this run (or an earlier one) might have left.
       //
       // Review-flagged completion fix, round 3 (2026-09-30): the `true`
       // branch below is no longer the FIRST place a genuine pause gets

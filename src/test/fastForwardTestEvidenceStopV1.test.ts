@@ -10,6 +10,7 @@ import * as vscode from "vscode";
 
 import {
   fastForwardReviewWithAI,
+  isPausedByThisRunsEscalationV1,
   offerTestEvidenceStopCardV1,
   recordFastForwardStopV1,
 } from "../commands/reviewActions";
@@ -56,6 +57,16 @@ import {
 import { copyPromptResources } from "./helpers/copyPromptResources";
 import { fixtureOwnershipFor } from "./taskFolderFixture";
 import { safeRemoveDir } from "./testFsUtils";
+import { postOwnerPlanDecisionCardV1, recordOwnerPlanDecisionV1 } from "../commands/ownerPlanDecisionCommandV1";
+import { resumeAndApplyCurrentStageActionV1 } from "../commands/resumeTask";
+import {
+  isFastForwardResumeStateTrustedV1,
+  UNRESUMABLE_KEEP_ITERATING_LABEL_V1,
+} from "../commands/fastForwardResumeSuffixV1";
+import { TaskInventory } from "../state/taskInventory";
+import { CurrentTaskStore } from "../utils/currentTaskStore";
+import { clearFastForwardRunActiveV1, markFastForwardRunActiveV1 } from "../utils/activeFastForwardRunsV1";
+import { taskOperations } from "../utils/taskOperations";
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-ff-evidence-stop-"));
 after(() => safeRemoveDir(ROOT));
@@ -359,8 +370,30 @@ setChatInteractionTransactionStoreV1(
   })
 );
 
+interface FakeReview {
+  readonly score: number;
+  readonly blockers: readonly string[];
+  readonly extra?: string;
+}
+
+/** What a test can do after the run, while the fake providers are still installed. */
+interface RunSession {
+  readonly folder: string;
+  readonly repo: string;
+  readonly context: vscode.ExtensionContext;
+  readonly decisions: WorkflowDecisionStoreV1;
+  readonly dispatches: string[];
+}
+
 /** Drives the real Fast Forward command, faking only the providers and the editor's file system. */
 async function runFastForward(input: {
+  /** No review on disk, so the run's own initial review comes first. */
+  readonly noReview?: boolean;
+  /** The score and blockers of the first review: the one on disk, or with `noReview` the first dispatched. */
+  readonly initialReview?: FakeReview;
+  readonly beforeRun?: (folder: string) => Promise<void>;
+  readonly afterRun?: (session: RunSession) => Promise<void>;
+  readonly onDecisionsSaved?: (folder: string, decisionKeys: readonly string[]) => void;
   readonly name: string;
   readonly plan: string;
   readonly progress: (sha256: string) => Partial<TaskProgress>;
@@ -443,7 +476,7 @@ async function runFastForward(input: {
           "- Build the last step in dispatch.ts — not reached — later",
         ].join("\n\n");
   const review = (round: number): string => {
-    const found = round > 0 && input.reReview ? input.reReview : { score: 9, blockers: [], extra: undefined };
+    const found: FakeReview = (round > 0 ? input.reReview : input.initialReview) ?? { score: 9, blockers: [] };
     return (
       `Readiness: ${found.score}/10\n\nRound ${round}. ${found.blockers.length === 0 ? "No blockers." : "Blocked."}\n\n` +
       `<!-- blockers:start -->\n${found.blockers.map((b) => `- ${b}\n`).join("")}<!-- blockers:end -->\n\n` +
@@ -453,11 +486,13 @@ async function runFastForward(input: {
   };
   const reviewPath = path.join(folder, "impl-high-review.md");
   const fingerprint = await computeWorkingTreeFingerprintV1(repo, { excludeAbsolutePaths: [reviewPath] });
-  fs.writeFileSync(
-    reviewPath,
-    `${review(0)}\n<!-- reviewed-commit: ${git("rev-parse HEAD")} -->\n` +
-      `<!-- reviewed-tree-fingerprint: ${fingerprint} -->\n<!-- review-pass: 1 -->\n`
-  );
+  if (!input.noReview) {
+    fs.writeFileSync(
+      reviewPath,
+      `${review(0)}\n<!-- reviewed-commit: ${git("rev-parse HEAD")} -->\n` +
+        `<!-- reviewed-tree-fingerprint: ${fingerprint} -->\n<!-- review-pass: 1 -->\n`
+    );
+  }
 
   const dispatches: string[] = [];
   let reviews = 0;
@@ -466,12 +501,20 @@ async function runFastForward(input: {
     invoke: (request, output) => {
       dispatches.push("review");
       reviews += 1;
+      // A real reviewer echoes the pass it was given; without it a resumed run treats the review as a leftover.
+      const pass = input.noReview
+        ? `\n<!-- review-pass: ${progressOf(folder).stageReviewPasses?.["impl-high-review"]} -->\n`
+        : "";
       output.write(
         `<<<ENSEMBLE_AI_RESULT_V1>>>\n${JSON.stringify({
           version: 1,
           correlation: request.correlation,
           kind: "completed",
-          content: { contentType: "markdown-artifact.v1", schemaVersion: 1, markdown: review(reviews) },
+          content: {
+            contentType: "markdown-artifact.v1",
+            schemaVersion: 1,
+            markdown: review(input.noReview ? reviews - 1 : reviews) + pass,
+          },
         })}\n<<<END_ENSEMBLE_AI_RESULT_V1>>>\n`
       );
       return Promise.resolve({ kind: "completed" as const });
@@ -565,7 +608,13 @@ async function runFastForward(input: {
   const memento = {
     keys: () => [...store.keys()],
     get: (key: string, fallback?: unknown) => (store.has(key) ? store.get(key) : fallback),
-    update: (key: string, value: unknown) => Promise.resolve(void store.set(key, value)),
+    update: (key: string, value: unknown) => {
+      store.set(key, value);
+      if (key === "workflowDecisions") {
+        input.onDecisionsSaved?.(folder, (value as { decisionKey: string }[]).map((decision) => decision.decisionKey));
+      }
+      return Promise.resolve();
+    },
   } as unknown as vscode.Memento;
   const context = {
     subscriptions: [],
@@ -576,8 +625,10 @@ async function runFastForward(input: {
   __extensionContextV1TestOnly.set(context);
   let visibleLines: string[] = [];
   try {
+    await input.beforeRun?.(folder);
     await fastForwardReviewWithAI(vscode.Uri.file(repo), context, { taskFolderPath: folder }, undefined);
     visibleLines = (await readChatHistory(folder, folder)).filter((m) => m.kind === undefined).map((m) => m.text);
+    await input.afterRun?.({ folder, repo, context, decisions: new WorkflowDecisionStoreV1(memento), dispatches });
   } finally {
     __extensionContextV1TestOnly.reset();
     deactivateNotificationRouter();
@@ -683,5 +734,211 @@ void describe("Fast Forward itself", () => {
     const last = run.visibleLines.at(-1) ?? "";
     assert.match(last, /^Fast Forward \(.+\) stopped and is waiting for your answer:/, JSON.stringify(run));
     assert.match(last, /click Fast Forward to continue if nothing starts by itself\.$/);
+  });
+});
+
+const PRESSED_PLAN = `${PLAN}- [x] Check the returned message before use\n`;
+const DEVIATION = parsePlanDeviationsV1("## Plan deviations\n\n- A subject-only message is accepted.\n")[0]!;
+const OWNER_BLOCKER =
+  "[completion] [environmental] Narrowing needs an owner decision: `Check the returned message before use` — " +
+  `an empty body is accepted (open card ${DEVIATION.id})`;
+const TOOLCHAIN_BLOCKER = "[completion] [needs-toolchain] Run the generator and commit its output";
+const STILL_BROKEN: FakeReview = { score: 6, blockers: ["[completion] [task-fixable] The last step is still wrong"] };
+
+const postDeviationCard = async (folder: string): Promise<void> => {
+  await postOwnerPlanDecisionCardV1({ taskFolderPath: folder, stage: "impl-high-review", block: DEVIATION, route: "round" });
+};
+
+const stopCardOf = (session: RunSession) => {
+  const card = session.decisions.listPending().find((d) => d.decisionKey === "reviewPlateauEscalation");
+  assert.ok(card, JSON.stringify(session.decisions.listPending().map((d) => d.decisionKey)));
+  const keepIterating = card.options.find((option) => option.optionId === "keepIterating")!;
+  assert.ok(keepIterating.effect.kind === "command");
+  return { card, keepIterating, arg: keepIterating.effect.args![0] as Record<string, unknown> };
+};
+
+const progressOf = (folder: string): TaskProgress =>
+  JSON.parse(fs.readFileSync(path.join(folder, "task-progress.json"), "utf8")) as TaskProgress;
+
+/** Presses the stop card's "Keep iterating"; only a Fast Forward dispatch is carried out for real. */
+async function pressKeepIterating(session: RunSession) {
+  const { card, keepIterating, arg } = stopCardOf(session);
+  await session.decisions.resolve(card.decisionId, "keepIterating");
+  const task = {
+    canonicalId: session.folder,
+    taskFolderPath: session.folder,
+    folderName: "task",
+    sourceScopeKey: session.folder,
+    progress: progressOf(session.folder),
+  };
+  const inventory = Object.assign(Object.create(TaskInventory.prototype) as object, {
+    visibleTasks: [task],
+    taskByCanonicalId: new Map([[session.folder, task]]),
+    suppressionAliasMap: new Map(),
+    refresh: () => Promise.resolve(),
+    getTasks: () => [task],
+    getTaskById: () => task,
+    getTaskByPath: () => task,
+    getVisibleTaskForSuppressedId: () => undefined,
+    getVisibleTaskForSuppressedPath: () => undefined,
+  }) as unknown as TaskInventory;
+  const currentTask = Object.assign(Object.create(CurrentTaskStore.prototype) as object, {
+    get: () => undefined,
+    set: () => Promise.resolve(),
+    clear: () => Promise.resolve(),
+  }) as unknown as CurrentTaskStore;
+  const api = vscode as unknown as { commands?: Record<string, unknown> };
+  api.commands ??= {};
+  const original = api.commands.executeCommand;
+  const commands: string[] = [];
+  api.commands.executeCommand = async (command: string, commandArg: unknown): Promise<boolean> => {
+    commands.push(command);
+    if (command === "vs-code-ai-helper.fastForwardReviewWithAI") {
+      await fastForwardReviewWithAI(vscode.Uri.file(session.repo), session.context, commandArg as never, undefined);
+    }
+    return true;
+  };
+  const before = session.dispatches.length;
+  try {
+    await resumeAndApplyCurrentStageActionV1(inventory, currentTask, arg as never);
+  } finally {
+    api.commands.executeCommand = original;
+  }
+  return { label: keepIterating.label, commands, dispatched: session.dispatches.slice(before) };
+}
+
+type Pressed = Awaited<ReturnType<typeof pressKeepIterating>>;
+
+/** Every ticked item verified by a review, so the gate reads the plan as complete. */
+const completePlanEvidence = (): Partial<TaskProgress> => ({
+  planItemEvidence: [...PRESSED_PLAN.matchAll(/^- \[x\] (.+)$/gm)].map(([, itemText]) => ({
+    planRevision: getPlanRevisionV1(PRESSED_PLAN),
+    itemKey: normalizeChecklistItemTextV1(itemText!),
+    itemText: itemText!,
+    claims: [],
+    verifications: [{ at: "2026-01-01T00:00:00.000Z", evidence: "verified by review" }],
+  })),
+});
+
+/** A run whose initial review stops it for the owner, with a deviation card already open. */
+const pausedRun = (
+  name: string,
+  blockers: readonly string[],
+  afterRun: (session: RunSession) => Promise<void>,
+  progress: () => Partial<TaskProgress> = () => ({})
+) =>
+  runFastForward({
+    name,
+    plan: PRESSED_PLAN,
+    progress,
+    noReview: true,
+    initialReview: { score: 6, blockers },
+    reReview: STILL_BROKEN,
+    applyDeviations: "None.",
+    maxAttempts: 3,
+    beforeRun: postDeviationCard,
+    afterRun,
+  });
+
+void describe("Keep iterating after a Fast Forward that stopped for the owner (f8, 2026-12-30)", () => {
+  void it("continues Fast Forward past its first cycle once the deviation card is approved", async () => {
+    let pressed: Pressed | undefined;
+    const run = await pausedRun("ff-incident", [OWNER_BLOCKER], async (session) => {
+      assert.equal(progressOf(session.folder).status, "paused");
+      const deviation = session.decisions.listPending().find((d) => d.decisionKey === `ownerPlanDecision:${DEVIATION.id}`)!;
+      const approve = deviation.options.find((option) => option.optionId === "approve-deviation")!;
+      assert.ok(approve.effect.kind === "command");
+      await recordOwnerPlanDecisionV1(approve.effect.args![0] as never);
+      await session.decisions.resolve(deviation.decisionId, approve.optionId);
+      assert.match(stopCardOf(session).keepIterating.label, /resume Fast Forward \(iteration 0 of 3\)/);
+      pressed = await pressKeepIterating(session);
+    });
+    assert.ok(pressed, JSON.stringify(run.warnings));
+    assert.deepEqual(pressed.commands, ["vs-code-ai-helper.fastForwardReviewWithAI"], JSON.stringify(run.warnings));
+    assert.ok(pressed.dispatched.filter((d) => d === "apply").length >= 2, JSON.stringify([pressed, run.warnings]));
+  });
+
+  void it("keeps a mixed stop's pause on record, and the resumed run applies before it stops", async () => {
+    let pressed: Pressed | undefined;
+    const run = await pausedRun("ff-mixed", [OWNER_BLOCKER, TOOLCHAIN_BLOCKER], async (session) => {
+      assert.deepEqual(session.dispatches, ["review"]);
+      const { keepIterating, arg } = stopCardOf(session);
+      assert.notEqual(keepIterating.label, UNRESUMABLE_KEEP_ITERATING_LABEL_V1);
+      assert.equal(isFastForwardResumeStateTrustedV1(arg.resumeFastForwardV1 as never, session.folder), true);
+      pressed = await pressKeepIterating(session);
+    }, completePlanEvidence);
+    assert.ok(pressed, JSON.stringify(run.warnings));
+    assert.equal(pressed.dispatched[0], "apply", JSON.stringify([pressed, run.warnings]));
+  });
+
+  void it("runs an Apply Review when nothing was answered and only owner blockers remain", async () => {
+    let pressed: Pressed | undefined;
+    const run = await pausedRun("ff-unanswered", [OWNER_BLOCKER], async (session) => {
+      pressed = await pressKeepIterating(session);
+    }, completePlanEvidence);
+    assert.ok(pressed, JSON.stringify(run.warnings));
+    assert.equal(pressed.dispatched[0], "apply", JSON.stringify([pressed, run.warnings]));
+    assert.ok(pressed.dispatched.includes("review"), JSON.stringify(pressed));
+  });
+
+  void it("does not resume once a different Fast Forward run has started", async () => {
+    let pressed: Pressed | undefined;
+    await pausedRun("ff-replaced", [OWNER_BLOCKER], async (session) => {
+      markFastForwardRunActiveV1(session.folder, { attemptNumber: 0, maxAttempts: 3 });
+      clearFastForwardRunActiveV1(session.folder);
+      pressed = await pressKeepIterating(session);
+    });
+    assert.equal(pressed?.label, UNRESUMABLE_KEEP_ITERATING_LABEL_V1);
+    assert.ok(!pressed.commands.includes("vs-code-ai-helper.fastForwardReviewWithAI"), JSON.stringify(pressed));
+  });
+
+  void it("does not resume a run that was cancelled after it raised the card", async () => {
+    let pressed: Pressed | undefined;
+    let cancelled = false;
+    const run = await runFastForward({
+      name: "ff-cancelled",
+      plan: PRESSED_PLAN,
+      progress: () => ({}),
+      noReview: true,
+      initialReview: { score: 6, blockers: [OWNER_BLOCKER] },
+      onDecisionsSaved: (folder, keys) => {
+        if (!cancelled && keys.includes("reviewPlateauEscalation")) {
+          cancelled = true;
+          for (const operation of taskOperations.getLocalTaskOperations(folder)) {
+            if (operation.parentId === undefined) taskOperations.cancelOperation(operation.id);
+          }
+        }
+      },
+      afterRun: async (session) => {
+        pressed = await pressKeepIterating(session);
+      },
+    });
+    assert.ok(cancelled, JSON.stringify(run.warnings));
+    assert.equal(pressed?.label, UNRESUMABLE_KEEP_ITERATING_LABEL_V1);
+    assert.ok(!pressed.commands.includes("vs-code-ai-helper.fastForwardReviewWithAI"), JSON.stringify(pressed));
+  });
+});
+
+void describe("whether this run's own escalation still has the task paused", () => {
+  const startedAt = Date.parse("2026-12-30T14:00:00.000Z");
+  const escalation = { kind: "plateau", stage: "impl-high-review", at: "2026-12-30T14:42:00.000Z", reason: "stuck" };
+  const paused = (overrides: Record<string, unknown> = {}) =>
+    ({ status: "paused", currentStage: "impl-high-review", escalation, ...overrides }) as unknown as TaskProgress;
+  const check = (progress: TaskProgress, lastRidden?: string) =>
+    isPausedByThisRunsEscalationV1({
+      progress,
+      targetStage: "impl-high-review",
+      runStartedAtMs: startedAt,
+      lastRiddenThroughEscalationAt: lastRidden,
+    });
+
+  void it("is true for the run's own pause only", () => {
+    assert.equal(check(paused()), true);
+    assert.equal(check(paused({ escalation: { ...escalation, at: "2026-12-30T13:00:00.000Z" } })), false);
+    assert.equal(check(paused({ escalation: { ...escalation, stage: "impl-low-review" } })), false);
+    assert.equal(check(paused({ currentStage: "impl-low-review" })), false);
+    assert.equal(check(paused(), escalation.at), false);
+    assert.equal(check(paused({ status: "active" })), false);
+    assert.equal(check(paused({ escalation: undefined })), false);
   });
 });
