@@ -27,7 +27,7 @@ The task → plan → implementation → review → publish loop keeps human jud
 
 The Tasks view and status bar show the current task and stage. Every AI action has a manual counterpart, and task artifacts remain ordinary Markdown and JSON files that you can edit, inspect, or use with another tool.
 
-**See what changed:** the **Audit** view lists each task's rounds with their run files, changed files and reviews, the git commits that touch those files, and the task's other records. It only reads, and it says what isn't recorded. The lines added and removed, split into production code and tests, are counted from the working tree before and after each implementation, Apply Review and fix round and written to that round's run file.
+**See what changed:** the **Audit** view lists each task's rounds with their run files, changed files and reviews, the git commits that touch those files, and the task's other records. You can search it by task, round, model, file or commit, and filter it by task status. It only reads, and it says what isn't recorded. The lines added and removed, split into production code and tests, are counted from the working tree before and after each implementation, Apply Review and fix round and written to that round's run file.
 
 ### Optional: hands-off iteration
 

@@ -110,6 +110,8 @@ export interface TaskAuditInputV1 {
   readonly taskFolderPath: string;
   readonly progress: TaskProgress;
   readonly workspaceRoot: string;
+  /** Shared by tasks read together, so that they ask git once where they are. */
+  readonly places?: AuditGitPlacesV1;
 }
 
 interface ParsedRunFileV1 {
@@ -499,6 +501,32 @@ function gitV1(cwd: string, args: readonly string[]): Promise<string> {
   });
 }
 
+interface AuditGitPlaceV1 {
+  readonly repositoryRoot: string;
+  readonly prefix: string;
+  readonly head: string;
+}
+
+/** Where each workspace folder sits in its repository, and its HEAD; asked again after a second. */
+export class AuditGitPlacesV1 {
+  private readonly places = new Map<string, { at: number; place: Promise<AuditGitPlaceV1> }>();
+
+  get(workspaceRoot: string): Promise<AuditGitPlaceV1> {
+    const known = this.places.get(workspaceRoot);
+    if (known && Date.now() - known.at < 1000) return known.place;
+    const place = gitV1(workspaceRoot, ["rev-parse", "--show-toplevel", "--show-prefix", "HEAD"]).then((text) => {
+      const [repositoryRoot = "", prefix = "", head = ""] = text.split(/\r?\n/);
+      return { repositoryRoot, prefix, head };
+    });
+    this.places.set(workspaceRoot, { at: Date.now(), place });
+    return place;
+  }
+}
+
+/** Between two fixed commits the answer never changes, so an open tab runs `git log` only when HEAD moves. */
+const commitsCacheV1 = new Map<string, AuditCommitsV1>();
+const COMMITS_CACHE_SIZE_V1 = 500;
+
 export async function collectAuditCommitsV1(
   input: TaskAuditInputV1,
   rounds: readonly AuditRoundV1[]
@@ -518,12 +546,18 @@ export async function collectAuditCommitsV1(
       .filter((round) => !/^(cancelled|interrupted)/.test(round.state))
       .flatMap((round) => round.files.map((file) => file.file))
   );
-  let repositoryRoot: string;
-  let prefix: string;
+  const completedAt =
+    input.progress.status === "completed" && input.progress.completedAt !== undefined
+      ? Date.parse(input.progress.completedAt)
+      : NaN;
+  let place: AuditGitPlaceV1;
+  let cacheKey: string;
   let log: string;
   try {
-    repositoryRoot = (await gitV1(input.workspaceRoot, ["rev-parse", "--show-toplevel"])).trim();
-    prefix = (await gitV1(input.workspaceRoot, ["rev-parse", "--show-prefix"])).trim();
+    place = await (input.places ?? new AuditGitPlacesV1()).get(input.workspaceRoot);
+    cacheKey = JSON.stringify([place, baseline, completedAt, [...taskFiles].sort()]);
+    const cached = commitsCacheV1.get(cacheKey);
+    if (cached) return cached;
     log = await gitV1(input.workspaceRoot, [
       "-c",
       "core.quotePath=false",
@@ -532,16 +566,13 @@ export async function collectAuditCommitsV1(
       "--no-renames",
       "--name-only",
       "--format=%x1e%H%x1f%ct%x1f%s",
-      `${baseline}..HEAD`,
+      `${baseline}..${place.head}`,
       "--",
     ]);
   } catch {
     return explain("Git couldn't list the commits since this task started");
   }
-  const completedAt =
-    input.progress.status === "completed" && input.progress.completedAt !== undefined
-      ? Date.parse(input.progress.completedAt)
-      : NaN;
+  const { repositoryRoot, prefix } = place;
   const commits: AuditCommitV1[] = [];
   for (const record of log.split("\x1e")) {
     const [header, ...names] = record.split("\n");
@@ -560,11 +591,14 @@ export async function collectAuditCommitsV1(
       afterCompletion: !Number.isNaN(completedAt) && committedAt > completedAt,
     });
   }
-  return {
+  const found: AuditCommitsV1 = {
     commits: commits.slice(0, AUDIT_MAX_COMMITS_V1),
     more: commits.length > AUDIT_MAX_COMMITS_V1,
     repositoryRoot,
   };
+  commitsCacheV1.set(cacheKey, found);
+  if (commitsCacheV1.size > COMMITS_CACHE_SIZE_V1) commitsCacheV1.delete(commitsCacheV1.keys().next().value!);
+  return found;
 }
 
 /** `git show` for one commit, cut at `limit` bytes. The options stop git settings from running other programs. */
