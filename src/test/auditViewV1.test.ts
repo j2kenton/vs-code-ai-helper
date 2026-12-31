@@ -336,6 +336,24 @@ void describe("AuditTreeProviderV1 — Expand All and Collapse All", () => {
     assert.notEqual(collapsed[0]!.id, expanded[0]!.id);
   });
 
+  void it("keeps what the user opened or closed through a search, until Expand All or Collapse All", async () => {
+    const { tasks } = makeWorkspace();
+    const provider = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => undefined });
+    const states = async (): Promise<unknown[]> =>
+      (await provider.getChildren()).map((node) => provider.getTreeItem(node).collapsibleState);
+    const { Collapsed, Expanded } = vscode.TreeItemCollapsibleState;
+    provider.notifyToggled((await provider.getChildren())[0]!, true);
+    provider.setSearchQuery("2026-12-01");
+    assert.deepEqual(await states(), [Collapsed]);
+    provider.setSearchQuery("");
+    assert.deepEqual(await states(), [Expanded, Collapsed]);
+    provider.setAllExpanded(true);
+    provider.notifyToggled((await provider.getChildren())[1]!, false);
+    assert.deepEqual(await states(), [Expanded, Collapsed]);
+    provider.setAllExpanded(false);
+    assert.deepEqual(await states(), [Collapsed, Collapsed]);
+  });
+
   void it("opens a task that becomes current and leaves the one before it as it was", async () => {
     const { tasks } = makeWorkspace();
     let current = tasks[0]!.canonicalId;

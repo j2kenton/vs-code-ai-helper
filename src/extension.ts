@@ -1246,7 +1246,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     inventory.onDidChange(() => auditRefresh.request()),
     currentTaskStore.onDidChange(() => auditRefresh.request()),
     taskOperations.onDidChange((event) => auditRefresh.requestForOperation(event)),
-    auditTreeView.onDidChangeVisibility((event) => auditRefresh.setVisible(event.visible))
+    auditTreeView.onDidChangeVisibility((event) => auditRefresh.setVisible(event.visible)),
+    auditTreeView.onDidExpandElement((event) => auditTreeProvider.notifyToggled(event.element, true)),
+    auditTreeView.onDidCollapseElement((event) => auditTreeProvider.notifyToggled(event.element, false))
   );
   auditRefresh.setVisible(auditTreeView.visible);
 
