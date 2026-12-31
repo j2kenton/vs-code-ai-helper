@@ -167,6 +167,8 @@ void describe("roundLineCountV1 counting", () => {
     write(repo, "outside.ts", lines(2));
     assert.deepEqual(await handle.finish(), { ...NOTHING, production: { added: 3, removed: 0 } });
 
+    // A task's folder exists before its rounds do; without it, a short (8.3) temporary path on Windows can't be resolved.
+    fs.mkdirSync(path.join(workspace, "plans", "t2"), { recursive: true });
     const other = await beginRoundLineCountV1({ workspaceRoot: workspace, taskFolderPath: path.join(workspace, "plans", "t2") });
     write(workspace, "plans/t2/notes.ts", lines(4));
     write(workspace, "plans/t3/notes.ts", lines(4));
