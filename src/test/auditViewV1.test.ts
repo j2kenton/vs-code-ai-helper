@@ -195,6 +195,19 @@ void describe("AuditTreeProviderV1 — Expand All and Collapse All", () => {
     assert.deepEqual(open(collapsed), [false, false]);
     assert.notEqual(collapsed[0]!.id, expanded[0]!.id);
   });
+
+  void it("opens a task that becomes current and leaves the one before it as it was", async () => {
+    const { tasks } = makeWorkspace();
+    let current = tasks[0]!.canonicalId;
+    const provider = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => current });
+    const before = await provider.getChildren();
+    current = tasks[1]!.canonicalId;
+    const after = await provider.getChildren();
+    assert.equal(after[1]!.id, before[1]!.id);
+    assert.doesNotMatch(after[1]!.description!, /current/);
+    assert.notEqual(after[0]!.id, before[0]!.id);
+    assert.equal(after[0]!.expanded, true);
+  });
 });
 
 void describe("AuditTreeProviderV1 — search and status filter", () => {
@@ -273,22 +286,62 @@ void describe("AuditTreeProviderV1 — search and status filter", () => {
     assert.equal((await provider.getChildren()).length, 2);
   });
 
-  void it("keeps Expand All and Collapse All during a search to that search", async () => {
+  void it("leaves open rows alone during a search, as Tasks does, and opens what it cut down to matches", async () => {
     const { provider } = make();
-    provider.setAllExpanded(true);
+    const rows = async (): Promise<(string | boolean | undefined)[][]> =>
+      (await provider.getChildren()).map((node) => [node.id, node.expanded]);
+    const plain = await rows();
     provider.setSearchQuery("task_1");
-    await provider.getChildren();
-    assert.equal(provider.isAllExpanded(), false, "tasks found by name are listed closed");
-    provider.setSearchQuery("gone.ts");
-    await provider.getChildren();
-    assert.equal(provider.isAllExpanded(), true, "the search has opened every task it found");
-    provider.setAllExpanded(false);
+    assert.deepEqual(await rows(), plain, "a task found by name is the same row, so VS Code keeps it as it was");
     assert.equal(provider.isAllExpanded(), false);
-    assert.deepEqual((await provider.getChildren()).map((node) => node.expanded), [false, false]);
-    provider.setSearchQuery("src/a.ts");
-    assert.deepEqual((await provider.getChildren()).map((node) => node.expanded), [true, true]);
+    provider.setSearchQuery("gone.ts");
+    const found = await rows();
+    assert.deepEqual(found.map((row) => row[1]), [true, true]);
+    assert.notEqual(found[0]![0], plain[0]![0]);
+    assert.equal(provider.isAllExpanded(), true, "the search has opened every task it found");
+    assert.deepEqual(await rows(), found, "a refresh keeps the rows");
     provider.setSearchQuery("");
+    assert.deepEqual(await rows(), plain);
+
+    provider.setAllExpanded(true);
+    provider.setSearchQuery("2026-12-01");
+    assert.deepEqual((await rows()).map((row) => row[1]), [true], "Expand All carries into a search");
     assert.equal(provider.isAllExpanded(), true);
+    provider.setSearchQuery("gone.ts");
+    provider.setAllExpanded(false);
+    assert.deepEqual((await rows()).map((row) => row[1]), [false, false]);
+    assert.equal(provider.isAllExpanded(), false);
+    provider.setSearchQuery("src/a.ts");
+    assert.deepEqual((await rows()).map((row) => row[1]), [true, true], "a new search shows what it found");
+  });
+
+  void it("finds a path written with backslashes", async () => {
+    const { provider } = make();
+    provider.setSearchQuery("src\\gone.ts");
+    assert.equal((await provider.getChildren()).length, 2);
+  });
+
+  void it("finishes a search of many tasks, reading at most four at once", async () => {
+    const { tasks } = makeWorkspace();
+    const many = Array.from({ length: 11 }, (_, index) => ({ ...tasks[0]!, canonicalId: `task-${index}` }));
+    const readFile = fsTarget.readFile as (uri: vscode.Uri) => Promise<Uint8Array>;
+    let reading = 0;
+    let most = 0;
+    fsTarget.readFile = async (uri: vscode.Uri): Promise<Uint8Array> => {
+      reading += 1;
+      most = Math.max(most, reading);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      reading -= 1;
+      return readFile(uri);
+    };
+    try {
+      const provider = new AuditTreeProviderV1({ getTasks: () => many }, { get: () => undefined });
+      provider.setSearchQuery("gone.ts");
+      assert.equal((await provider.getChildren()).length, 11);
+      assert.equal(most, 4);
+    } finally {
+      fsTarget.readFile = readFile;
+    }
   });
 
   void it("filters by task status, remembers it, and treats nothing chosen as everything", async () => {

@@ -335,8 +335,10 @@ void describe("taskAuditV1 commits", () => {
     assert.deepEqual(await subjects(ledger), ["first"]);
     repo.commit("src/b.ts", "2026-12-30T13:00:00Z", "second");
     assert.deepEqual(await subjects(ledger), ["first"]);
+    repo.commit("src/a.ts", "2026-12-30T13:30:00Z", "third");
+    assert.deepEqual(await subjects(ledger), ["third", "first"], "a new commit shows");
     const both = [row({ roundId: "r", outcome: { filesChanged: ["src/a.ts", "src/b.ts"] } })];
-    assert.deepEqual(await subjects(both), ["second", "first"]);
+    assert.deepEqual(await subjects(both), ["third", "second", "first"]);
     assert.deepEqual(await subjects(both, { status: "completed", completedAt }), ["first"]);
   });
 
