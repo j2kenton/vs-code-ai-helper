@@ -1232,10 +1232,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   void vscode.commands.executeCommand("setContext", "vs-code-ai-helper.statusViewInitialized", true);
 
   // Audit tab. It only reads files and git, so a viewer window shows it the same way.
-  const auditTreeProvider = new AuditTreeProviderV1(inventory, currentTaskStore);
+  const auditTreeProvider = new AuditTreeProviderV1(inventory, currentTaskStore, context.workspaceState);
   const auditTreeView = vscode.window.createTreeView(AUDIT_VIEW_ID, {
     treeDataProvider: auditTreeProvider,
-    showCollapseAll: true,
+    // As in Tasks: the title bar has its own Expand All / Collapse All button.
+    showCollapseAll: false,
   });
   const auditRefresh = new AuditRefreshSchedulerV1(() => auditTreeProvider.refresh());
   context.subscriptions.push(
@@ -2128,8 +2129,48 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // untouched.
     () => inventory.refresh()
   );
+  // The line above the list, and which of the title-bar buttons show.
+  const syncAuditView = (): void => {
+    auditTreeView.message = auditTreeProvider.getBanner();
+    void vscode.commands.executeCommand(
+      "setContext",
+      "vs-code-ai-helper.auditAllExpanded",
+      auditTreeProvider.isAllExpanded()
+    );
+    void vscode.commands.executeCommand(
+      "setContext",
+      "vs-code-ai-helper.auditSearchActive",
+      auditTreeProvider.getSearchQuery().length > 0
+    );
+  };
+  const applyAuditSearch = (query: string): void => {
+    auditTreeProvider.setSearchQuery(query);
+    syncAuditView();
+  };
+  const setAuditAllExpanded = (expanded: boolean): void => {
+    auditTreeProvider.setAllExpanded(expanded);
+    syncAuditView();
+  };
+  syncAuditView();
   context.subscriptions.push(
+    auditTreeProvider.onDidLoad(syncAuditView),
     vscode.commands.registerCommand("vs-code-ai-helper.refreshAudit", () => auditTreeProvider.refresh()),
+    vscode.commands.registerCommand("vs-code-ai-helper.expandAllAudit", () => setAuditAllExpanded(true)),
+    vscode.commands.registerCommand("vs-code-ai-helper.collapseAllAudit", () => setAuditAllExpanded(false)),
+    vscode.commands.registerCommand("vs-code-ai-helper.filterAuditByStatus", () =>
+      auditTreeProvider.chooseStatusFilter()
+    ),
+    vscode.commands.registerCommand("vs-code-ai-helper.searchAudit", async () => {
+      const query = await vscode.window.showInputBox({
+        title: "Search audit",
+        prompt:
+          "Show only what matches every word (task, round, model, changed file, run file or commit). Leave empty to clear.",
+        value: auditTreeProvider.getSearchQuery(),
+      });
+      // Esc leaves the current query untouched; an empty submit clears it.
+      if (query !== undefined) applyAuditSearch(query);
+    }),
+    vscode.commands.registerCommand("vs-code-ai-helper.clearAuditSearch", () => applyAuditSearch("")),
     vscode.workspace.registerTextDocumentContentProvider(
       AUDIT_COMMIT_SCHEME_V1,
       new AuditCommitContentProviderV1()

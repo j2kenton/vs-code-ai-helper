@@ -9,6 +9,8 @@ import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import * as vscode from "vscode";
 import {
+  AUDIT_HIDDEN_STATUSES_KEY_V1,
+  AUDIT_ICONS_V1,
   AuditCommitContentProviderV1,
   auditCommitUriV1,
   AuditNodeV1,
@@ -163,6 +165,205 @@ void describe("AuditTreeProviderV1", () => {
     assert.equal(commit.command?.command, "vscode.open");
     assert.match((commit.command.arguments![0] as vscode.Uri).query, new RegExp(sha));
     assert.match(commit.tooltip!, new RegExp(`git show ${sha}`));
+  });
+});
+
+void describe("AuditTreeProviderV1 — Expand All and Collapse All", () => {
+  const open = (nodes: readonly AuditNodeV1[]): boolean[] => nodes.map((node) => node.expanded === true);
+
+  void it("opens every task and its sections, then closes every task, as new rows each time", async () => {
+    const { tasks } = makeWorkspace();
+    const provider = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => tasks[0]!.canonicalId });
+    assert.equal(provider.isAllExpanded(), false);
+    const before = await provider.getChildren();
+    assert.deepEqual(open(before), [false, true]);
+
+    provider.setAllExpanded(true);
+    assert.equal(provider.isAllExpanded(), true);
+    const expanded = await provider.getChildren();
+    assert.deepEqual(open(expanded), [true, true]);
+    const sections = await provider.getChildren(expanded[0]);
+    assert.deepEqual(open(sections), [true, true, true, true]);
+    assert.deepEqual(open(await provider.getChildren(sections[0])), [false], "a round's own files stay closed");
+    // VS Code keeps a row's open state by its ID.
+    assert.notEqual(expanded[0]!.id, before[0]!.id);
+    assert.deepEqual((await provider.getChildren()).map((node) => node.id), expanded.map((node) => node.id));
+
+    provider.setAllExpanded(false);
+    assert.equal(provider.isAllExpanded(), false);
+    const collapsed = await provider.getChildren();
+    assert.deepEqual(open(collapsed), [false, false]);
+    assert.notEqual(collapsed[0]!.id, expanded[0]!.id);
+  });
+});
+
+void describe("AuditTreeProviderV1 — search and status filter", () => {
+  const labels = (nodes: readonly AuditNodeV1[]): string[] => nodes.map((node) => node.label);
+  const make = (): { provider: AuditTreeProviderV1; tasks: TaskWithProgress[]; sha: string; saved: Map<string, unknown> } => {
+    const { tasks, sha } = makeWorkspace();
+    (tasks[1]!.progress as { status: string }).status = "completed";
+    fs.writeFileSync(path.join(tasks[1]!.taskFolderPath, "runs", "notes-only-here.txt"), "x");
+    const saved = new Map<string, unknown>();
+    const memento = {
+      get: (key: string) => saved.get(key),
+      update: (key: string, value: unknown) => Promise.resolve(void saved.set(key, value)),
+      keys: () => [...saved.keys()],
+    } as unknown as vscode.Memento;
+    const provider = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => undefined }, memento);
+    return { provider, tasks, sha, saved };
+  };
+
+  void it("keeps only the rows that match, opened, and says how many tasks matched", async () => {
+    const { provider, sha, saved } = make();
+    let loads = 0;
+    provider.onDidLoad(() => {
+      loads += 1;
+    });
+    provider.setSearchQuery("  NOTES-only  ");
+    assert.equal(provider.getBanner(), "Search: 'NOTES-only'…");
+    const found = await provider.getChildren();
+    assert.equal(loads, 1);
+    assert.deepEqual(labels(found), ["2026-12-02_task_1"]);
+    assert.equal(found[0]!.expanded, true);
+    assert.equal(provider.getBanner(), "Search: 'NOTES-only' — 1 of 2 tasks");
+    const sections = await provider.getChildren(found[0]);
+    assert.deepEqual(labels(sections), ["Other run files"]);
+    assert.deepEqual(labels(await provider.getChildren(sections[0])), ["notes-only-here.txt"]);
+
+    // A commit, by its ID.
+    provider.setSearchQuery(sha.slice(0, 12));
+    const byCommit = await provider.getChildren();
+    assert.equal(byCommit.length, 2);
+    const commitSections = await provider.getChildren(byCommit[0]);
+    assert.deepEqual(labels(commitSections), ["Commits that touch this task's files"]);
+    assert.deepEqual(labels(await provider.getChildren(commitSections[0])), ["add a"]);
+    assert.equal(saved.size, 0, "a search is never saved");
+  });
+
+  void it("opens a round found by a changed file, but not one found by its own row", async () => {
+    const { provider } = make();
+    const rounds = async (query: string): Promise<AuditNodeV1[]> => {
+      provider.setSearchQuery(query);
+      const sections = await provider.getChildren((await provider.getChildren())[0]);
+      return provider.getChildren(sections.find((node) => node.label === "Rounds"));
+    };
+    assert.deepEqual((await rounds("gone.ts")).map((node) => [node.label, node.expanded]), [["Apply Review: completed", true]]);
+    assert.deepEqual((await rounds("completed apply")).map((node) => [node.label, node.expanded]), [
+      ["Apply Review: completed", undefined],
+    ]);
+    // The words can be split between the task's name and the round.
+    assert.equal((await rounds("2026-12-02 gone.ts")).length, 1);
+    assert.equal((await provider.getChildren()).length, 1);
+  });
+
+  void it("shows a task found by its name whole, and offers to clear a search with no match", async () => {
+    const { provider } = make();
+    provider.setSearchQuery("task_1 2026-12-01");
+    const found = await provider.getChildren();
+    assert.deepEqual(found.map((node) => [node.label, node.expanded]), [["2026-12-01_task_1", false]]);
+    assert.equal((await provider.getChildren(found[0])).length, 4);
+
+    provider.setSearchQuery("no such thing");
+    const none = await provider.getChildren();
+    assert.deepEqual(labels(none), ["Nothing matches 'no such thing'"]);
+    assert.equal(none[0]!.command?.command, "vs-code-ai-helper.clearAuditSearch");
+    assert.equal(provider.getBanner(), "Search: 'no such thing' — 0 of 2 tasks");
+    provider.setSearchQuery("");
+    assert.equal(provider.getBanner(), undefined);
+    assert.equal((await provider.getChildren()).length, 2);
+  });
+
+  void it("keeps Expand All and Collapse All during a search to that search", async () => {
+    const { provider } = make();
+    provider.setAllExpanded(true);
+    provider.setSearchQuery("task_1");
+    await provider.getChildren();
+    assert.equal(provider.isAllExpanded(), false, "tasks found by name are listed closed");
+    provider.setSearchQuery("gone.ts");
+    await provider.getChildren();
+    assert.equal(provider.isAllExpanded(), true, "the search has opened every task it found");
+    provider.setAllExpanded(false);
+    assert.equal(provider.isAllExpanded(), false);
+    assert.deepEqual((await provider.getChildren()).map((node) => node.expanded), [false, false]);
+    provider.setSearchQuery("src/a.ts");
+    assert.deepEqual((await provider.getChildren()).map((node) => node.expanded), [true, true]);
+    provider.setSearchQuery("");
+    assert.equal(provider.isAllExpanded(), true);
+  });
+
+  void it("filters by task status, remembers it, and treats nothing chosen as everything", async () => {
+    const { provider, tasks, saved } = make();
+    const queue = (statuses: readonly string[]): void =>
+      (vscode.window as unknown as { _queueQuickPickResult(result: unknown): void })._queueQuickPickResult(
+        statuses.map((status) => ({ status }))
+      );
+    queue(["completed", "archived"]);
+    await provider.chooseStatusFilter();
+    assert.deepEqual(labels(await provider.getChildren()), ["2026-12-02_task_1"]);
+    assert.equal(provider.getBanner(), "Showing: Completed, Archived — 1 of 2 tasks");
+    assert.deepEqual(saved.get(AUDIT_HIDDEN_STATUSES_KEY_V1), ["creating", "active", "paused"]);
+
+    const memento = { get: (key: string) => saved.get(key), update: () => Promise.resolve() } as unknown as vscode.Memento;
+    const reopened = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => undefined }, memento);
+    assert.deepEqual(labels(await reopened.getChildren()), ["2026-12-02_task_1"]);
+
+    provider.setSearchQuery("gone.ts");
+    await provider.getChildren();
+    assert.equal(provider.getBanner(), "Search: 'gone.ts' in Completed, Archived — 1 of 1 tasks");
+    provider.setSearchQuery("");
+
+    queue(["paused"]);
+    await provider.chooseStatusFilter();
+    const none = await provider.getChildren();
+    assert.equal(none[0]!.command?.command, "vs-code-ai-helper.filterAuditByStatus");
+
+    queue([]);
+    await provider.chooseStatusFilter();
+    assert.equal((await provider.getChildren()).length, 2);
+    assert.equal(provider.getBanner(), undefined);
+  });
+});
+
+void describe("Audit — package.json", () => {
+  interface Entry {
+    command: string;
+    when?: string;
+    group?: string;
+    icon?: string;
+  }
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "package.json"), "utf8")) as {
+    contributes: { commands: Entry[]; menus: Record<string, Entry[]> };
+  };
+  const find = (entries: Entry[], id: string): Entry =>
+    entries.find((entry) => entry.command === `vs-code-ai-helper.${id}`)!;
+  const titleBar = manifest.contributes.menus["view/title"]!;
+
+  void it("has the Tasks icons in the Tasks order, with one place for Expand All and Collapse All", () => {
+    const pairs = [
+      ["filterAuditByStatus", "filterTasksByStatus"],
+      ["expandAllAudit", "expandAllTasks"],
+      ["collapseAllAudit", "collapseAllTasks"],
+      ["searchAudit", "searchTasks"],
+      ["clearAuditSearch", "clearTasksSearch"],
+    ] as const;
+    const order = (id: string): number => Number(/@(\d+)$/.exec(find(titleBar, id).group!)![1]);
+    for (const [audit, tasks] of pairs) {
+      assert.equal(find(manifest.contributes.commands, audit).icon, find(manifest.contributes.commands, tasks).icon);
+      assert.match(find(titleBar, audit).when!, /^view == vs-code-ai-helper\.auditView/);
+    }
+    const sortedBy = (side: 0 | 1): number[] => pairs.map((pair) => order(pair[side]));
+    for (const side of [0, 1] as const) assert.deepEqual(sortedBy(side), [...sortedBy(side)].sort((a, b) => a - b));
+    assert.equal(order("expandAllAudit"), order("collapseAllAudit"));
+    assert.match(find(titleBar, "expandAllAudit").when!, /&& !vs-code-ai-helper\.auditAllExpanded$/);
+    assert.match(find(titleBar, "collapseAllAudit").when!, /&& vs-code-ai-helper\.auditAllExpanded$/);
+  });
+
+  void it("uses no command's icon on a row", () => {
+    const commandIcons = new Set(manifest.contributes.commands.map((entry) => /^\$\((.+)\)$/.exec(entry.icon ?? "")?.[1]));
+    assert.deepEqual(
+      Object.values(AUDIT_ICONS_V1).filter((icon) => commandIcons.has(icon)),
+      []
+    );
   });
 });
 

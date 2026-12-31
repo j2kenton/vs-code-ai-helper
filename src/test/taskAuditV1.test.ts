@@ -325,6 +325,21 @@ void describe("taskAuditV1 commits", () => {
     );
   });
 
+  void it("reuses a list only while HEAD, the round files and the completion stay the same", async () => {
+    const repo = repository();
+    const baseline = repo.commit("src/a.ts", "2026-12-30T09:00:00Z", "before the task");
+    fs.writeFileSync(path.join(repo.task, ".impl-baseline-commit"), `${baseline}\n`);
+    repo.commit("src/a.ts", "2026-12-30T11:00:00Z", "first");
+    const subjects = async (rounds: RoundLedgerEntryV1[], extra: Partial<TaskProgress> = {}): Promise<string[]> =>
+      (await collect(repo, progressOf(rounds, extra))).commits.commits.map((commit) => commit.subject);
+    assert.deepEqual(await subjects(ledger), ["first"]);
+    repo.commit("src/b.ts", "2026-12-30T13:00:00Z", "second");
+    assert.deepEqual(await subjects(ledger), ["first"]);
+    const both = [row({ roundId: "r", outcome: { filesChanged: ["src/a.ts", "src/b.ts"] } })];
+    assert.deepEqual(await subjects(both), ["second", "first"]);
+    assert.deepEqual(await subjects(both, { status: "completed", completedAt }), ["first"]);
+  });
+
   void it("explains a missing starting commit and a commit git cannot find", async () => {
     const repo = repository();
     repo.commit("src/a.ts", "2026-12-30T09:00:00Z", "only");
