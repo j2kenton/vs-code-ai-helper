@@ -76,9 +76,10 @@ export class TaskInventory {
 
   readonly onDidChange = this._onDidChange.event;
 
-  /** Fires when a command or a finished step refreshes, not when a file watcher does. */
-  private readonly _onDidAskForRefresh = new vscode.EventEmitter<void>();
-  readonly onDidAskForRefresh = this._onDidAskForRefresh.event;
+  /** Fires just before `onDidChange` when a row looks different, and not when a run only rewrote its progress file. */
+  private readonly _onDidChangeRows = new vscode.EventEmitter<void>();
+  readonly onDidChangeRows = this._onDidChangeRows.event;
+  private rows = "";
 
   // Must match the normalization in taskRoot.ts's normalizePath, since
   // canonicalId (used as the map key) is produced there. path.normalize
@@ -138,10 +139,8 @@ export class TaskInventory {
 
   /**
    * Refresh the task inventory by discovering all tasks and loading their progress.
-   * `byWatcher`: a run rewrites its progress file every moment, so nobody is waiting for this one.
    */
-  async refresh(options: { readonly byWatcher?: boolean } = {}): Promise<void> {
-    if (!options.byWatcher) this._onDidAskForRefresh.fire();
+  async refresh(): Promise<void> {
     this.loading = true;
     void vscode.commands.executeCommand("setContext", "vs-code-ai-helper.isLoadingTasks", true);
     try {
@@ -228,6 +227,23 @@ export class TaskInventory {
       // For now, clear it.
       this.suppressionAliasMap.clear();
 
+      const rows = JSON.stringify([
+        withProgress.map(({ canonicalId, progress }) => [
+          canonicalId,
+          progress.displayName,
+          progress.status,
+          progress.currentStage,
+          progress.completedStages,
+          progress.pinnedAt,
+          progress.scheduledRun !== undefined,
+          progress.escalation?.stage,
+        ]),
+        recovery.map((entry) => [entry.taskFolderPath, entry.code]),
+      ]);
+      if (rows !== this.rows) {
+        this.rows = rows;
+        this._onDidChangeRows.fire();
+      }
       this._onDidChange.fire();
     } finally {
       // Runs on both the success path above and on a thrown error, so a

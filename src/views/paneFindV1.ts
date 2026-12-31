@@ -91,11 +91,12 @@ export class PaneFindV1 {
   private readonly prepared = new Set<string>();
 
   /**
+   * `wasVisible`: whether the pane was showing before the command, for a caller that has already shown it.
+   *
    * `hasRows` must be false for a list with nothing in it. VS Code can't focus an empty list, and "list.find"
    * goes to the last list that had focus, so the box would open in the Explorer or another view.
    */
-  async open(target: PaneFindTargetV1, hasRows: boolean): Promise<void> {
-    const wasVisible = target.isVisible();
+  async open(target: PaneFindTargetV1, hasRows: boolean, wasVisible = target.isVisible()): Promise<void> {
     await vscode.commands.executeCommand(`${target.viewId}.focus`);
     if (!hasRows) return;
     if (!wasVisible) {
@@ -107,9 +108,10 @@ export class PaneFindV1 {
     await vscode.commands.executeCommand("list.find");
   }
 
-  /** The list must have a row, as for `open`. */
-  async close(target: PaneFindTargetV1): Promise<void> {
+  /** Closes a box that `open` opened, so that it doesn't go on hiding rows. `hasRows` is as for `open`. */
+  async close(target: PaneFindTargetV1, hasRows: boolean): Promise<void> {
     target.data.release();
+    if (!hasRows || !this.prepared.has(target.viewId)) return;
     await vscode.commands.executeCommand(`${target.viewId}.focus`);
     await vscode.commands.executeCommand("list.closeFind");
   }
