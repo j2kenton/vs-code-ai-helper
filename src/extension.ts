@@ -2184,10 +2184,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // taskTreeProvider.refresh() call is needed here. Never touches
     // taskOperations, so a running implementation/review/publish is
     // untouched.
-    () => {
-      releaseHeldLists();
-      return inventory.refresh();
-    }
+    () => inventory.refresh().then(releaseHeldLists)
   );
   // The line above the list, and which of the title-bar buttons show.
   const syncAuditView = (): void => {
