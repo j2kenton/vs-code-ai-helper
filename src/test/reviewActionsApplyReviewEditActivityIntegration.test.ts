@@ -448,8 +448,10 @@ void describe("applyReviewEditWithAI — real in-flight activity through the pro
         logs.push(content);
         return Promise.resolve(undefined);
       }),
-      patch(runnerRegistryModule, "runImplementationForModel", () =>
-        Promise.resolve({
+      patch(runnerRegistryModule, "runImplementationForModel", () => {
+        fs.mkdirSync(path.join(REAL_ROOT, "src"), { recursive: true });
+        fs.writeFileSync(path.join(REAL_ROOT, "src", "a.ts"), "one\ntwo\n", "utf8");
+        return Promise.resolve({
           status: "completed",
           filesChanged: ["src/a.ts"],
           summary: "backup ran the round",
@@ -458,15 +460,29 @@ void describe("applyReviewEditWithAI — real in-flight activity through the pro
           actualProviderLabel: "Copilot",
           actualStoredModelId: "claude-sonnet-5.5",
           cascadeNoteV1: note,
-        })),
+        });
+      }),
       stubV1RunnerSelection([markdownReviewTransportV1("Readiness: 9/10\n\n- Ready.\n")]),
     ];
 
     try {
+      fs.rmSync(path.join(REAL_ROOT, "src", "a.ts"), { force: true });
       await applyReviewEditWithAI(vscode.Uri.file(REAL_ROOT), makeExtensionContext(), { taskFolderPath: folderPath });
       const implLog = logs.find((c) => c.startsWith("# Implementation Run"));
       assert.ok(implLog, "an implementation run log must be written");
       assert.ok(implLog.includes(note), "the run log must name the primary's limit and the backup that ran the round");
+      assert.ok(
+        implLog.includes(
+          "- src/a.ts\n\nLines changed (working tree, before and after this round):\n" +
+            "- Production code: +2 -0\n- Tests: +0 -0\n\n"
+        ),
+        implLog
+      );
+      const fromList = implLog.slice(implLog.indexOf("Files changed:\n"));
+      assert.deepEqual(
+        fromList.slice(0, fromList.indexOf("\n\n")).split("\n").filter((line) => line.startsWith("- ")),
+        ["- src/a.ts"]
+      );
     } finally {
       for (const p of patches.reverse()) { p.restore(); }
       warnStub.restore();

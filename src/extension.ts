@@ -198,6 +198,13 @@ import { warmCliModelCache } from "./utils/modelSelection";
 import { setCliMajorPersistenceV1 } from "./utils/cliMajorVersionV1";
 import { formatCliDiscoveryFailureV1, setCliDiscoveryFailureSinkV1 } from "./utils/cliModelDiscovery";
 import { StatusTreeProvider, STATUS_VIEW_ID } from "./views/statusView";
+import {
+  AUDIT_COMMIT_SCHEME_V1,
+  AUDIT_VIEW_ID,
+  AuditCommitContentProviderV1,
+  AuditRefreshSchedulerV1,
+  AuditTreeProviderV1,
+} from "./views/auditView";
 import { initNotificationRouter, deactivateNotificationRouter, NotificationRouter } from "./utils/notificationRouter";
 import { getLiveTaskOperationV1 } from "./utils/liveTaskOperationLookupV1";
 import { resolveClaimCancelTargetV1 } from "./utils/busyRefusalChoicesV1";
@@ -1224,6 +1231,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   });
   void vscode.commands.executeCommand("setContext", "vs-code-ai-helper.statusViewInitialized", true);
 
+  // Audit tab. It only reads files and git, so a viewer window shows it the same way.
+  const auditTreeProvider = new AuditTreeProviderV1(inventory, currentTaskStore);
+  const auditTreeView = vscode.window.createTreeView(AUDIT_VIEW_ID, {
+    treeDataProvider: auditTreeProvider,
+    showCollapseAll: true,
+  });
+  const auditRefresh = new AuditRefreshSchedulerV1(() => auditTreeProvider.refresh());
+  context.subscriptions.push(
+    auditTreeProvider,
+    auditTreeView,
+    auditRefresh,
+    inventory.onDidChange(() => auditRefresh.request()),
+    currentTaskStore.onDidChange(() => auditRefresh.request()),
+    taskOperations.onDidChange((event) => auditRefresh.requestForOperation(event)),
+    auditTreeView.onDidChangeVisibility((event) => auditRefresh.setVisible(event.visible))
+  );
+  auditRefresh.setVisible(auditTreeView.visible);
+
   // --- End of view-provider registrations; the rest of activation (settings
   // migrations, startup recovery, and command registration) can now run
   // without risking the "no data provider" window above.
@@ -2102,6 +2127,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // taskOperations, so a running implementation/review/publish is
     // untouched.
     () => inventory.refresh()
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand("vs-code-ai-helper.refreshAudit", () => auditTreeProvider.refresh()),
+    vscode.workspace.registerTextDocumentContentProvider(
+      AUDIT_COMMIT_SCHEME_V1,
+      new AuditCommitContentProviderV1()
+    )
   );
   const expandAllCommand = vscode.commands.registerCommand(
     "vs-code-ai-helper.expandAllTasks",

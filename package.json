@@ -120,6 +120,12 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "vs-code-ai-helper.refreshAudit",
+        "title": "Refresh Audit",
+        "category": "Ensemble",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "vs-code-ai-helper.openSettings",
         "title": "Open Ensemble Settings",
         "category": "Ensemble",
@@ -607,6 +613,12 @@
           "contextualTitle": "Ensemble Status"
         },
         {
+          "id": "vs-code-ai-helper.auditView",
+          "name": "Audit",
+          "icon": "$(history)",
+          "contextualTitle": "Ensemble Audit"
+        },
+        {
           "id": "vs-code-ai-helper.chatView",
           "type": "webview",
           "name": "Chat With AI",
@@ -679,6 +691,11 @@
           "command": "vs-code-ai-helper.refreshTasksView",
           "when": "view == vs-code-ai-helper.tasksView",
           "group": "navigation@2"
+        },
+        {
+          "command": "vs-code-ai-helper.refreshAudit",
+          "when": "view == vs-code-ai-helper.auditView",
+          "group": "navigation@0"
         },
         {
           "command": "vs-code-ai-helper.openGeneralAssistant",

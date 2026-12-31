@@ -23,6 +23,7 @@ import { resetAutomationChainGuards, scheduleAutomationChain } from "../utils/au
 import { checkAndReviewPublishV1 } from "../commands/checkAndReviewPublish";
 import { ExtensionFolderRemovedErrorV1 } from "../utils/extensionResourcesV1";
 import { WorkflowDecisionStoreV1 } from "../state/workflowDecisionStoreV1";
+import { parseRoundLineCountV1 } from "../utils/roundLineCountV1";
 import { __extensionContextV1TestOnly } from "../utils/extensionContextV1";
 import { __chainModelReadinessProbeTestOnly } from "../utils/chainModelReadinessV1";
 import {
@@ -510,6 +511,13 @@ async function runFix(
   }
 }
 
+/** The block sits directly after the file list, with blank lines around it. */
+function assertLineCountBlock(runLog: string): void {
+  // The temporary workspace is not a git repository, so the count says why it has no numbers.
+  assert.match(runLog, /^Changed files: .*\n\nLines changed: not counted \(not a git repository\)\n\nFinal checks: /m);
+  assert.deepEqual(parseRoundLineCountV1(runLog), { counted: false, reason: "not a git repository" });
+}
+
 void describe("runLintingFixes — RC6 item 5 execution paths", () => {
   void it("cancels during the AI phase, names its edits, and skips post-cancel checks and follow-up", async () => {
     const ended: TaskOperationSnapshot[] = [];
@@ -853,6 +861,14 @@ void describe("runLintingFixes — RC6 item 5 execution paths", () => {
     assert.match(runLog, /Operation: lint-fix-operation/);
     assert.match(runLog, /Terminal outcome/);
     assert.match(runLog, /completed: lint fixes and required follow-up checks passed/);
+    assertLineCountBlock(runLog);
+  });
+
+  void it("writes the line-count block for a fix that called no model", async () => {
+    const result = await runFix("rc6-det-run-log", 'node -e "process.exit(0)"');
+    assert.equal(result.aiCalls, 0);
+    const runLogPath = path.join(result.taskFolderPath, "runs", "001-lint-fixes-publish.md");
+    assertLineCountBlock(fs.readFileSync(runLogPath, "utf8"));
   });
 
   void it("AI pass completed but checks still fail writes the failing-checks note and schedules nothing", async () => {

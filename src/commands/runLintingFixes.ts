@@ -140,6 +140,7 @@ import { describeNoUsableChecksResultV1, planPublishChecksFixV1 } from "../utils
 import { readTaskProgressStrictV1 } from "../services/taskProgressReaderV1";
 import { reconcileWatchdogPauseAgainstAdmissionV1 } from "../state/workAdmissionReconciliationV1";
 import type { decideAdmissionReleaseSafetyV1 } from "../state/recordedCliStopV1";
+import { beginRoundLineCountV1, formatRoundLineCountV1 } from "../utils/roundLineCountV1";
 
 /**
  * Accepted argument shapes for runLintingFixes.
@@ -1029,6 +1030,11 @@ export async function runLintingFixes(
         runLogOutcome = `${status}: ${message}`;
         op.settleAs(status, message);
       };
+      // Covers the automatic fixes and every model tried; written to the run file only.
+      const lineCountV1 = await beginRoundLineCountV1({
+        workspaceRoot: vscode.workspace.getWorkspaceFolder(taskFolderUri)?.uri.fsPath ?? fixScopeFolder,
+        taskFolderPath: taskFolderUri.fsPath,
+      });
       try {
       await vscode.window.withProgress(
         {
@@ -1850,6 +1856,9 @@ export async function runLintingFixes(
           "",
           `Outcome: ${runLogOutcome}`,
           `Changed files: ${changed.length > 0 ? changed.join(", ") : "none reported"}`,
+          "",
+          formatRoundLineCountV1(await lineCountV1.finish()),
+          "",
           finalChecksV1
             ? `Final checks: ${finalChecksV1.passed ? "passed" : "failed"}; ${finalChecksV1.failedChecks.length} failing checks.`
             : "Final checks: no final result was recorded.",

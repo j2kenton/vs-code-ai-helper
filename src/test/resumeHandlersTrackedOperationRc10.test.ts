@@ -17,6 +17,7 @@ import * as vscode from "vscode";
 import { resumeDraftInteractionV1 } from "../commands/draftTaskWithAI";
 import { resumeChatSendInteractionV1 } from "../commands/chatWithStage";
 import { resumeEditPreflightInteractionV1 } from "../commands/runEditActionV1";
+import { configureWorkflowPrivateStorageRootV1 } from "../services/workflowRuntimeServicesV1";
 import { IMPLEMENTATION_ACTION_KEY_V1 } from "../actions/rows/editPreflightRowsV1";
 import { CHAT_SEND_ACTION_KEY_V1 } from "../actions/rows/chatSendRowV1";
 import type { TaskInventory } from "../state/taskInventory";
@@ -251,7 +252,18 @@ void describe("resume handlers hold a running operation while the transport runs
     }
   });
 
-  void it("edit preflight (implementation)", async () => {
+  void it("edit preflight (implementation)", () => driveEditPreflight("edit-preflight-rc10", "cancelled"));
+
+  void it("edit preflight: the resumed round's run file has the line-count block after its file list", async () => {
+    configureWorkflowPrivateStorageRootV1(fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-resume-handlers-private-")));
+    const logs: string[] = [];
+    await driveEditPreflight("edit-preflight-line-count", "completed", logs);
+    const log = logs.find((content) => content.startsWith("# Resumed "));
+    assert.ok(log, "the resumed round must write a run file");
+    assert.match(log, /_no files changed_\n\nLines changed: not counted \(not a git repository\)\n/);
+  });
+
+  async function driveEditPreflight(taskName: string, outcomeKind: string, logs: string[] = []): Promise<void> {
     // `import * as vscode` is a getter-only namespace wrapper; patch the module itself.
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const v = require("vscode") as Record<string, unknown>;
@@ -273,12 +285,12 @@ void describe("resume handlers hold a running operation while the transport runs
     // ensureWorkflowWorkspaceRootV1 requires the root to be an open workspace folder.
     ws.workspaceFolders = [{ uri: vscode.Uri.file(TRANSPORT_ROOT), name: "root", index: 0 }];
 
-    const { folder, bindingId, inventory } = setupTask("edit-preflight-rc10", "impl");
+    const { folder, bindingId, inventory } = setupTask(taskName, "impl");
     initNotificationRouter({ addEntry: (): void => undefined } as never);
     let during: ReturnType<typeof taskOperations.getTaskOperations> = [];
     const outcome = {
-      kind: "cancelled",
-      code: "cancelled",
+      kind: outcomeKind,
+      code: outcomeKind,
       correlation: {
         taskBindingId: bindingId,
         chatDocumentId: "chat-doc",
@@ -306,7 +318,10 @@ void describe("resume handlers hold a running operation while the transport runs
         loadInteraction: () => Promise.resolve({ kind: "ok", record: FAKE_RECORD }),
         getRecord: () => Promise.resolve(undefined),
       })),
-      patch(runLogModule, "writeRunLog", () => Promise.resolve(undefined)),
+      patch(runLogModule, "writeRunLog", (_uri: unknown, _runner: unknown, _stage: unknown, content: string) => {
+        logs.push(content);
+        return Promise.resolve(vscode.Uri.file(path.join(folder, "runs", "001-copilot-lm-impl.md")));
+      }),
       patch(runnerRegistryModule, "resolveEffectiveProvider", () => ({ kind: "copilot" })),
       patch(runnerRegistryModule, "backupModelsForStage", () => []),
       patch(runnerRegistryModule, "checkImplementationAvailabilityForModel", () =>
@@ -345,5 +360,5 @@ void describe("resume handlers hold a running operation while the transport runs
       }
       ws.workspaceFolders = savedFolders;
     }
-  });
+  }
 });

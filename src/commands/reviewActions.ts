@@ -208,6 +208,7 @@ import { offerUndeliveredPromptEditsRevertInChatV1 } from "./undeliveredPromptEd
 import { sanitizeChangeSetV1 } from "../services/workflowPrivacyClassifierV1";
 import { syncOwedContinuationLedgerBestEffortV1 } from "../state/schedulingIntentV1";
 import { withRoundLeaseV1, markRoundLiveV1, clearRoundLiveV1 } from "../state/roundLeaseV1";
+import { formatRoundLineCountV1, withRoundLineCountV1 } from "../utils/roundLineCountV1";
 import {
   buildImplementationReportCorrectionPromptV1,
   isImplementationReportCorrectionEvidenceGroundedV1,
@@ -15530,11 +15531,12 @@ async function executeImplementationRun(
   // inline `try`/`finally` here) so this line never shadows the dispatch
   // `try` block just below, which `reviewActionsStageActivity.test.ts`
   // locates as the FIRST `try` after this function's start.
-  await closeRoundRowIfDispatchThrowsV1(
+  // The line count goes into the run file only: no ledger field, chat line or gate reads it.
+  const { lines: roundLineCount } = await closeRoundRowIfDispatchThrowsV1(
     folderUri,
     implRoundId,
     () =>
-      withRoundLeaseV1(implRoundId, () =>
+      withRoundLeaseV1(implRoundId, () => withRoundLineCountV1({ workspaceRoot: cwd, taskFolderPath: folderUri.fsPath }, () =>
         vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Window,
@@ -15690,7 +15692,7 @@ async function executeImplementationRun(
         linked.dispose();
       }
     }
-  )));
+  ))));
 
   if (!result) {
     await terminalizeRoundV1(
@@ -16238,7 +16240,7 @@ async function executeImplementationRun(
     result.filesChanged.length > 0
       ? result.filesChanged.map((f) => `- ${f}`).join("\n")
       : "_none recorded_"
-  }\n\n${result.cascadeNoteV1 ? `${backupUsedRunLogNoteV1(result.cascadeNoteV1, result.storedModelId)}\n\n` : ""}${result.summary ?? result.errorMessage ?? ""}${
+  }\n\n${formatRoundLineCountV1(roundLineCount)}\n\n${result.cascadeNoteV1 ? `${backupUsedRunLogNoteV1(result.cascadeNoteV1, result.storedModelId)}\n\n` : ""}${result.summary ?? result.errorMessage ?? ""}${
     // 1.19.8 report item 10, part 2: a failed CLI round keeps its exit code or signal and last output lines.
     result.status === "failed" && result.exitDiagnosticsV1 !== undefined
       ? `\n\n${formatCliExitDiagnosticsSectionV1(result.exitDiagnosticsV1)}`

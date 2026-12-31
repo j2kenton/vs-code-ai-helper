@@ -72,12 +72,20 @@ const GENERATED_FILE_RE_V1 = /\.(min\.[cm]?js|map)$|\.generated\.[a-z]+$/i;
  * other machine-maintained artifacts never reach the change set (see `computeReviewScopeGapV1`).
  */
 export function isProductionSourceFileV1(file: string): boolean {
+  return normalizeRelV1(file).length > 0 && changedFileKindV1(file) === "production";
+}
+
+export type ChangedFileKindV1 = "generated" | "test" | "docs" | "production";
+
+/** `generated` is checked first, so a committed `dist/**` test file is not counted as a test. */
+export function changedFileKindV1(file: string): ChangedFileKindV1 {
   const rel = normalizeRelV1(file);
-  if (rel.length === 0) return false;
-  if (TEST_PATH_RE_V1.test(rel) || ROOT_TEST_PATH_RE_V1.test(rel) || TEST_FILE_RE_V1.test(rel)) return false;
-  if (DOC_PATH_RE_V1.test(rel) || DOC_FILE_RE_V1.test(rel)) return false;
-  if (GENERATED_PATH_RE_V1.test(rel) || ROOT_GENERATED_PATH_RE_V1.test(rel) || GENERATED_FILE_RE_V1.test(rel)) return false;
-  return true;
+  if (GENERATED_PATH_RE_V1.test(rel) || ROOT_GENERATED_PATH_RE_V1.test(rel) || GENERATED_FILE_RE_V1.test(rel)) {
+    return "generated";
+  }
+  if (TEST_PATH_RE_V1.test(rel) || ROOT_TEST_PATH_RE_V1.test(rel) || TEST_FILE_RE_V1.test(rel)) return "test";
+  if (DOC_PATH_RE_V1.test(rel) || DOC_FILE_RE_V1.test(rel)) return "docs";
+  return "production";
 }
 
 /** The task's change set (ledger plus working tree, `.ensemble/` left out) against the review's scope. */

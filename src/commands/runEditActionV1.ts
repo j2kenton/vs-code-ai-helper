@@ -101,6 +101,7 @@ import type {
   ChatInteractionResumeResultV1,
 } from "../views/chatView";
 import type { InteractionRefV1 } from "../actions/actionConversationOrchestratorV1";
+import { formatRoundLineCountV1, withRoundLineCountV1 } from "../utils/roundLineCountV1";
 
 /** §7.5's host floor for request-local preflight/edit (workflow-inventories/lm-host-capability-v1.json). */
 export const EDIT_ACTION_HOST_FLOOR_V1 = "1.100.0";
@@ -2129,16 +2130,20 @@ export async function resumeEditPreflightInteractionV1(
     // is the authoritative one for admission-release purposes — see
     // continueSealedEditExecutionV1's dispatchProbe doc comment.
     const executionDispatchProbe: { coordinatorOutcome?: TaskActionOutcomeV1 } = {};
-    const execution = await continueSealedEditExecutionV1(
-      coordinator,
-      outcome.correlation.operationId,
-      {
-        taskBinding: { taskBindingId: ref.taskBindingId, chatDocumentId: ref.chatDocumentId },
-        taskStatus: effectiveTaskStatus,
-        taskStage: ownedTask.progress.currentStage,
-        cancellationToken,
-      },
-      executionDispatchProbe
+    const { result: execution, lines: resumedLineCount } = await withRoundLineCountV1(
+      { workspaceRoot: workspaceFolderUri.fsPath, taskFolderPath: taskFolderUri.fsPath },
+      () =>
+        continueSealedEditExecutionV1(
+          coordinator,
+          outcome.correlation.operationId,
+          {
+            taskBinding: { taskBindingId: ref.taskBindingId, chatDocumentId: ref.chatDocumentId },
+            taskStatus: effectiveTaskStatus,
+            taskStage: ownedTask.progress.currentStage,
+            cancellationToken,
+          },
+          executionDispatchProbe
+        )
     );
     if (executionDispatchProbe.coordinatorOutcome) {
       capturedResumeOutcomeV1 = executionDispatchProbe.coordinatorOutcome;
@@ -2148,6 +2153,7 @@ export async function resumeEditPreflightInteractionV1(
       ("changedPaths" in execution && execution.changedPaths.length > 0
         ? `Files changed:\n${execution.changedPaths.map((p) => `- ${p}`).join("\n")}`
         : "_no files changed_") +
+      `\n\n${formatRoundLineCountV1(resumedLineCount)}\n` +
       (resumedSealedReasoning !== undefined
         ? `\n\nThe model's own account of the round:\n\n${resumedSealedReasoning}`
         : "");

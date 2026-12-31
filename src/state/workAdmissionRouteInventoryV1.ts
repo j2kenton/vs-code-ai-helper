@@ -81,6 +81,7 @@ export const WORK_ADMISSION_ROUTE_INVENTORY_V1: Readonly<Record<string, WorkAdmi
   setTaskStage: { kind: "notWatchdogSusceptible", reason: "deterministic stage-pointer write; no provider dispatch" },
   setStageAsCurrent: { kind: "notWatchdogSusceptible", reason: "deterministic; no provider dispatch" },
   refreshTasksView: { kind: "notWatchdogSusceptible", reason: "UI refresh only" },
+  refreshAudit: { kind: "notWatchdogSusceptible", reason: "UI refresh only" },
   openSettings: { kind: "notWatchdogSusceptible", reason: "opens a settings UI panel; no provider dispatch" },
   openAiModels: { kind: "notWatchdogSusceptible", reason: "opens a settings UI panel; no provider dispatch" },
   chooseAutomationLevel: { kind: "notWatchdogSusceptible", reason: "writes five automation settings; no provider dispatch" },

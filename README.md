@@ -27,6 +27,8 @@ The task → plan → implementation → review → publish loop keeps human jud
 
 The Tasks view and status bar show the current task and stage. Every AI action has a manual counterpart, and task artifacts remain ordinary Markdown and JSON files that you can edit, inspect, or use with another tool.
 
+**See what changed:** the **Audit** view lists each task's rounds with their run files, changed files and reviews, the git commits that touch those files, and the task's other records. It only reads, and it says what isn't recorded. The lines added and removed, split into production code and tests, are counted from the working tree before and after each implementation, Apply Review and fix round and written to that round's run file.
+
 ### Optional: hands-off iteration
 
 Reviews score each stage out of 10, and Ensemble can drive the loop for you. **Fast Forward** repeatedly reviews and applies fixes until it reaches a target score, and **Auto Advance** moves a stage on once its review clears a threshold. Both are off by default and configurable in Ensemble's settings; because implementation and Fast Forward runs change real files, use them only under supervision.

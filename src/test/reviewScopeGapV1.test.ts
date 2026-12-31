@@ -5,6 +5,7 @@
 import * as assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  changedFileKindV1,
   computeReviewScopeGapV1,
   describeReviewedCountV1,
   describeTrackedScopeFallbackLineV1,
@@ -77,6 +78,28 @@ void describe("isProductionSourceFileV1", () => {
     ]) {
       assert.equal(isProductionSourceFileV1(file), false, file);
     }
+  });
+});
+
+void describe("changedFileKindV1", () => {
+  void it("sorts a changed file into generated, test, docs or production", () => {
+    const cases: [string, ReturnType<typeof changedFileKindV1>][] = [
+      ["src/utils/a.ts", "production"],
+      ["src/test/a.test.ts", "test"],
+      ["src/a.spec.tsx", "test"],
+      ["src/test/fixtures/audit/sample.md", "test"],
+      ["docs/guide.md", "docs"],
+      ["README.md", "docs"],
+      ["dist/extension.js", "generated"],
+      ["dist/utils/a.test.js", "generated"],
+      ["packages/core/out/test/a.test.js", "generated"],
+      ["src/a.generated.ts", "generated"],
+      ["./src\\test\\b.test.ts", "test"],
+    ];
+    for (const [file, kind] of cases) {
+      assert.equal(changedFileKindV1(file), kind, file);
+    }
+    assert.equal(isProductionSourceFileV1(""), false);
   });
 });
 
