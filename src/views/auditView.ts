@@ -416,8 +416,6 @@ function taskDetailNodesV1(audit: TaskAuditV1 | undefined, view: AuditTaskViewV1
   return groups.filter((node): node is AuditNodeV1 => node !== false);
 }
 
-type AuditExpansionV1 = "default" | "all" | "none";
-
 export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>, vscode.Disposable {
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<AuditNodeV1 | undefined>();
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
@@ -428,9 +426,10 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
   private hiddenStatuses: ReadonlySet<string>;
   /** Session-only, as in the other panes. */
   private searchQuery = "";
-  private expansion: AuditExpansionV1 = "default";
-  /** Tasks that are or were current. Each opened when it became current, and stays as the user left it. */
-  private readonly beenCurrent = new Set<string>();
+  private allExpanded = false;
+  /** Tasks opened because they became current, as in Tasks, and what makes each a new row then. */
+  private readonly openedAsCurrent = new Map<string, number>();
+  private lastCurrent: string | undefined;
   /** Rows the user opened or closed, by ID. VS Code forgets this for a row that a search or filter takes away. */
   private readonly toggled = new Map<string, boolean>();
   // VS Code remembers whether a row is open by its ID, so new IDs are what make it use the state given here.
@@ -441,7 +440,7 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
    */
   private searchCount = 0;
   private searchCollapsed = false;
-  /** Whether everything the search found is open, so there is nothing left to expand. */
+  /** Whether the search cut down, and so opened, every task it found: there is nothing left to expand. */
   private searchOpenedAll = false;
   private counts: { readonly matched: number; readonly total: number } | undefined;
   private loads = 0;
@@ -463,12 +462,13 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
   }
 
   isAllExpanded(): boolean {
-    return this.expansion === "all" || (this.searchQuery !== "" && this.searchOpenedAll);
+    return this.allExpanded || (this.searchQuery !== "" && this.searchOpenedAll);
   }
 
   /** Opens every task and its sections, or closes every task. A round's own files stay closed. */
   setAllExpanded(expanded: boolean): void {
-    this.expansion = expanded ? "all" : "none";
+    this.allExpanded = expanded;
+    this.openedAsCurrent.clear();
     this.searchCollapsed = !expanded;
     this.searchOpenedAll = false;
     this.toggled.clear();
@@ -555,18 +555,22 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
     );
     const tasks = all.filter((task) => !this.hiddenStatuses.has(statusOfV1(task)));
     const current = this.currentTask.get();
-    if (current !== undefined) this.beenCurrent.add(current);
+    if (current !== this.lastCurrent) {
+      this.lastCurrent = current;
+      if (current !== undefined && !this.isTaskOpen(current)) this.openedAsCurrent.set(current, load);
+    }
     const query = this.searchQuery;
     const words = searchableV1(query).split(/\s+/).filter((word) => word.length > 0);
-    const nodes = query
+    const found = query
       ? (await Promise.all(tasks.map((task) => this.searchedTaskNode(task, words)))).filter(
-          (found): found is AuditNodeV1 => found !== undefined
+          (result): result is { node: AuditNodeV1; isCut: boolean } => result !== undefined
         )
-      : tasks.map((task) => this.taskNode(task));
+      : [];
+    const nodes = query ? found.map((result) => result.node) : tasks.map((task) => this.taskNode(task));
     // A slower, older load must not put its count over a newer one's.
     if (load === this.loads) {
       this.counts = { matched: nodes.length, total: query ? tasks.length : all.length };
-      this.searchOpenedAll = query !== "" && nodes.length > 0 && nodes.every((found) => found.expanded === true);
+      this.searchOpenedAll = found.length > 0 && found.every((result) => result.isCut) && !this.searchCollapsed;
       this._onDidLoad.fire();
     }
     if (nodes.length > 0) return nodes;
@@ -596,19 +600,26 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
     this._onDidLoad.dispose();
   }
 
+  private taskRowId(canonicalId: string): string {
+    const opened = this.openedAsCurrent.get(canonicalId);
+    return `audit:${canonicalId}${opened === undefined ? "" : `:current${opened}`}${this.epoch > 0 ? `:${this.epoch}` : ""}`;
+  }
+
+  private isTaskOpen(canonicalId: string): boolean {
+    return (
+      this.toggled.get(this.taskRowId(canonicalId)) ?? (this.allExpanded || this.openedAsCurrent.has(canonicalId))
+    );
+  }
+
   private taskNode(
     task: TaskWithProgress,
     found?: { readonly audit: TaskAuditV1; readonly search: AuditTaskViewV1["search"] }
   ): AuditNodeV1 {
     const isCurrent = task.canonicalId === this.currentTask.get();
-    // The suffix makes a newly current task a new row, so it opens.
-    const beenCurrent = this.beenCurrent.has(task.canonicalId);
-    const id =
-      `audit:${task.canonicalId}${beenCurrent ? ":current" : ""}${this.epoch > 0 ? `:${this.epoch}` : ""}` +
-      (found ? `:found${this.searchCount}` : "");
+    const id = this.taskRowId(task.canonicalId) + (found ? `:found${this.searchCount}` : "");
     const view: AuditTaskViewV1 = {
       id,
-      sectionsOpen: this.expansion === "all" || found !== undefined,
+      sectionsOpen: this.allExpanded || found !== undefined,
       ...(found ? { search: found.search } : {}),
     };
     const description = joinV1(
@@ -621,9 +632,7 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
       description,
       tooltip: joinV1([task.progress.displayName, description, `Folder: ${task.folderName}`], "\n"),
       icon: isCurrent ? AUDIT_ICONS_V1.currentTask : AUDIT_ICONS_V1.task,
-      expanded: found
-        ? !this.searchCollapsed
-        : this.expansion === "all" || (this.expansion === "default" && beenCurrent),
+      expanded: found ? !this.searchCollapsed : this.isTaskOpen(task.canonicalId),
       // A task's details are read only when it is opened, unless the search has already read them.
       children: async () => taskDetailNodesV1(found ? found.audit : await this.readTask(task), view),
     };
@@ -633,15 +642,15 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
   private async searchedTaskNode(
     task: TaskWithProgress,
     words: readonly string[]
-  ): Promise<AuditNodeV1 | undefined> {
+  ): Promise<{ node: AuditNodeV1; isCut: boolean } | undefined> {
     const taskText = taskTextV1(task);
-    if (hasEveryWordV1(words, taskText)) return this.taskNode(task);
+    if (hasEveryWordV1(words, taskText)) return { node: this.taskNode(task), isCut: false };
     const audit = await this.readTask(task);
     if (!audit) return undefined;
     const search = { words, taskText };
     const rows = searchRowsV1(audit, { id: "", sectionsOpen: true, search });
     if (rows.rounds.length + rows.commits.commits.length + rows.otherRunFiles.length === 0) return undefined;
-    return this.taskNode(task, { audit, search });
+    return { node: this.taskNode(task, { audit, search }), isCut: true };
   }
 
   private async readTask(task: TaskWithProgress): Promise<TaskAuditV1 | undefined> {

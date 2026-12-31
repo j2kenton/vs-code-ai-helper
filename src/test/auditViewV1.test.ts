@@ -366,6 +366,23 @@ void describe("AuditTreeProviderV1 — Expand All and Collapse All", () => {
     assert.notEqual(after[0]!.id, before[0]!.id);
     assert.equal(after[0]!.expanded, true);
   });
+
+  void it("does the same after Collapse All, without touching a task that is already open", async () => {
+    const { tasks } = makeWorkspace();
+    let current = tasks[0]!.canonicalId;
+    const provider = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => current });
+    await provider.getChildren();
+    provider.setAllExpanded(false);
+    const closed = await provider.getChildren();
+    assert.deepEqual(open(closed), [false, false], "the current task closes too");
+    provider.notifyToggled(closed[0]!, true);
+    current = tasks[1]!.canonicalId;
+    const byHand = await provider.getChildren();
+    assert.equal(byHand[0]!.id, closed[0]!.id, "the same row, so what is open inside it stays");
+    assert.deepEqual(open(byHand), [true, false]);
+    current = tasks[0]!.canonicalId;
+    assert.deepEqual(open(await provider.getChildren()), [true, true]);
+  });
 });
 
 void describe("AuditTreeProviderV1 — search and status filter", () => {
@@ -452,6 +469,11 @@ void describe("AuditTreeProviderV1 — search and status filter", () => {
     provider.setSearchQuery("task_1");
     assert.deepEqual(await rows(), plain, "a task found by name is the same row, so VS Code keeps it as it was");
     assert.equal(provider.isAllExpanded(), false);
+    provider.notifyToggled((await provider.getChildren())[0]!, true);
+    provider.setSearchQuery("2026-12-02");
+    assert.deepEqual((await rows()).map((row) => row[1]), [true]);
+    assert.equal(provider.isAllExpanded(), false, "its sections can still be expanded");
+    provider.notifyToggled((await provider.getChildren())[0]!, false);
     provider.setSearchQuery("gone.ts");
     const found = await rows();
     assert.deepEqual(found.map((row) => row[1]), [true, true]);
