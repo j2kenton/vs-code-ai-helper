@@ -323,6 +323,8 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
   private expansion: AuditExpansionV1 = "default";
   /** Tasks that are or were current. Each opened when it became current, and stays as the user left it. */
   private readonly beenCurrent = new Set<string>();
+  /** Rows the user opened or closed, by ID. VS Code forgets this for a row that a search or filter takes away. */
+  private readonly toggled = new Map<string, boolean>();
   // VS Code remembers whether a row is open by its ID, so new IDs are what make it use the state given here.
   private epoch = 0;
   /**
@@ -361,8 +363,14 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
     this.expansion = expanded ? "all" : "none";
     this.searchCollapsed = !expanded;
     this.searchOpenedAll = false;
+    this.toggled.clear();
     this.epoch += 1;
     this.refresh();
+  }
+
+  /** Called when the user opens or closes a row. */
+  notifyToggled(node: AuditNodeV1, expanded: boolean): void {
+    if (node.id !== undefined) this.toggled.set(node.id, expanded);
   }
 
   getSearchQuery(): string {
@@ -416,7 +424,7 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
   getTreeItem(node: AuditNodeV1): vscode.TreeItem {
     const state = !node.children
       ? vscode.TreeItemCollapsibleState.None
-      : node.expanded
+      : ((node.id === undefined ? undefined : this.toggled.get(node.id)) ?? node.expanded)
         ? vscode.TreeItemCollapsibleState.Expanded
         : vscode.TreeItemCollapsibleState.Collapsed;
     const item = new vscode.TreeItem(node.label, state);
