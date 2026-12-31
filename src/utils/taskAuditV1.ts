@@ -31,7 +31,6 @@ export const AUDIT_COMPLETION_GRACE_MS_V1 = 10 * 60 * 1000;
 export const AUDIT_MAX_COMMITS_V1 = 100;
 export const AUDIT_MAX_RUN_FILE_BYTES_V1 = 2 * 1024 * 1024;
 export const AUDIT_MAX_COMMIT_PAGE_BYTES_V1 = 1024 * 1024;
-export const AUDIT_COMMITS_LABEL_V1 = "Commits that touch this task's files";
 export const AUDIT_COMMITS_TOOLTIP_V1 =
   "Worked out from git on the current branch. Another task's commit can appear if it touched the same files, " +
   "and commits more than ten minutes after completion aren't listed.";

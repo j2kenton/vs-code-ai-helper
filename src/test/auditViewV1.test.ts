@@ -128,11 +128,15 @@ void describe("AuditTreeProviderV1", () => {
         ["2026-12-01_task_1", true],
       ]
     );
-    assert.match(roots[1]!.description!, /^current/);
+    assert.deepEqual(
+      roots.map((node) => node.description),
+      ["Active", "current · Active"]
+    );
+    assert.equal(roots[1]!.tooltip, "Folder: 2026-12-01_task_1");
     const groups = await provider.getChildren(roots[0]);
     assert.deepEqual(
       groups.map((node) => node.label),
-      ["Rounds", "Commits that touch this task's files", "Records", "Other run files"]
+      ["1 round, 1 commit", "Rounds", "Commits", "Raw files"]
     );
 
     const empty = new AuditTreeProviderV1({ getTasks: () => [] }, { get: () => undefined });
@@ -151,9 +155,10 @@ void describe("AuditTreeProviderV1", () => {
     assert.deepEqual(snapshot(taskFolder), beforeRead);
 
     const find = (label: string): AuditNodeV1 => nodes.find((node) => node.label === label)!;
-    // The stage leads the row's description, so rounds of one kind can be told apart.
-    assert.match(find("Apply Review: completed").description!, /^Implementation · /);
-    assert.equal(target(find("001-claude-cli-impl.md")), path.join(taskFolder, "runs", "001-claude-cli-impl.md"));
+    assert.match(find("Apply Review").description!, /^2 files changed · 2026-12-0\d \d\d:\d\d$/);
+    assert.equal(find("Stage").description, "Implementation");
+    assert.equal(find("Full record of this round").description, "001-claude-cli-impl.md");
+    assert.equal(target(find("Full record of this round")), path.join(taskFolder, "runs", "001-claude-cli-impl.md"));
     assert.equal(target(find("src/a.ts")), path.join(workspace, "src", "a.ts"));
     assert.equal(find("src/gone.ts").command, undefined);
     assert.equal(find("src/gone.ts").description, "no longer exists");
@@ -165,6 +170,67 @@ void describe("AuditTreeProviderV1", () => {
     assert.equal(commit.command?.command, "vscode.open");
     assert.match((commit.command.arguments![0] as vscode.Uri).query, new RegExp(sha));
     assert.match(commit.tooltip!, new RegExp(`git show ${sha}`));
+  });
+});
+
+void describe("AuditTreeProviderV1 — plain rows", () => {
+  void it("says how each round turned out, and keeps the other details inside it and in its tooltip", async () => {
+    const { tasks } = makeWorkspace();
+    const task = tasks[0]!;
+    const at = (hour: number, minute = 0): string => new Date(2026, 11, 1, hour, minute).toISOString();
+    const review = (roundId: string, hour: number, state: string, outcome: object): object => ({
+      roundId,
+      attemptIds: [],
+      stage: "impl-high-review",
+      mode: "review",
+      state,
+      startedAt: at(hour),
+      endedAt: at(hour, 7),
+      outcome,
+    });
+    (task.progress as { roundLedger: unknown[] }).roundLedger.push(
+      review("first", 9, "completed", { score: 6, reviewerBlockers: 1, mechanicalBlockers: 1 }),
+      review("second", 11, "completed", { score: 9, reviewerBlockers: 0 }),
+      review("third", 12, "cancelled", {})
+    );
+    fs.writeFileSync(
+      path.join(task.taskFolderPath, "runs", "002-codex-cli-impl-high-review.md"),
+      "# Review Run\n\nRound ID: second\nProvider: Codex (some-model)\n"
+    );
+    const provider = new AuditTreeProviderV1({ getTasks: () => [task] }, { get: () => undefined });
+    const [root] = await provider.getChildren();
+    assert.equal(root!.description, "Active · last review 9/10", "known without reading the task's files");
+    const [summary, rounds] = await provider.getChildren(root);
+    assert.equal(summary!.label, "4 rounds, last review 9/10, 1 commit");
+    const rows = (await provider.getChildren(rounds)).filter((node) => node.label !== "Apply Review");
+    assert.deepEqual(
+      rows.map((node) => [node.label, node.description]),
+      [
+        ["High-Level Code Review: cancelled", "2026-12-01 12:00"],
+        ["High-Level Code Review: 9/10", "no blockers · 2026-12-01 11:00"],
+        ["High-Level Code Review: 6/10", "2 blockers · 2026-12-01 09:00"],
+      ]
+    );
+    const inside = await provider.getChildren(rows[1]);
+    assert.deepEqual(
+      inside.map((node) => [node.label, node.description]),
+      [
+        ["Model", "Codex (some-model)"],
+        ["Time taken", "7 min"],
+        ["Full record of this round", "002-codex-cli-impl-high-review.md"],
+      ]
+    );
+    assert.match(rows[1]!.tooltip!, /Model: Codex \(some-model\)\nTime taken: 7 min/);
+  });
+
+  void it("keeps run files that belong to no round under Raw files", async () => {
+    const { tasks } = makeWorkspace();
+    fs.writeFileSync(path.join(tasks[0]!.taskFolderPath, "runs", "notes.txt"), "x");
+    const provider = new AuditTreeProviderV1({ getTasks: () => tasks.slice(0, 1) }, { get: () => undefined });
+    const sections = await provider.getChildren((await provider.getChildren())[0]);
+    const raw = await provider.getChildren(sections.find((node) => node.label === "Raw files"));
+    const other = await provider.getChildren(raw.find((node) => node.label === "Other run files"));
+    assert.equal(target(other[0]!), path.join(tasks[0]!.taskFolderPath, "runs", "notes.txt"));
   });
 });
 
@@ -183,8 +249,8 @@ void describe("AuditTreeProviderV1 — Expand All and Collapse All", () => {
     const expanded = await provider.getChildren();
     assert.deepEqual(open(expanded), [true, true]);
     const sections = await provider.getChildren(expanded[0]);
-    assert.deepEqual(open(sections), [true, true, true, true]);
-    assert.deepEqual(open(await provider.getChildren(sections[0])), [false], "a round's own files stay closed");
+    assert.deepEqual(open(sections), [false, true, true, true], "the first row is the summary");
+    assert.deepEqual(open(await provider.getChildren(sections[1])), [false], "a round's own files stay closed");
     // VS Code keeps a row's open state by its ID.
     assert.notEqual(expanded[0]!.id, before[0]!.id);
     assert.deepEqual((await provider.getChildren()).map((node) => node.id), expanded.map((node) => node.id));
@@ -235,7 +301,7 @@ void describe("AuditTreeProviderV1 — search and status filter", () => {
     const byCommit = await provider.getChildren();
     assert.equal(byCommit.length, 2);
     const commitSections = await provider.getChildren(byCommit[0]);
-    assert.deepEqual(labels(commitSections), ["Commits that touch this task's files"]);
+    assert.deepEqual(labels(commitSections), ["Commits"]);
     assert.deepEqual(labels(await provider.getChildren(commitSections[0])), ["add a"]);
     assert.equal(saved.size, 0, "a search is never saved");
   });
@@ -247,10 +313,12 @@ void describe("AuditTreeProviderV1 — search and status filter", () => {
       const sections = await provider.getChildren((await provider.getChildren())[0]);
       return provider.getChildren(sections.find((node) => node.label === "Rounds"));
     };
-    assert.deepEqual((await rounds("gone.ts")).map((node) => [node.label, node.expanded]), [["Apply Review: completed", true]]);
+    assert.deepEqual((await rounds("gone.ts")).map((node) => [node.label, node.expanded]), [["Apply Review", true]]);
     assert.deepEqual((await rounds("completed apply")).map((node) => [node.label, node.expanded]), [
-      ["Apply Review: completed", undefined],
+      ["Apply Review", undefined],
     ]);
+    // What the row no longer shows can still be searched for.
+    assert.deepEqual((await rounds("stage: implementation")).map((node) => node.label), ["Apply Review"]);
     // The words can be split between the task's name and the round.
     assert.equal((await rounds("2026-12-02 gone.ts")).length, 1);
     assert.equal((await provider.getChildren()).length, 1);
