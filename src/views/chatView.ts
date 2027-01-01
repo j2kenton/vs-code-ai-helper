@@ -4591,7 +4591,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           type: "renderFailed",
           target: this.target,
           syncNotice,
-          label: this.target && this.target.kind !== "global" ? this.target.taskName ?? "Chat" : "Chat",
+          label:
+            this.target && this.target.kind !== "global" && this.target.taskName !== undefined
+              ? notificationTaskDisplayNameV1(this.target.taskName, this.target.taskFolderPath)
+              : "Chat",
           errorMessage: message,
           unpaintedMessage: `This conversation could not be shown. (${reason}) Check the Notifications view for details.`,
         });

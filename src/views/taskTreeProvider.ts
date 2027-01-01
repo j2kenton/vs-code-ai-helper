@@ -31,6 +31,7 @@ import {
   readCompletedRoundFallbackReasonFromRunLogV1,
 } from "../utils/completedRoundAttributionV1";
 import { effectiveReviewProgressV1, readDisplayPlanChecklistProgressV1 } from "../utils/effectiveReviewProgress";
+import { notificationTaskDisplayNameV1 } from "../utils/notificationTaskContextV1";
 import {
   computeReviewFreshness,
   NO_REVIEW_SCORE_LABEL_V1,
@@ -561,7 +562,7 @@ export class TaskNode extends vscode.TreeItem {
     // disclosure arrow.
     const isCreating = task.progress.status === "creating";
     super(
-      task.progress.displayName ?? task.folderName,
+      notificationTaskDisplayNameV1(task.progress.displayName, task.folderName),
       isCreating
         ? vscode.TreeItemCollapsibleState.None
         : expanded

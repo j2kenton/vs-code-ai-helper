@@ -124,8 +124,8 @@ void describe("AuditTreeProviderV1", () => {
     assert.deepEqual(
       roots.map((node) => [node.label, node.expanded]),
       [
-        ["2026-12-02_task_1", false],
-        ["2026-12-01_task_1", true],
+        ["Task 1 (2026-12-02)", false],
+        ["Task 1 (2026-12-01)", true],
       ]
     );
     assert.deepEqual(
@@ -295,7 +295,7 @@ void describe("AuditTreeProviderV1 — plain rows", () => {
     (tasks[1]!.progress as { status: string }).status = "paused";
     const provider = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => undefined });
     provider.setSearchQuery("paused");
-    assert.deepEqual((await provider.getChildren()).map((node) => node.label), ["2026-12-02_task_1"]);
+    assert.deepEqual((await provider.getChildren()).map((node) => node.label), ["Task 1 (2026-12-02)"]);
     provider.setSearchQuery("completed");
     assert.match((await provider.getChildren())[0]!.label, /^Nothing matches/);
   });
@@ -428,7 +428,7 @@ void describe("AuditTreeProviderV1 — search and status filter", () => {
     assert.equal(provider.getBanner(), "Search: 'NOTES-only'…");
     const found = await provider.getChildren();
     assert.equal(loads, 1);
-    assert.deepEqual(labels(found), ["2026-12-02_task_1"]);
+    assert.deepEqual(labels(found), ["Task 1 (2026-12-02)"]);
     assert.equal(found[0]!.expanded, true);
     assert.equal(provider.getBanner(), "Search: 'NOTES-only' — 1 of 2 tasks");
     const sections = await provider.getChildren(found[0]);
@@ -465,7 +465,7 @@ void describe("AuditTreeProviderV1 — search and status filter", () => {
     const { provider } = make();
     provider.setSearchQuery("task_1 2026-12-01");
     const found = await provider.getChildren();
-    assert.deepEqual(found.map((node) => [node.label, node.expanded]), [["2026-12-01_task_1", false]]);
+    assert.deepEqual(found.map((node) => [node.label, node.expanded]), [["Task 1 (2026-12-01)", false]]);
     assert.equal((await provider.getChildren(found[0])).length, 4);
 
     provider.setSearchQuery("no such thing");
@@ -549,13 +549,13 @@ void describe("AuditTreeProviderV1 — search and status filter", () => {
       );
     queue(["completed", "archived"]);
     await provider.chooseStatusFilter();
-    assert.deepEqual(labels(await provider.getChildren()), ["2026-12-02_task_1"]);
+    assert.deepEqual(labels(await provider.getChildren()), ["Task 1 (2026-12-02)"]);
     assert.equal(provider.getBanner(), "Showing: Completed, Archived — 1 of 2 tasks");
     assert.deepEqual(saved.get(AUDIT_HIDDEN_STATUSES_KEY_V1), ["creating", "active", "paused"]);
 
     const memento = { get: (key: string) => saved.get(key), update: () => Promise.resolve() } as unknown as vscode.Memento;
     const reopened = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => undefined }, memento);
-    assert.deepEqual(labels(await reopened.getChildren()), ["2026-12-02_task_1"]);
+    assert.deepEqual(labels(await reopened.getChildren()), ["Task 1 (2026-12-02)"]);
 
     provider.setSearchQuery("gone.ts");
     await provider.getChildren();

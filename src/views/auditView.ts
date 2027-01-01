@@ -22,6 +22,7 @@ import {
   TaskAuditV1,
 } from "../utils/taskAuditV1";
 import { PaneFilterV1, toggledChoicesV1 } from "./paneFilterMenuV1";
+import { notificationTaskDisplayNameV1 } from "../utils/notificationTaskContextV1";
 import { MAX_ROUND_LEDGER_ENTRIES, STAGE_DISPLAY_NAMES, TASK_STATUSES, TaskStage } from "../types/taskProgress";
 
 export const AUDIT_VIEW_ID = "vs-code-ai-helper.auditView";
@@ -709,7 +710,7 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
     );
     return {
       id,
-      label: task.progress.displayName ?? task.folderName,
+      label: notificationTaskDisplayNameV1(task.progress.displayName, task.folderName),
       description,
       tooltip: joinV1([task.progress.displayName, description, `Folder: ${task.folderName}`], "\n"),
       icon: isCurrent ? AUDIT_ICONS_V1.currentTask : AUDIT_ICONS_V1.task,

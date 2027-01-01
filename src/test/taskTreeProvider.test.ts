@@ -3,12 +3,13 @@ import { getPlanRevisionV1, normalizeChecklistItemTextV1 } from "../utils/implem
 import { setPendingUserInputReaderForTestV1 } from "../utils/pendingUserInputV1";
 import { classifyPendingUserInputV1 } from "../utils/taskWatchdogV1";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import * as vscode from "vscode";
 import { buildImplementationTypeCheckFailedDecisionInputV1 } from "../utils/implementationTypeCheckHandOffV1";
 import { NEXT_REVIEW_FROM_IMPLEMENTATION_V1 } from "../utils/reviewReadiness";
-import { describeOwedContinuationRowIndicatorV1, firstActiveInDisplayOrder, getStageNodeContextValue, orderTasksForDisplay, StageNode, TaskNode, TaskTreeProvider, tryReadReadiness } from "../views/taskTreeProvider";
+import { describeOwedContinuationRowIndicatorV1, describeReviewStageScoreV1, firstActiveInDisplayOrder, getStageNodeContextValue, orderTasksForDisplay, StageNode, TaskNode, TaskTreeProvider, tryReadReadiness } from "../views/taskTreeProvider";
 import type { IncompleteTask } from "../types/incompleteTask";
 import { buildTaskContextValue, buildStageContextValue, CREATION_RECOVERY_CONTEXT_V1 } from "../utils/contextTokens";
 import {
@@ -1580,6 +1581,23 @@ void describe("StageNode — running review row shows the previous score", () =>
       assert.strictEqual(node.description, "running");
     } finally {
       taskOperations.end(handle);
+    }
+  });
+
+  void it('says the same in the status bar and the chat header', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "running-review-"));
+    const task = { folderUri: vscode.Uri.file(folder) };
+    const describeScore = () =>
+      describeReviewStageScoreV1(folder, "impl-high-review", task.folderUri, () => Promise.resolve(undefined));
+    fs.writeFileSync(path.join(folder, "impl-high-review.md"), "no score in here");
+    assert.strictEqual(await describeScore(), "no score");
+    const handle = beginStageOp(task, "impl-high-review");
+    assert.ok(handle);
+    try {
+      assert.strictEqual(await describeScore(), "running...");
+    } finally {
+      taskOperations.end(handle);
+      fs.rmSync(folder, { recursive: true, force: true });
     }
   });
 

@@ -4290,6 +4290,14 @@ void describe("Chat With AI — review stage score in the header (A3 Part 3 / St
         /stage chat — no score$/,
         `expected the header label to end with "no score", got "${label}"`
       );
+
+      await provider.open({
+        canonicalId: folder,
+        taskFolderPath: folder,
+        stage: "impl-high-review",
+        taskName: "2026-12-27_task_2",
+      });
+      await waitForState(fake, (state) => String(state.label).includes('"Task 2 (2026-12-27)"'));
     } finally {
       realFs.restore();
       notify.restore();
