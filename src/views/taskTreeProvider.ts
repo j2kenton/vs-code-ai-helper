@@ -1146,9 +1146,10 @@ export class StageNode extends vscode.TreeItem {
       // explains why. Once the artifact is written, taskOperations' change
       // event refreshes the tree and this node is rebuilt with the real
       // "vscode.open" command above.
+      const taskName = notificationTaskDisplayNameV1(task.progress.displayName, task.folderName);
       const notReadyMessage = isRunning
-        ? `${artifactName} is still being generated for "${task.folderName}" — click the stage again once the review finishes to open it.`
-        : `${artifactName} has not been created yet for this stage of "${task.folderName}".`;
+        ? `${artifactName} is still being generated for "${taskName}" — click the stage again once the review finishes to open it.`
+        : `${artifactName} has not been created yet for this stage of "${taskName}".`;
       this.command = {
         command: "vs-code-ai-helper.stageArtifactNotReady",
         title: "Artifact Not Ready",
@@ -1328,7 +1329,7 @@ export function getStageNodeContextValue(
 /**
  * Search match for the Tasks pane: case-insensitive, and every
  * whitespace-separated word of `query` must appear somewhere across the
- * task's display name, folder name and current stage's display name. An
+ * task's name as shown, folder name and current stage's display name. An
  * empty (or all-whitespace) query matches everything. Exported for direct
  * unit testing.
  */
@@ -1338,7 +1339,7 @@ export function taskMatchesSearchV1(task: IncompleteTask, query: string): boolea
     return true;
   }
   const haystack = [
-    task.progress.displayName,
+    notificationTaskDisplayNameV1(task.progress.displayName, task.folderName),
     task.folderName,
     STAGE_DISPLAY_NAMES[task.progress.currentStage],
   ]

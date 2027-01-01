@@ -61,6 +61,14 @@ void describe("taskMatchesSearchV1", () => {
     assert.equal(taskMatchesSearchV1(t, "login payments"), false);
   });
 
+  void it("finds a task that was never named by its name as shown and by its folder id", () => {
+    const t = task("2026-09-20_task_3");
+    assert.equal(new TaskNode(t, false).label, "Task 3 (2026-09-20)");
+    assert.equal(taskMatchesSearchV1(t, "Task 3 (2026-09-20)"), true);
+    assert.equal(taskMatchesSearchV1(t, "2026-09-20_task_3"), true);
+    assert.equal(taskMatchesSearchV1(t, "Task 4 (2026-09-20)"), false);
+  });
+
   void it("treats an empty or whitespace-only query as matching everything", () => {
     assert.equal(taskMatchesSearchV1(task("a"), ""), true);
     assert.equal(taskMatchesSearchV1(task("a"), "   "), true);

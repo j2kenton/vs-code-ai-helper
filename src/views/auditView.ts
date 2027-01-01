@@ -351,9 +351,16 @@ interface AuditTaskViewV1 {
   readonly search?: { readonly words: readonly string[]; readonly taskText: string };
 }
 
-/** The status too, because the row shows it. */
+/** The name as the row shows it, the folder id, and the status, because the row shows that too. */
 const taskTextV1 = (task: TaskWithProgress): string =>
-  joinV1([task.progress.displayName, task.folderName, statusLabelV1(statusOfV1(task))], "\n");
+  joinV1(
+    [
+      notificationTaskDisplayNameV1(task.progress.displayName, task.folderName),
+      task.folderName,
+      statusLabelV1(statusOfV1(task)),
+    ],
+    "\n"
+  );
 
 /** The parts of a task a search looks through; a round found only by what is inside it is opened. */
 function searchRowsV1(

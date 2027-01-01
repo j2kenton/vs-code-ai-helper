@@ -353,6 +353,15 @@ void describe("AuditTreeProviderV1 — Expand All and Collapse All", () => {
     assert.notEqual(collapsed[0]!.id, expanded[0]!.id);
   });
 
+  void it("finds a task that was never named by its name as shown and by its folder id", async () => {
+    const { tasks } = makeWorkspace();
+    const provider = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => undefined });
+    for (const query of ["Task 1 (2026-12-01)", "2026-12-01_task_1"]) {
+      provider.setSearchQuery(query);
+      assert.deepEqual((await provider.getChildren()).map((node) => node.label), ["Task 1 (2026-12-01)"]);
+    }
+  });
+
   void it("keeps what the user opened or closed through a search, until Expand All or Collapse All", async () => {
     const { tasks } = makeWorkspace();
     const provider = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => undefined });
