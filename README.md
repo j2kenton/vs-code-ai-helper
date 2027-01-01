@@ -41,7 +41,7 @@ Reviews score each stage out of 10, and Ensemble can drive the loop for you. **F
 
 ![Two rounds of a plan review side by side: 7/10 with two blockers, then 9/10 with none](images/screenshots/screenshot-3.png)
 
-![The Publish stage, with every earlier stage ticked and its review score beside it, and a publish review of 10/10](images/screenshots/screenshot-4.png)
+![The Publish stage: every earlier stage ticked, scores beside the four reviews, and a publish review of 10/10](images/screenshots/screenshot-4.png)
 
 ## Quick start
 
