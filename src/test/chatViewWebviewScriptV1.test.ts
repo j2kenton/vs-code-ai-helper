@@ -20,6 +20,7 @@ import * as vm from "node:vm";
 import { describe, it } from "node:test";
 import { ChatViewProvider } from "../views/chatView";
 import { chatPaneFilterPayloadV1, normalizeChatRowFilterV1 } from "../views/chatPaneFilterV1";
+import { parseChatMarkdownV1 } from "../utils/chatMarkdownV1";
 
 /** The provider builds its HTML privately; this is the one place that needs it. */
 function panelHtml(): string {
@@ -1574,5 +1575,72 @@ void describe("the chat panel's stage arrows", () => {
     const bar = panel.byId("stage-nav");
     assert.equal(bar.children.length, 0);
     assert.equal(bar.style.display, "none");
+  });
+});
+
+void describe("the chat panel's message names and formatting", () => {
+  const reply = (text: string): Record<string, unknown> => ({
+    role: "assistant",
+    text,
+    atLabel: "10:02",
+    blocks: parseChatMarkdownV1(text),
+  });
+  const tags = (root: FakeElement): string[] => root.children.flatMap((child) => [child.tagName, ...tags(child)]);
+
+  void it("names each side and shows the owner's message exactly as typed", () => {
+    const panel = runPanel();
+    panel.post(stateMessage({ entries: [{ role: "user", text: "is **this** ok?", atLabel: "10:00" }, reply("Yes.")] }));
+    const messages = panel.byId("messages");
+    assert.deepEqual(findByClass(messages, "msg-name").map((name) => name.textContent), ["You", "Ensemble"]);
+    assert.equal(findByClass(messages, "msg-user")[0]!.textContent, "is **this** ok?");
+    assert.doesNotMatch(messages.text(), /\[(?:user|assistant)\]/);
+  });
+
+  void it("leaves the name to the card's header when a message is a card", () => {
+    const panel = runPanel();
+    const card = { cardId: "question:q1", kind: "question", title: "Question: Which?", state: "open", outcome: "needs your answer", expanded: true };
+    panel.post(stateMessage({ entries: [{ ...reply("Which?"), role: "question", id: "q1", awaitingAnswer: true, card }] }));
+    assert.equal(findByClass(panel.byId("messages"), "msg-name").length, 0);
+  });
+
+  void it("builds the formatting from its own tags and keeps every word as text", () => {
+    const panel = runPanel();
+    panel.post(
+      stateMessage({
+        entries: [
+          reply("# Title\n\n**Bold** and `code`\n\n3. three\n4. four\n\n```\nlet a = 1;\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |"),
+          reply('<img src=x onerror=alert(1)> [go](command:evil) ![p](https://evil.example/p.png)\n\n```\n<script>alert(1)</script>\n```'),
+        ],
+      })
+    );
+    const [rich, hostile] = findByClass(panel.byId("messages"), "msg-agent");
+    assert.deepEqual(
+      tags(rich!).filter((tag) => tag !== "#TEXT"),
+      ["H3", "P", "STRONG", "CODE", "OL", "LI", "P", "LI", "P", "PRE", "CODE", "DIV", "TABLE", "TR", "TH", "TH", "TR", "TD", "TD"]
+    );
+    assert.deepEqual(rich!.children[2]!.children.map((item) => Number(item.value)), [3, 4], "a list keeps its own numbers");
+    assert.deepEqual(tags(hostile!).filter((tag) => tag !== "#TEXT"), ["P", "PRE", "CODE"]);
+    assert.match(hostile!.text(), /<img src=x onerror=alert\(1\)> go \(command:evil\) p \(https:\/\/evil\.example\/p\.png\)/);
+    assert.match(hostile!.text(), /<script>alert\(1\)<\/script>/);
+  });
+
+  void it("copies the message as the AI wrote it", () => {
+    const panel = runPanel();
+    panel.post(stateMessage({ entries: [reply("**Bold**\n- a")] }));
+    findByClass(panel.byId("messages"), "msg-copy")[0]!.listeners.get("click")![0]!({});
+    assert.deepEqual(panel.clipboardWrites, ["**Bold**\n- a"]);
+  });
+
+  void it("searches the words of a message, not the name above it", () => {
+    const panel = runPanel();
+    const filter = (query: string): unknown => chatPaneFilterPayloadV1(query, normalizeChatRowFilterV1(undefined));
+    const entries = [{ role: "user", text: "please add it", atLabel: "10:00" }, reply("Added **both** to the plan")];
+    const shown = (query: string): boolean[] => {
+      panel.post(stateMessage({ entries, paneFilter: filter(query) }));
+      return panel.byId("messages").children.map((row) => row.hidden !== true);
+    };
+    assert.deepEqual(shown("you"), [false, false]);
+    assert.deepEqual(shown("ensemble"), [false, false]);
+    assert.deepEqual(shown("both plan"), [false, true]);
   });
 });

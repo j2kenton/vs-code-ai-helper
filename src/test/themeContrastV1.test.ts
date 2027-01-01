@@ -137,7 +137,7 @@ void describe("chat webview — info/disabled text contrast tokens", () => {
 
   void it("keeps body copy on the primary colour", () => {
     const html = chatHtml();
-    for (const selector of ["body", "#context", "#messages p.msg-user", "#messages p.msg-agent", "#empty-notice", ".msg-copy:hover"]) {
+    for (const selector of ["body", "#context", "#messages .msg-user", "#messages .msg-agent", "#empty-notice", ".msg-copy:hover"]) {
       assert.match(ruleBody(html, selector), /color:\s*var\(--ensemble-primary-foreground\)/, selector);
     }
   });
