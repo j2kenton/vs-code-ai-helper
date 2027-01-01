@@ -291,6 +291,41 @@ void describe("AI Models view — provider sign-in / usage button gating (ensemb
     assert.ok(!html.includes("Check usage"), "usage button must stay hidden");
   });
 
+  void it("gives the sign-in button one word, and its full name and provider to the tooltip and the screen reader", async () => {
+    const session = runWebviewSession(extractWebviewScript());
+    await session.deliver(
+      initMessage({
+        providers: [
+          { ...CLAUDE_PROVIDER, signInLabel: "Sign in / Switch account", signInGuidance: "Runs /login." },
+          { ...CLAUDE_PROVIDER, id: "opencode-zen", label: "OpenCode Zen", signInLabel: "Connect OpenCode Zen" },
+        ],
+        showProviderSignInButtons: true,
+      })
+    );
+    const html = session.byId("provider-selection").innerHTML;
+    assert.match(html, /title="Sign in \/ Switch account\. Runs \/login\." aria-label="Sign in \/ Switch account: [^"]+">Sign in<\/button>/);
+    assert.match(html, /aria-label="Connect OpenCode Zen: OpenCode Zen">Connect<\/button>/);
+  });
+
+  void it("ties a provider's note to its checkbox, and shows it as the name's tooltip", async () => {
+    const session = runWebviewSession(extractWebviewScript());
+    const discoveryNote = 'Built-in list: "claude" was not found.';
+    await session.deliver(
+      initMessage({
+        providers: [
+          { ...CLAUDE_PROVIDER, discoveryNote },
+          { ...CLAUDE_PROVIDER, id: "copilot", label: "GitHub Copilot" },
+        ],
+      })
+    );
+    const html = session.byId("provider-selection").innerHTML;
+    const escaped = "Built-in list: &quot;claude&quot; was not found.";
+    assert.ok(html.includes(`<label title="${escaped}"><input type="checkbox" data-provider="claude-cli"`));
+    assert.match(html, /data-provider="claude-cli" [^>]*aria-describedby="provider-note-claude-cli"/);
+    assert.ok(html.includes(`id="provider-note-claude-cli" role="status">${escaped}</div>`));
+    assert.doesNotMatch(html, /data-provider="copilot" [^>]*aria-describedby/);
+  });
+
   void it("renders only the usage button when only that flag is on", async () => {
     const session = runWebviewSession(extractWebviewScript());
     await session.deliver(

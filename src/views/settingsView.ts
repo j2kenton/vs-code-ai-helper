@@ -976,15 +976,48 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             display: block;
             margin: var(--ensemble-space-3) 0;
           }
+          #provider-selection fieldset {
+            margin: 0;
+            padding: 0 var(--ensemble-space-3) var(--ensemble-space-3);
+            border: var(--ensemble-border-width) solid var(--vscode-widget-border, var(--vscode-contrastBorder, var(--vscode-foreground)));
+            border-radius: var(--ensemble-radius);
+          }
+          #provider-selection legend {
+            padding: 0 var(--ensemble-space-1);
+            font-weight: bold;
+          }
+          /* One line per provider: the checkbox and name on the left, its buttons in a column on the right. A long
+             name wraps beside its buttons, and the buttons move below it only where there is no room beside it.
+             Every line is at least 24px high, so neighbouring targets meet WCAG 2.5.8. */
           .provider-row {
             display: flex;
-            align-items: center;
-            gap: var(--ensemble-space-2);
             flex-wrap: wrap;
-            margin: var(--ensemble-space-1) 0;
+            align-items: center;
+            gap: 0 var(--ensemble-space-1);
+          }
+          .provider-row label {
+            flex: 1 0 100px;
+            display: flex;
+            align-items: center;
+            gap: var(--ensemble-space-1);
+            min-height: 24px;
+          }
+          .provider-row input {
+            flex: none;
+            margin: 0 var(--ensemble-space-half) 0 0;
+          }
+          .provider-row button {
+            flex: none;
+            justify-content: center;
+            min-width: 76px;
+            min-height: 20px;
+            margin: 2px 0 2px auto;
+            padding: var(--ensemble-space-half) var(--ensemble-space-2);
+            font-size: var(--ensemble-small-font-size);
+            white-space: nowrap;
           }
           .provider-help {
-            margin: var(--ensemble-space-2) 0 0;
+            margin: var(--ensemble-space-2) 0 var(--ensemble-space-1);
             font-size: var(--ensemble-small-font-size);
             color: var(--ensemble-info-foreground);
           }
@@ -995,14 +1028,17 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             font-size: var(--ensemble-small-font-size);
             color: var(--ensemble-disabled-foreground);
           }
+          .provider-row + .provider-discovery-note { margin-left: 22px; }
+          /* It matters once the provider is ticked; until then it is the name's tooltip. */
+          .provider-row:not(:has(input:checked)) + .provider-discovery-note { display: none; }
           /* Sits directly under its provider row, indented to read as
              belonging to that provider rather than to the whole list. A
              native disclosure, collapsed by default: only the "Warning"
              summary shows until the user expands it (keyboard- and
              screen-reader-accessible with no extra script). */
           .provider-warning {
-            margin: 0 0 var(--ensemble-space-2) var(--ensemble-space-3);
-            padding: var(--ensemble-space-1) var(--ensemble-space-2);
+            margin: 0 0 var(--ensemble-space-1) 22px;
+            padding: 0 var(--ensemble-space-2);
             border-left: var(--ensemble-border-width) solid var(--vscode-inputValidation-warningBorder);
             background: var(--vscode-inputValidation-warningBackground);
             color: var(--vscode-inputValidation-warningForeground, var(--vscode-foreground));
@@ -1010,10 +1046,12 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           }
           .provider-warning summary {
             cursor: pointer;
+            line-height: 24px;
             font-weight: bold;
           }
           .provider-warning p {
             margin: var(--ensemble-space-1) 0 0;
+            padding-bottom: var(--ensemble-space-1);
           }
           .form-row {
             margin-bottom: var(--ensemble-space-2);
@@ -1957,6 +1995,16 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             if (caption) caption.hidden = count === 0;
           }
 
+          // The button is one word so that every row keeps its one line. Its full name, and which provider it is
+          // for, are in the tooltip and in what a screen reader says.
+          function signInButtonHtml(provider) {
+            const full = provider.signInLabel || 'Sign in';
+            const short = full.indexOf('Connect') === 0 ? 'Connect' : 'Sign in';
+            const guidance = provider.signInGuidance || 'Runs the provider\\'s login command in a visible terminal';
+            return '<button type="button" class="secondary provider-signin" data-signin-provider="' + escapeHtml(provider.id) +
+              '" title="' + escapeHtml(full + '. ' + guidance) + '" aria-label="' + escapeHtml(full + ': ' + provider.label) + '">' + short + '</button>';
+          }
+
           function renderProviderSelection() {
             let container = document.getElementById('provider-selection');
             container.innerHTML =
@@ -1964,7 +2012,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
               '<p class="provider-help">Log in to the corresponding provider\\'s CLI (or, for GitHub Copilot, sign in through VS Code\\'s Accounts menu), then select it here.</p>' +
               providers.map(provider =>
                 '<div class="provider-row">' +
-                '<label><input type="checkbox" data-provider="' + escapeHtml(provider.id) + '" ' + (isProviderChecked(provider.id) ? 'checked' : '') + '> ' + escapeHtml(provider.label) + '</label>' +
+                '<label title="' + escapeHtml(provider.discoveryNote || '') + '"><input type="checkbox" data-provider="' + escapeHtml(provider.id) + '" ' + (isProviderChecked(provider.id) ? 'checked' : '') + (provider.discoveryNote ? ' aria-describedby="provider-note-' + escapeHtml(provider.id) + '"' : '') + '><span>' + escapeHtml(provider.label) + '</span></label>' +
                 // The Sign in / Switch account button is hidden unless the
                 // ensemble.showProviderSignInButtons setting (VS Code
                 // settings UI, default off) enables it; the Check usage
@@ -1972,7 +2020,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
                 // ensemble.showProviderUsageButtons. The enable checkbox,
                 // save button, and permission warning always render.
                 (showProviderSignInButtons
-                  ? '<button type="button" class="secondary provider-signin" data-signin-provider="' + escapeHtml(provider.id) + '" title="' + escapeHtml(provider.signInGuidance || 'Runs the provider\\'s login command in a visible terminal') + '">' + escapeHtml(provider.signInLabel || 'Sign in') + '</button>'
+                  ? signInButtonHtml(provider)
                   : '') +
                 (showProviderUsageButtons
                   ? (provider.usageEnabled
@@ -1981,7 +2029,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
                   : '') +
                 '</div>' +
                 (provider.discoveryNote
-                  ? '<div class="provider-discovery-note" role="status">' + escapeHtml(provider.discoveryNote) + '</div>'
+                  ? '<div class="provider-discovery-note" id="provider-note-' + escapeHtml(provider.id) + '" role="status">' + escapeHtml(provider.discoveryNote) + '</div>'
                   : '') +
                 (provider.permissionWarning
                   ? '<details class="provider-warning"><summary>Warning</summary><p>' + escapeHtml(provider.permissionWarning) + '</p></details>'
