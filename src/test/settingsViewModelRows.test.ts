@@ -291,6 +291,22 @@ void describe("AI Models view — provider sign-in / usage button gating (ensemb
     assert.ok(!html.includes("Check usage"), "usage button must stay hidden");
   });
 
+  void it("gives the sign-in button one word, and its full name and provider to the tooltip and the screen reader", async () => {
+    const session = runWebviewSession(extractWebviewScript());
+    await session.deliver(
+      initMessage({
+        providers: [
+          { ...CLAUDE_PROVIDER, signInLabel: "Sign in / Switch account", signInGuidance: "Runs /login." },
+          { ...CLAUDE_PROVIDER, id: "opencode-zen", label: "OpenCode Zen", signInLabel: "Connect OpenCode Zen" },
+        ],
+        showProviderSignInButtons: true,
+      })
+    );
+    const html = session.byId("provider-selection").innerHTML;
+    assert.match(html, /title="Sign in \/ Switch account\. Runs \/login\." aria-label="Sign in \/ Switch account: [^"]+">Sign in<\/button>/);
+    assert.match(html, /aria-label="Connect OpenCode Zen: OpenCode Zen">Connect<\/button>/);
+  });
+
   void it("renders only the usage button when only that flag is on", async () => {
     const session = runWebviewSession(extractWebviewScript());
     await session.deliver(
