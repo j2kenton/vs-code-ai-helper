@@ -1050,7 +1050,8 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             font-weight: bold;
           }
           .provider-warning p {
-            margin: var(--ensemble-space-1) 0;
+            margin: var(--ensemble-space-1) 0 0;
+            padding-bottom: var(--ensemble-space-1);
           }
           .form-row {
             margin-bottom: var(--ensemble-space-2);
