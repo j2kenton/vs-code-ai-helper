@@ -4200,6 +4200,37 @@ void describe("Chat With AI — implementation checklist percentage in the heade
     }
   });
 
+  void it("sends an AI message read for formatting, and the owner's as typed", async () => {
+    const folder = makeFolder();
+    const provider = new ChatViewProvider(makeMemento());
+    const fake = makeFakeWebviewView();
+    const notify = installNotificationRouterCapture();
+    const cmds = installExecuteCommandCapture();
+    const realFs = installRealFs();
+    try {
+      await writeChatHistory(
+        folder,
+        [
+          { role: "user", text: "is **this** ok?", stage: "plan", at: "2026-12-28T10:00:00.000Z" },
+          { role: "assistant", text: "**Yes**", stage: "plan", at: "2026-12-28T10:01:00.000Z" },
+        ],
+        folder
+      );
+      provider.resolveWebviewView(fake.view);
+      await provider.open({ canonicalId: folder, taskFolderPath: folder, stage: "plan" });
+      await waitForState(fake, (state) => (state.entries as unknown[]).length === 2);
+      const [owner, reply] = lastState(fake)!.entries as Record<string, unknown>[];
+      assert.equal(owner!.blocks, undefined);
+      assert.deepEqual(reply!.blocks, [{ t: "p", c: [{ t: "b", c: ["Yes"] }] }]);
+    } finally {
+      realFs.restore();
+      notify.restore();
+      cmds.restore();
+      provider.dispose();
+      safeRemoveDir(folder);
+    }
+  });
+
   void it("never appends a percentage for a non-impl stage chat", async () => {
     const folder = makeFolder();
     const provider = new ChatViewProvider(makeMemento());

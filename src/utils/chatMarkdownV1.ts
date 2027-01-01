@@ -17,7 +17,8 @@ export type ChatInlineV1 =
 export type ChatBlockV1 =
   | { readonly t: "p"; readonly c: readonly ChatInlineV1[] }
   | { readonly t: "h"; readonly level: number; readonly c: readonly ChatInlineV1[] }
-  | { readonly t: "code"; readonly text: string }
+  /** `title` is what the opening line says beside the language, usually a file name. */
+  | { readonly t: "code"; readonly text: string; readonly title?: string }
   | { readonly t: "quote"; readonly c: readonly ChatBlockV1[] }
   | {
       readonly t: "list";
@@ -69,7 +70,12 @@ function readBlocks(lines: readonly string[], depth: number): ChatBlockV1[] {
       endParagraph();
       const end = fenceEnd(lines, at, fence[1]!);
       const indent = line.length - line.trimStart().length;
-      blocks.push({ t: "code", text: lines.slice(at + 1, end).map((code) => dropIndent(code, indent)).join("\n") });
+      const title = fenceTitle(fence[2]!.trim());
+      blocks.push({
+        t: "code",
+        text: lines.slice(at + 1, end).map((code) => dropIndent(code, indent)).join("\n"),
+        ...(title !== "" ? { title } : {}),
+      });
       at = end + 1;
       continue;
     }
@@ -134,6 +140,12 @@ function withoutClosingHashes(heading: string): string {
   return end < title.length && /[ \t]/.test(title[end - 1] ?? "") ? title.slice(0, end).trimEnd() : title;
 }
 
+/** "ts src/a.ts" and "src/a.ts" name a file; "ts" alone is the language, which goes. */
+function fenceTitle(info: string): string {
+  const [first = "", ...rest] = info.split(/\s+/);
+  return /^[\w+#-]*$/.test(first) ? rest.join(" ") : info;
+}
+
 /** The line that closes the code block opened at `open`, or the end of the message when nothing does. */
 function fenceEnd(lines: readonly string[], open: number, mark: string): number {
   for (let at = open + 1; at < lines.length; at += 1) {
@@ -185,8 +197,7 @@ function readList(
         while (later < lines.length && lines[later]!.trim() === "") later += 1;
         const next = lines[later];
         if (next === undefined || next.length - next.trimStart().length <= item[1]!.length + 1) break;
-        inner.push("");
-        at = later;
+        for (; at < later; at += 1) inner.push("");
         continue;
       } else if (indent > item[1]!.length + 1) {
         inner.push(dropIndent(line, contentColumn));
@@ -233,8 +244,13 @@ function tableCells(line: string): string[] {
   return cells;
 }
 
+/** A paragraph wrapped in underscores, as in Ensemble's own notes: `_Updated the plan._` */
+const NOTE_V1 = /^_(?![_\s])([^_]*\s[^_]*)_$/;
+
 /** Code spans first, so the marks inside one are never read; each is blanked out and the rest is read for emphasis. */
 function readInline(text: string): ChatInlineV1[] {
+  const note = NOTE_V1.exec(text);
+  if (note) return [{ t: "i", c: readInline(note[1]!) }];
   const codes = new Map<number, { readonly end: number; readonly text: string }>();
   const unclosed = new Set<number>();
   let masked = "";
@@ -304,7 +320,6 @@ function readEmphasis(source: InlineSourceV1, from: number, to: number, inside: 
       out.push(part);
     }
   };
-  const unclosed = new Set<string>();
   let at = from;
   while (at < to) {
     const code = codes.get(at);
@@ -335,10 +350,9 @@ function readEmphasis(source: InlineSourceV1, from: number, to: number, inside: 
     const size = end - at;
     const kind = size === 1 ? "i" : "b";
     const width = size === 1 ? 1 : 2;
-    const opens = size <= 3 && !inside.includes(kind) && !unclosed.has(kind) && canOpen(masked, at, end, from, kind);
+    const opens = size <= 3 && !inside.includes(kind) && canOpen(masked, at, end, from, kind);
     const close = opens ? closingStars(masked, end, to, width) : -1;
     if (close < 0) {
-      if (opens) unclosed.add(kind);
       add(text.slice(at, end));
       at = end;
       continue;
@@ -354,18 +368,32 @@ function readEmphasis(source: InlineSourceV1, from: number, to: number, inside: 
 function canOpen(masked: string, at: number, end: number, from: number, kind: "b" | "i"): boolean {
   if (at > from && /[A-Za-z0-9_/\\.]/.test(masked[at - 1]!)) return false;
   const next = masked[end] ?? " ";
-  return kind === "b" ? /[^\s/\\]/.test(next) : /[\p{L}\p{N}\0"'“‘([]/u.test(next);
+  return kind === "b" ? /[^\s\\]/.test(next) : /[\p{L}\p{N}\0"'“‘([]/u.test(next);
 }
 
-/** Where the stars that close a `width`-star opening start, or -1. */
+/**
+ * Where the stars that close a `width`-star opening start, or -1. Only the next stars of that width can: if those
+ * can't, the opening stars were not emphasis (`*args, *rest`), and a later pair is left to open for itself.
+ */
 function closingStars(masked: string, from: number, to: number, width: 1 | 2): number {
   let at = masked.indexOf("*", from);
   while (at >= 0 && at < to) {
     const end = Math.min(runEnd(masked, at, "*"), to);
     const size = end - at;
-    const fits = size === width || size === 3;
-    if (fits && /[^\s/\\]/.test(masked[at - 1]!) && !/[A-Za-z0-9_/\\]/.test(masked[end] ?? " ")) return end - width;
+    if (size === width || size === 3) return canClose(masked, from, at, end, width) ? end - width : -1;
     at = masked.indexOf("*", end);
   }
   return -1;
+}
+
+function canClose(masked: string, from: number, at: number, end: number, width: 1 | 2): boolean {
+  const before = masked[at - 1]!;
+  const after = masked[end] ?? " ";
+  if (/[\s\\]/.test(before)) return false;
+  // "**PR**s" is bold; "*args*2" and "**a**_b" are not.
+  if (width === 2 ? /[0-9_/\\]/.test(after) : /[A-Za-z0-9_/\\]/.test(after)) return false;
+  // A slash beside the stars is a command or a folder when it is one word ("**/review**", "**src/utils/**"), and a
+  // pattern when there is one on both sides ("**/node_modules/**").
+  const slashes = (masked[from] === "/" ? 1 : 0) + (before === "/" ? 1 : 0);
+  return slashes === 0 || (slashes === 1 && !/\s/.test(masked.slice(from, at)));
 }

@@ -37,10 +37,32 @@ void describe("chat message formatting", () => {
       "__init__ calls _private_ in foo_bar",
       "**never closed and `neither",
       "a * ** *** b",
+      "Pass (*args, **kwargs) through",
+      "The *ptr and *q are null",
+      "**/node_modules/** and **/dist/**",
+      "**/*.ts, **/review",
       "C:\\logs\\*.txt and C:\\tmp\\*",
     ]) {
       assert.deepEqual(line(text), [text]);
     }
+  });
+
+  void it("pairs stars with the nearest ones, and reads a bold command, folder or plural", () => {
+    assert.deepEqual(line("Pass (*args, **kwargs) and *always* await"), ["Pass (*args, **kwargs) and ", { t: "i", c: ["always"] }, " await"]);
+    assert.deepEqual(line("**src/utils/** has helpers. **Run:** **/review** the **PR**s"), [
+      { t: "b", c: ["src/utils/"] },
+      " has helpers. ",
+      { t: "b", c: ["Run:"] },
+      " ",
+      { t: "b", c: ["/review"] },
+      " the ",
+      { t: "b", c: ["PR"] },
+      "s",
+    ]);
+  });
+
+  void it("reads a note wrapped in underscores, as Ensemble writes them", () => {
+    assert.deepEqual(line("_Updated `task.md`._"), [{ t: "i", c: ["Updated ", { t: "code", text: "task.md" }, "."] }]);
   });
 
   void it("shows a link's address and never loads a picture", () => {
@@ -75,6 +97,12 @@ void describe("chat message formatting", () => {
     assert.deepEqual(parseChatMarkdownV1("1. run\n   ```sh\n   ls\n     -l\n   ```"), [
       { t: "list", numbers: [1], items: [[p("run"), { t: "code", text: "ls\n  -l" }]] },
     ]);
+    assert.deepEqual(parseChatMarkdownV1("- x\n  ```py\n  a\n\n\n  b\n  ```"), [
+      { t: "list", numbers: null, items: [[p("x"), { t: "code", text: "a\n\n\nb" }]] },
+    ]);
+    for (const [first, title] of [["ts src/a.ts", "src/a.ts"], ["12:20:src/app.ts", "12:20:src/app.ts"], ["src/a.ts", "src/a.ts"]]) {
+      assert.deepEqual(parseChatMarkdownV1(`\`\`\`${first}\nx\n\`\`\``), [{ t: "code", text: "x", title }]);
+    }
     assert.deepEqual(parseChatMarkdownV1("```\nstill going"), [{ t: "code", text: "still going" }]);
   });
 

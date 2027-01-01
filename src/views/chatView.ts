@@ -5469,6 +5469,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         .msg-rich code { font-family: var(--vscode-editor-font-family, monospace); font-size: 0.95em; }
         .msg-rich :not(pre) > code { padding: 1px 3px; color: var(--vscode-textPreformat-foreground); background-color: var(--vscode-textPreformat-background); border-radius: var(--ensemble-radius); }
         .msg-rich pre { padding: var(--ensemble-space-2); white-space: inherit; background-color: var(--vscode-textCodeBlock-background); border: var(--ensemble-border-width) solid var(--vscode-widget-border, var(--vscode-contrastBorder, transparent)); border-radius: var(--ensemble-radius); }
+        .msg-code-title { margin-bottom: var(--ensemble-space-1); font-size: 0.9em; color: var(--ensemble-muted-foreground); }
         .msg-rich pre code { padding: 0; color: inherit; background: none; }
         .msg-rich blockquote { padding-left: var(--ensemble-space-2); border-left: 3px solid var(--vscode-textBlockQuote-border, var(--vscode-panel-border)); }
         .msg-rich hr { border: none; border-top: var(--ensemble-border-width) solid var(--vscode-panel-border, var(--vscode-contrastBorder, currentColor)); }
@@ -5839,7 +5840,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         for(const block of blocks){
           let el;
           if(block.t==='h'){ el=document.createElement(block.level<=2?'h3':'h4'); appendInline(el,block.c); }
-          else if(block.t==='code'){ el=document.createElement('pre'); const code=document.createElement('code'); code.textContent=block.text; el.appendChild(code); }
+          else if(block.t==='code'){ el=document.createElement('pre'); if(block.title){ const name=document.createElement('div'); name.className='msg-code-title'; name.textContent=block.title; el.appendChild(name); } const code=document.createElement('code'); code.textContent=block.text; el.appendChild(code); }
           else if(block.t==='quote'){ el=document.createElement('blockquote'); appendBlocks(el,block.c); }
           else if(block.t==='hr'){ el=document.createElement('hr'); }
           else if(block.t==='list'){
