@@ -1261,8 +1261,8 @@ export class StageNode extends vscode.TreeItem {
     if (stage === "publish") {
       tooltipStr +=
         "\n\nRuns Publish Checks, then the Publish review. \"Fix Linting & Code Errors\" (the wand) fixes what the " +
-        "last Publish Checks reported, and does nothing if they passed or have not run. The separate Run Publish " +
-        "Checks and Review with AI actions are in this row's right-click menu.";
+        "last Publish Checks reported, and does nothing if they passed or have not run. The rest is in this row's " +
+        "right-click menu: the chat, View Changes, Run Publish Checks or the review alone, and Release.";
     }
     this.tooltip = new vscode.MarkdownString(tooltipStr, true);
 

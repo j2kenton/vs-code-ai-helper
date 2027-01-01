@@ -186,12 +186,9 @@ void describe("Stage 3 action matrix contracts", () => {
       // the separate commands stay in the row's context menu (group publish@N).
       "vs-code-ai-helper.checkAndReviewPublish",
       "vs-code-ai-helper.runLintingFixes",
-      "vs-code-ai-helper.viewStageChanges",
-      "vs-code-ai-helper.chatWithStage",
       // The inline button targets the keybinding-free alias so VS Code's
       // tooltip shows no shortcut; see commitAndPushTaskInline in package.json.
       "vs-code-ai-helper.commitAndPushTaskInline",
-      "vs-code-ai-helper.release",
       "vs-code-ai-helper.markTaskDone",
     ]);
     const publishActions = contextMenus.filter((entry) =>
@@ -203,10 +200,7 @@ void describe("Stage 3 action matrix contracts", () => {
     assert.deepEqual(groups, [
       "inline@10",
       "inline@20",
-      "inline@30",
-      "inline@40",
       "inline@50",
-      "inline@60",
       "inline@70",
     ]);
   });
