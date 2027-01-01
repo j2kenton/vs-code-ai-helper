@@ -260,7 +260,7 @@ void describe("TaskStatusBar — review stage score (A3 Part 3 / Step 12)", () =
     }
   });
 
-  void it('shows "—/10" (never reviewed), not nothing, for a review stage with no artifact', async () => {
+  void it('shows "no score" (never reviewed), not nothing, for a review stage with no artifact', async () => {
     const folderPath = "/workspace/tasks/status-bar-review-never";
     const restore = installReadFileStub(new Map());
     const bar = new TaskStatusBar(new CurrentTaskStore(new FakeMemento() as unknown as vscode.Memento));
@@ -270,7 +270,7 @@ void describe("TaskStatusBar — review stage score (A3 Part 3 / Step 12)", () =
       await flush();
 
       const item = (bar as unknown as { item: vscode.StatusBarItem }).item;
-      assert.ok(item.text?.includes("—/10"), `expected the bar text to include "—/10", got "${item.text}"`);
+      assert.ok(item.text?.includes("no score"), `expected the bar text to include "no score", got "${item.text}"`);
     } finally {
       restore();
       bar.dispose();
@@ -297,5 +297,47 @@ void describe("TaskStatusBar — review stage score (A3 Part 3 / Step 12)", () =
       restore();
       bar.dispose();
     }
+  });
+});
+
+void describe("TaskStatusBar — the task's name", () => {
+  const shown = (folder: string, displayName: string | undefined, status = "active"): { text: string; tooltip: string; hidden: string } => {
+    const bar = new TaskStatusBar(new CurrentTaskStore(new FakeMemento() as unknown as vscode.Memento));
+    try {
+      const task = makeTask(`/workspace/tasks/${folder}`, "plan");
+      const progress = {
+        ...task.progress,
+        status,
+        ...(displayName !== undefined ? { displayName } : {}),
+        ...(status === "completed" ? { completedWithMissingArtifacts: [{ stage: "plan", artifact: "plan-final.md" }] } : {}),
+      };
+      const named = { ...task, progress } as unknown as IncompleteTask;
+      bar.update([named], named.canonicalId);
+      const item = (bar as unknown as { item: vscode.StatusBarItem }).item;
+      const tooltip = (item.tooltip as vscode.MarkdownString).value;
+      return { text: item.text, tooltip, hidden: folder.replace(/_/g, "\\_") };
+    } finally {
+      bar.dispose();
+    }
+  };
+
+  void it("shows the name you gave the task, and keeps the folder in the tooltip", () => {
+    for (const status of ["active", "completed"]) {
+      const { text, tooltip, hidden } = shown("2026-12-27_task_1", "Export to CSV", status);
+      assert.match(text, /^\$\([^)]+\) Export to CSV: /);
+      assert.doesNotMatch(text, /_task_/);
+      assert.ok(tooltip.includes("Task: Export to CSV") && tooltip.includes(`Folder: ${hidden}`), tooltip);
+    }
+  });
+
+  void it("reads as a number and a date when the task was never named", () => {
+    assert.match(shown("2026-12-27_task_1", undefined).text, / Task 1 \(2026-12-27\): /);
+  });
+
+  void it("cuts a long name in the bar, not in the tooltip", () => {
+    const long = "Export every table to CSV with quotes, commas and empty rows";
+    const { text, tooltip } = shown("2026-12-27_task_1", long);
+    assert.match(text, / Export every table to CSV with quotes,…: /);
+    assert.ok(tooltip.includes(`Task: ${long}`));
   });
 });

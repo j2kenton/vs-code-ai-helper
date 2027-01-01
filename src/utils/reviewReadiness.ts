@@ -44,9 +44,12 @@ export const REVIEW_TARGETS: Partial<Record<TaskStage, TaskStage>> = {
 export const NEXT_REVIEW_FROM_IMPLEMENTATION_V1 =
   `Review or Fast Forward starts the ${STAGE_DISPLAY_NAMES[REVIEW_TARGETS.impl!]}, not another Implementation round`;
 
+/** What every surface shows for a review stage whose score cannot be read, because none has run or it gave none. */
+export const NO_REVIEW_SCORE_LABEL_V1 = "no score";
+
 export interface ReadinessResult {
   score: number | null;
-  /** Formatted label e.g. "9/10" or "—/10" */
+  /** Formatted label e.g. "9/10" or "no score" */
   label: string;
 }
 
@@ -114,7 +117,7 @@ export function parseReadiness(content: string): ReadinessResult {
   }
 
   if (score === null) {
-    return { score: null, label: "—/10" };
+    return { score: null, label: NO_REVIEW_SCORE_LABEL_V1 };
   }
 
   return { score, label: `${score}/10` };

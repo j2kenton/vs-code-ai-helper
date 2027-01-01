@@ -22,6 +22,7 @@ import {
   TaskAuditV1,
 } from "../utils/taskAuditV1";
 import { PaneFilterV1, toggledChoicesV1 } from "./paneFilterMenuV1";
+import { notificationTaskDisplayNameV1 } from "../utils/notificationTaskContextV1";
 import { MAX_ROUND_LEDGER_ENTRIES, STAGE_DISPLAY_NAMES, TASK_STATUSES, TaskStage } from "../types/taskProgress";
 
 export const AUDIT_VIEW_ID = "vs-code-ai-helper.auditView";
@@ -350,9 +351,16 @@ interface AuditTaskViewV1 {
   readonly search?: { readonly words: readonly string[]; readonly taskText: string };
 }
 
-/** The status too, because the row shows it. */
+/** The name as the row shows it, the folder id, and the status, because the row shows that too. */
 const taskTextV1 = (task: TaskWithProgress): string =>
-  joinV1([task.progress.displayName, task.folderName, statusLabelV1(statusOfV1(task))], "\n");
+  joinV1(
+    [
+      notificationTaskDisplayNameV1(task.progress.displayName, task.folderName),
+      task.folderName,
+      statusLabelV1(statusOfV1(task)),
+    ],
+    "\n"
+  );
 
 /** The parts of a task a search looks through; a round found only by what is inside it is opened. */
 function searchRowsV1(
@@ -709,7 +717,7 @@ export class AuditTreeProviderV1 implements vscode.TreeDataProvider<AuditNodeV1>
     );
     return {
       id,
-      label: task.progress.displayName ?? task.folderName,
+      label: notificationTaskDisplayNameV1(task.progress.displayName, task.folderName),
       description,
       tooltip: joinV1([task.progress.displayName, description, `Folder: ${task.folderName}`], "\n"),
       icon: isCurrent ? AUDIT_ICONS_V1.currentTask : AUDIT_ICONS_V1.task,

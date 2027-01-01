@@ -418,7 +418,7 @@ void describe("review scoring rubric", () => {
       void it("a missing Readiness line is null, never a silently-assumed score", () => {
         const withoutReadiness = "## Summary\nEverything looks fine, ship it.";
         assert.strictEqual(parseReadiness(withoutReadiness).score, null);
-        assert.strictEqual(parseReadiness(withoutReadiness).label, "—/10");
+        assert.strictEqual(parseReadiness(withoutReadiness).label, "no score");
       });
     });
   });

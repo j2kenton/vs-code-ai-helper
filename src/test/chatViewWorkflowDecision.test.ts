@@ -4302,7 +4302,7 @@ void describe("Chat With AI — review stage score in the header (A3 Part 3 / St
     }
   });
 
-  void it('shows "—/10" (never reviewed), not nothing, for a review-stage chat with no artifact', async () => {
+  void it('shows "no score" (never reviewed), not nothing, for a review-stage chat with no artifact', async () => {
     const folder = makeFolder();
     const provider = new ChatViewProvider(makeMemento());
     const fake = makeFakeWebviewView();
@@ -4312,15 +4312,23 @@ void describe("Chat With AI — review stage score in the header (A3 Part 3 / St
     try {
       provider.resolveWebviewView(fake.view);
       await provider.open({ canonicalId: folder, taskFolderPath: folder, stage: "impl-high-review" });
-      await waitForState(fake, (state) => typeof state.label === "string" && state.label.includes("—/10"));
+      await waitForState(fake, (state) => typeof state.label === "string" && state.label.includes("no score"));
 
       const state = lastState(fake);
       const label = String(state?.label ?? "");
       assert.match(
         label,
-        /— —\/10$/,
-        `expected the header label to end with "—/10", got "${label}"`
+        /stage chat — no score$/,
+        `expected the header label to end with "no score", got "${label}"`
       );
+
+      await provider.open({
+        canonicalId: folder,
+        taskFolderPath: folder,
+        stage: "impl-high-review",
+        taskName: "2026-12-27_task_2",
+      });
+      await waitForState(fake, (state) => String(state.label).includes('"Task 2 (2026-12-27)"'));
     } finally {
       realFs.restore();
       notify.restore();
