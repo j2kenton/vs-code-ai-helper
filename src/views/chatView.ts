@@ -27,6 +27,7 @@ import {
 import { operationChatLabelV1 } from "../utils/stepLabelsV1";
 import { logChatStatusToNotificationsV1 } from "../utils/chatStatusLogV1";
 import { isConversationEntryV1 } from "./chatTranscriptFilterV1";
+import { parseChatMarkdownV1 } from "../utils/chatMarkdownV1";
 import { buildStatusGroupsV1 } from "./chatStatusGroupsV1";
 import { readStatusExpandedIdsV1, saveStatusExpandChoiceV1 } from "./chatStatusExpandStateV1";
 import {
@@ -5136,7 +5137,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     };
     const cardedEntries = displayEntries.map((entry, index) => {
       const card = questionCardFor(entry, index);
-      return card !== undefined ? { ...entry, card } : entry;
+      return {
+        ...entry,
+        // What the owner typed is shown as typed; only AI text is read for formatting.
+        ...(entry.role !== "user" && isConversationEntryV1(entry) ? { blocks: parseChatMarkdownV1(entry.text) } : {}),
+        ...(card !== undefined ? { card } : {}),
+      };
     });
     const displayOpenPlanItemsForms = openPlanItemsForms.map((form) => ({
       ...form,
@@ -5418,7 +5424,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         .msg-copy:hover {
           color: var(--ensemble-primary-foreground);
         }
-        #messages p {
+        .msg-name {
+          margin: 0 0 2px;
+          font-size: 0.9em;
+          font-weight: 600;
+          color: var(--ensemble-muted-foreground);
+        }
+        #messages .msg {
           margin: 0;
           line-height: 1.4;
           white-space: pre-wrap;
@@ -5431,18 +5443,39 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
            standing in for a distinct background (so it reads correctly in
            high-contrast themes, where a "highlight" background token can end
            up lighter than the foreground text meant to sit on it). */
-        #messages p.msg-user {
+        #messages .msg-user {
           color: var(--ensemble-primary-foreground);
           background-color: var(--vscode-editor-background);
           border: var(--ensemble-border-width) solid var(--vscode-foreground);
         }
         /* Agent/assistant messages: a distinct surface instead of a border,
            so the two roles are never confused at a glance. */
-        #messages p.msg-agent {
+        #messages .msg-agent {
           color: var(--ensemble-primary-foreground);
           background-color: var(--vscode-sideBar-background);
           border: none;
         }
+        /* The formatting inside an AI message (chatMarkdownV1.ts). Long code lines wrap like the text, because the
+           side bar is narrow; a wide table scrolls on its own. */
+        .msg-rich > *, .msg-rich blockquote > *, .msg-rich li > * { margin: 0 0 var(--ensemble-space-2); }
+        .msg-rich > :last-child, .msg-rich blockquote > :last-child, .msg-rich li > :last-child { margin-bottom: 0; }
+        .msg-rich ul { padding-left: 1.4em; }
+        .msg-rich ol { padding-left: 2em; }
+        .msg-rich li { margin-bottom: 2px; }
+        .msg-rich li > p { margin-bottom: var(--ensemble-space-1); }
+        .msg-rich h3, .msg-rich h4 { font-size: 1em; line-height: 1.4; }
+        .msg-rich h3 { font-size: 1.1em; }
+        .msg-rich > * + h3, .msg-rich > * + h4 { margin-top: var(--ensemble-space-3); }
+        .msg-rich code { font-family: var(--vscode-editor-font-family, monospace); font-size: 0.95em; }
+        .msg-rich :not(pre) > code { padding: 1px 3px; color: var(--vscode-textPreformat-foreground); background-color: var(--vscode-textPreformat-background); border-radius: var(--ensemble-radius); }
+        .msg-rich pre { padding: var(--ensemble-space-2); white-space: inherit; background-color: var(--vscode-textCodeBlock-background); border: var(--ensemble-border-width) solid var(--vscode-widget-border, var(--vscode-contrastBorder, transparent)); border-radius: var(--ensemble-radius); }
+        .msg-code-title { margin-bottom: var(--ensemble-space-1); font-size: 0.9em; color: var(--ensemble-muted-foreground); }
+        .msg-rich pre code { padding: 0; color: inherit; background: none; }
+        .msg-rich blockquote { padding-left: var(--ensemble-space-2); border-left: 3px solid var(--vscode-textBlockQuote-border, var(--vscode-panel-border)); }
+        .msg-rich hr { border: none; border-top: var(--ensemble-border-width) solid var(--vscode-panel-border, var(--vscode-contrastBorder, currentColor)); }
+        .msg-table { overflow-x: auto; }
+        .msg-table table { border-collapse: collapse; }
+        .msg-table th, .msg-table td { padding: 2px var(--ensemble-space-2); text-align: left; vertical-align: top; overflow-wrap: break-word; border: var(--ensemble-border-width) solid var(--vscode-panel-border, var(--vscode-contrastBorder, currentColor)); }
         #busy-indicator {
           display: none;
           margin: var(--ensemble-space-2) 0;
@@ -5792,6 +5825,39 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         });
         meta.appendChild(copyBtn);meta.appendChild(time);
         return meta;
+      }
+      // An AI message arrives already read into pieces (chatMarkdownV1.ts). Each piece gets a tag named here and its
+      // words as text, so nothing in a message can become markup, load anything or run.
+      function appendInline(parent,parts){
+        for(const part of parts){
+          if(typeof part==='string'){ parent.appendChild(document.createTextNode(part)); continue; }
+          const el=document.createElement(part.t==='b'?'strong':part.t==='i'?'em':'code');
+          if(part.t==='code'){ el.textContent=part.text; }else{ appendInline(el,part.c); }
+          parent.appendChild(el);
+        }
+      }
+      function appendBlocks(parent,blocks){
+        for(const block of blocks){
+          let el;
+          if(block.t==='h'){ el=document.createElement(block.level<=2?'h3':'h4'); appendInline(el,block.c); }
+          else if(block.t==='code'){ el=document.createElement('pre'); if(block.title){ const name=document.createElement('div'); name.className='msg-code-title'; name.textContent=block.title; el.appendChild(name); } const code=document.createElement('code'); code.textContent=block.text; el.appendChild(code); }
+          else if(block.t==='quote'){ el=document.createElement('blockquote'); appendBlocks(el,block.c); }
+          else if(block.t==='hr'){ el=document.createElement('hr'); }
+          else if(block.t==='list'){
+            el=document.createElement(block.numbers?'ol':'ul');
+            block.items.forEach((item,at)=>{ const li=document.createElement('li'); if(block.numbers){ li.value=block.numbers[at]; } appendBlocks(li,item); el.appendChild(li); });
+          }
+          else if(block.t==='table'){
+            el=document.createElement('div'); el.className='msg-table'; el.tabIndex=0;
+            const table=document.createElement('table'); el.appendChild(table);
+            [block.head,...block.rows].forEach((cells,at)=>{
+              const tr=document.createElement('tr'); table.appendChild(tr);
+              for(const cell of cells){ const td=document.createElement(at===0?'th':'td'); appendInline(td,cell); tr.appendChild(td); }
+            });
+          }
+          else { el=document.createElement('p'); appendInline(el,block.c); }
+          parent.appendChild(el);
+        }
       }
       // chat1 Steps 11-14: every card kind shares one header. The header is a real button holding the
       // card's title and outcome, with aria-expanded and aria-controls pointing at the body, so Enter and
@@ -6581,7 +6647,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         function renderMessage(x){
           const row=document.createElement('div');row.className='msg-row';
           const meta=buildMsgMeta(x.text,x.atLabel,x.atTitle);
-          const d=document.createElement('p');d.className=x.role==='user'?'msg-user':'msg-agent';d.textContent='['+x.role+'] '+x.text+(x.endingPendingReconciliation?' — ending pending reconciliation':'');
+          // A card's own header says what it is, so only a plain message gets a name.
+          if(!x.card){ const name=document.createElement('div');name.className='msg-name';name.textContent=x.role==='user'?'You':'Ensemble';row.appendChild(name); }
+          const d=document.createElement('div');d.className=x.role==='user'?'msg msg-user':'msg msg-agent';
+          const pendingNote=x.endingPendingReconciliation?' — ending pending reconciliation':'';
+          if(x.blocks){
+            d.className+=' msg-rich';
+            appendBlocks(d,x.blocks);
+            if(pendingNote){ const note=document.createElement('p');note.textContent=pendingNote;d.appendChild(note); }
+          }else{ d.textContent=x.text+pendingNote; }
           row.appendChild(d);row.appendChild(meta);
           // Part 10 item 13e: a pending legacy question's OWN bound reply
           // control — never the shared send box below, which must not be
@@ -6626,12 +6700,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
             row.cardControls=[dismissBtn,sendBtn,ta];
           }
           if(x.role==='question'&&x.settlementLine){
-            const closedNote=document.createElement('p');closedNote.className='msg-agent';closedNote.textContent=x.settlementLine;
+            const closedNote=document.createElement('div');closedNote.className='msg msg-agent';closedNote.textContent=x.settlementLine;
             row.appendChild(closedNote);
           }
           // chat1 Step 12: an open question and a finished one share the card header.
           if(x.card){ applyCardChrome(row,x.card,x.text); }
-          else { rows.push({el:row,toggle:null,head:()=>textOf(row),text:()=>textOf(row)}); }
+          else {
+            // The name is left out of the search, so "you" does not find every message you sent.
+            const words=()=>Array.from(row.children).filter(part=>part.className!=='msg-name').map(textOf).join(' ');
+            rows.push({el:row,toggle:null,head:words,text:words});
+          }
           return row;
         }
         m.replaceChildren();

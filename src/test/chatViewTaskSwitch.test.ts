@@ -117,22 +117,22 @@ void describe("ChatViewProvider.ask() task-switch behavior", () => {
     // colored border (the border stands in for a distinct background), so
     // the same pairing that's already readable for the rest of the
     // extension's text is what carries the message, in every theme.
-    const userRule = /#messages p\.msg-user\s*\{([^}]*)\}/.exec(html);
-    assert.ok(userRule, "expected a #messages p.msg-user CSS rule");
+    const userRule = /#messages \.msg-user\s*\{([^}]*)\}/.exec(html);
+    assert.ok(userRule, "expected a #messages .msg-user CSS rule");
     assert.match(userRule[1]!, /color:\s*var\(--ensemble-primary-foreground\)/);
     assert.match(userRule[1]!, /background-color:\s*var\(--vscode-editor-background\)/);
     assert.match(userRule[1]!, /border:\s*var\(--ensemble-border-width\)\s*solid\s*var\(--vscode-foreground\)/);
 
     // Agent messages: a distinct surface (sideBar-background), not a border,
     // so the two roles are never confused at a glance.
-    const agentRule = /#messages p\.msg-agent\s*\{([^}]*)\}/.exec(html);
-    assert.ok(agentRule, "expected a #messages p.msg-agent CSS rule");
+    const agentRule = /#messages \.msg-agent\s*\{([^}]*)\}/.exec(html);
+    assert.ok(agentRule, "expected a #messages .msg-agent CSS rule");
     assert.match(agentRule[1]!, /background-color:\s*var\(--vscode-sideBar-background\)/);
     assert.match(agentRule[1]!, /border:\s*none/);
 
     // The render script must actually apply msg-user only to the "user"
     // role, routing every other role (assistant, question) to msg-agent.
-    assert.match(html, /className\s*=\s*x\.role\s*===\s*'user'\s*\?\s*'msg-user'\s*:\s*'msg-agent'/);
+    assert.match(html, /className\s*=\s*x\.role\s*===\s*'user'\s*\?\s*'msg msg-user'\s*:\s*'msg msg-agent'/);
   });
 
   void it("gives consecutive messages a clearly larger gap than the spacing within a single message", () => {
