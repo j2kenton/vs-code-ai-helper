@@ -546,14 +546,14 @@ void describe("StageNode — done review stage icon", () => {
     );
   });
 
-  void it('shows "—/10" (never reviewed), not a blank description, for a done review stage when readiness data is absent', () => {
+  void it('shows "no score" (never reviewed), not a blank description, for a done review stage when readiness data is absent', () => {
     const task = makeTask("impl");
     const node = new StageNode(task, "plan-low-review", "done", undefined, undefined);
 
     assert.strictEqual(
       node.description,
-      "—/10",
-      `Expected "—/10" for a done review stage with no readiness, got "${node.description}"`
+      "no score",
+      `Expected "no score" for a done review stage with no readiness, got "${node.description}"`
     );
   });
 
@@ -648,13 +648,13 @@ void describe("reviewReadiness.parseReadiness", () => {
   void it('should return null score and neutral label for missing readiness', () => {
     const result = parseReadiness("No readiness score here");
     assert.strictEqual(result.score, null);
-    assert.strictEqual(result.label, "—/10");
+    assert.strictEqual(result.label, "no score");
   });
 
   void it('should return neutral label for empty content', () => {
     const result = parseReadiness("");
     assert.strictEqual(result.score, null);
-    assert.strictEqual(result.label, "—/10");
+    assert.strictEqual(result.label, "no score");
   });
 });
 
@@ -1565,6 +1565,18 @@ void describe("StageNode — running review row shows the previous score", () =>
     assert.ok(handle);
     try {
       const node = new StageNode(task, "impl-high-review", "current", undefined, undefined);
+      assert.strictEqual(node.description, "running");
+    } finally {
+      taskOperations.end(handle);
+    }
+  });
+
+  void it('does not name a previous review that gave no score', () => {
+    const task = makeTask("impl-high-review");
+    const handle = beginStageOp(task, "impl-high-review");
+    assert.ok(handle);
+    try {
+      const node = new StageNode(task, "impl-high-review", "current", undefined, parseReadiness("no score in here"));
       assert.strictEqual(node.description, "running");
     } finally {
       taskOperations.end(handle);

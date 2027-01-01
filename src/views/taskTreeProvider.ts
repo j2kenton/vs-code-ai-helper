@@ -33,6 +33,7 @@ import {
 import { effectiveReviewProgressV1, readDisplayPlanChecklistProgressV1 } from "../utils/effectiveReviewProgress";
 import {
   computeReviewFreshness,
+  NO_REVIEW_SCORE_LABEL_V1,
   parseReadiness,
   parseReviewedCommitSha,
   REVIEWED_COMMIT_STAGES,
@@ -894,7 +895,7 @@ export class StageNode extends vscode.TreeItem {
       stage === "publish"
         ? describePublishRowStatusV1({
             outcome: readPublishChecksOutcomeV1(task.folderUri.fsPath),
-            hasScore: readiness !== undefined && readiness.label !== "—/10",
+            hasScore: readiness !== undefined && readiness.label !== NO_REVIEW_SCORE_LABEL_V1,
             checksOperationLive: taskOperations
               .getTaskOperations(tKey)
               .some((operation) => /publish checks/i.test(operation.label) && operation.state === "running"),
@@ -924,7 +925,7 @@ export class StageNode extends vscode.TreeItem {
       this.description =
         publishPartLabel !== undefined
           ? publishPartLabel
-          : isReviewStage(stage) && readiness?.label
+          : isReviewStage(stage) && readiness && readiness.label !== NO_REVIEW_SCORE_LABEL_V1
           ? `running... (previous: ${readiness.label})`
           : stage === "impl" && implementationProgress
             ? `running... (${formatChecklistPercentV1(implementationProgress.complete, implementationProgress.total)}%)`
@@ -962,14 +963,14 @@ export class StageNode extends vscode.TreeItem {
       // A review stage that has never produced a readable artifact at all —
       // no file yet, or a file with no parseable Readiness line — must never
       // render as a BLANK description: blank is indistinguishable from "this
-      // number doesn't apply here" (e.g. a non-review stage), while "—/10" is
-      // the one label that unambiguously means "never reviewed" (2026-09-06
-      // review, completion blocker). `readiness` already carries "—/10" via
+      // number doesn't apply here" (e.g. a non-review stage), while "no score"
+      // says that a score belongs here and there is none (2026-09-06
+      // review, completion blocker). `readiness` already carries "no score" via
       // `parseReadiness` whenever the artifact exists but has no Readiness
       // line; this closes the remaining gap where `tryReadReadiness` returns
       // `undefined` outright because no artifact exists yet.
       const readinessLabel = isReviewStage(stage)
-        ? (publishPartLabel ?? (readiness ? readiness.label : "—/10"))
+        ? (publishPartLabel ?? (readiness ? readiness.label : NO_REVIEW_SCORE_LABEL_V1))
         : undefined;
       // The implementation row's counterpart: the live checklist percentage
       // from plan-final.md, over the FIXED total (implementationChecklist.ts's
@@ -1465,7 +1466,7 @@ export async function tryReadReadiness(
  *    not the review's recorded commit is behind HEAD (display trim,
  *    2026-09-07; the tree row's tooltip still names the reviewed commit and
  *    tells the user to re-run);
- *  - idle with nothing readable at all (never reviewed): "—/10".
+ *  - idle with nothing readable at all (never reviewed): "no score".
  *
  * Returns `undefined` for a non-review stage — callers render nothing for it,
  * the same gate the implementation-percentage surfaces already apply for
@@ -1491,7 +1492,7 @@ export async function describeReviewStageScoreV1(
     stage === "publish"
       ? describePublishRowStatusV1({
           outcome: readPublishChecksOutcomeV1(folderUri.fsPath),
-          hasScore: readiness !== undefined && readiness.label !== "—/10",
+          hasScore: readiness !== undefined && readiness.label !== NO_REVIEW_SCORE_LABEL_V1,
           checksOperationLive: taskOperations
             .getTaskOperations(taskPath)
             .some((operation) => /publish checks/i.test(operation.label) && operation.state === "running"),
@@ -1502,12 +1503,14 @@ export async function describeReviewStageScoreV1(
     return publishPartLabel;
   }
   if (isRunning) {
-    return readiness?.label ? `running... (previous: ${readiness.label})` : "running...";
+    return readiness && readiness.label !== NO_REVIEW_SCORE_LABEL_V1
+      ? `running... (previous: ${readiness.label})`
+      : "running...";
   }
   // No "· stale" qualifier — see the StageNode branch this shares its
   // contract with. Both surfaces are one narrow line, and the status bar has
   // even less room than the tree row.
-  return readiness ? readiness.label : "—/10";
+  return readiness ? readiness.label : NO_REVIEW_SCORE_LABEL_V1;
 }
 
 /**

@@ -4833,13 +4833,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         ? STAGE_DISPLAY_NAMES[busyOperation.stage]
         : (busyOperation?.label ?? "the current action");
     // Always show the associated task: the task name when available,
-    // otherwise the folder's date/task-ID code — with no bracketed raw
+    // otherwise its number and date ("Task 2 (2026-12-27)") — with no bracketed raw
     // stage id. The global assistant is labeled as a global assistant.
     let label: string | undefined;
     if (target?.kind === "global") {
       label = "Global Assistant — cross-task actions (Uses the model currently set for Task Description)";
     } else if (target) {
-      const taskLabel = target.taskName ?? target.taskFolderPath.replace(/\\/g, "/").split("/").pop() ?? "task";
+      const taskLabel = notificationTaskDisplayNameV1(target.taskName, target.taskFolderPath.replace(/\\/g, "/"));
       label = `${formatTaskNameForDisplay(taskLabel)} — ${STAGE_DISPLAY_NAMES[target.stage]} stage chat`;
     }
     // Implementation row's live checklist percentage, review row's score

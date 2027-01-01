@@ -19,9 +19,28 @@ import { formatChecklistPercentV1 } from "../utils/implementationChecklist";
 import { resolveHeadCommitSha } from "../utils/gitRepoInfo";
 import { escapeTooltipHtmlV1, renderTooltipInfoTextV1, tooltipLiteralTextV1 } from "./tooltipInfoTextV1";
 import { normalizePath } from "../utils/taskRoot";
+import { notificationTaskDisplayNameV1 } from "../utils/notificationTaskContextV1";
 import { isEffectivelyPausedSyncV1, isEffectivelyPausedV1 } from "../state/effectivePauseStatusV1";
 import { PendingUserInputEvidenceV1, withWaitingForHumanFallbackV1 } from "../utils/taskWatchdogV1";
 import { readPendingUserInputEvidenceV1 } from "../utils/pendingUserInputV1";
+
+/** The task's own name; one that was never named reads "Task 2 (2026-12-27)", not its folder id. */
+function taskNameOfV1(task: IncompleteTask): string {
+  return notificationTaskDisplayNameV1(task.progress.displayName, task.folderName);
+}
+
+const STATUS_BAR_NAME_LIMIT_V1 = 40;
+
+/** The name as the bar shows it: one line, and cut when long, because the bar is shared with everything else. */
+function statusBarTaskNameV1(task: IncompleteTask): string {
+  const name = [...taskNameOfV1(task).replace(/\s+/g, " ").trim()];
+  return name.length > STATUS_BAR_NAME_LIMIT_V1 ? `${name.slice(0, STATUS_BAR_NAME_LIMIT_V1 - 1).join("").trimEnd()}…` : name.join("");
+}
+
+/** The whole name, and the folder to find it by. */
+function tooltipTaskLinesV1(task: IncompleteTask): string[] {
+  return [`Task: ${tooltipLiteralTextV1(taskNameOfV1(task))}`, `Folder: ${tooltipLiteralTextV1(task.folderName)}`];
+}
 
 /**
  * Status bar item that shows the persisted current task from CurrentTaskStore.
@@ -134,12 +153,12 @@ export class TaskStatusBar implements vscode.Disposable {
       const missing = taskToShow.progress.completedWithMissingArtifacts!
         .map((entry) => `${STAGE_DISPLAY_NAMES[entry.stage]}: ${entry.artifact}`)
         .join(", ");
-      this.item.text = `$(warning) ${taskToShow.folderName}: completed with missing artifact`;
+      this.item.text = `$(warning) ${statusBarTaskNameV1(taskToShow)}: completed with missing artifact`;
       this.item.tooltip = new vscode.MarkdownString(
         [
           `**Ensemble — completed with missing required artifact(s)**`,
           "",
-          `Task: \`${taskToShow.folderName}\``,
+          ...tooltipTaskLinesV1(taskToShow),
           `Missing when explicitly completed: ${missing}`,
           "",
           `_Click to open Ensemble menu_`,
@@ -299,24 +318,24 @@ export class TaskStatusBar implements vscode.Disposable {
     // full sentence (`detail`) stays in the tooltip for elaboration.
     const posture = owedIndicator ? undefined : this.derivePostureFields(taskToShow);
 
-    // Text: Checklist, folderName, stage display name, status, checklist
+    // Text: Checklist, task name, stage display name, status, checklist
     // percentage (impl stage only) or review score (review stages only),
     // posture
     const extraLabel = implPercentLabel ?? reviewScoreLabel;
     this.item.text =
-      `${icon} ${taskToShow.folderName}: ${STAGE_DISPLAY_NAMES[stage]}${isPaused ? " [paused]" : ""}` +
+      `${icon} ${statusBarTaskNameV1(taskToShow)}: ${STAGE_DISPLAY_NAMES[stage]}${isPaused ? " [paused]" : ""}` +
       `${extraLabel ? ` — ${extraLabel}` : ""}` +
       `${owedIndicator ? ` — ${owedIndicator.description}` : ""}` +
       `${posture ? ` — ${posture.shortLabel}` : ""}`;
     // `supportHtml` is what lets the posture sentence carry its theme-aware
     // colour span (see tooltipInfoTextV1.ts), so every dynamic value
     // interpolated below goes through `escapeTooltipHtmlV1` (or, for the
-    // folder name, `tooltipLiteralTextV1`, which also neutralises markdown).
+    // task name and folder, `tooltipLiteralTextV1`, which also neutralises markdown).
     const tooltip = new vscode.MarkdownString(
       [
         `**Ensemble — ${statusLabel} task**`,
         "",
-        `Task: ${tooltipLiteralTextV1(taskToShow.folderName)}`,
+        ...tooltipTaskLinesV1(taskToShow),
         `Stage: **${STAGE_DISPLAY_NAMES[stage]}**`,
         ...(implPercentLabel ? [`Checklist: **${escapeTooltipHtmlV1(implPercentLabel)}**`] : []),
         ...(reviewScoreLabel ? [`Review score: **${escapeTooltipHtmlV1(reviewScoreLabel)}**`] : []),
@@ -435,7 +454,7 @@ export class TaskStatusBar implements vscode.Disposable {
       if (await isEffectivelyPausedV1(taskToShow.folderUri.fsPath, taskToShow.progress)) {
         items.push({
           label: `$(debug-continue) Resume shown task`,
-          description: taskToShow.folderName,
+          description: taskNameOfV1(taskToShow),
           detail: `Resume the paused task and set to active`,
           command: "vs-code-ai-helper.resumeTask",
           arg: { task: taskToShow },
@@ -443,7 +462,7 @@ export class TaskStatusBar implements vscode.Disposable {
       } else {
         items.push({
           label: `$(file-text) Open shown task`,
-          description: taskToShow.folderName,
+          description: taskNameOfV1(taskToShow),
           detail: `Open task.md in editor`,
           command: "vs-code-ai-helper.viewTask",
           arg: { task: taskToShow },

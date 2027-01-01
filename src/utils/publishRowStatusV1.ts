@@ -2,7 +2,7 @@
  * bugs5 Steps 11 and 18: what the Tasks pane's Publish row says before a Publish review score exists.
  *
  * Publish is two parts (checks, then an AI review that gives the score). Until the review has scored,
- * the row says where Publish has got to instead of "—/10", and a checks run whose process is gone is
+ * the row says where Publish has got to instead of "no score", and a checks run whose process is gone is
  * "Checks interrupted", never "running".
  */
 import * as os from "node:os";
@@ -31,7 +31,7 @@ function checksFailedLabel(failedCommands: readonly string[] | undefined): strin
 
 const CHECKS_PASSED_LABEL_V1 = "Checks passed · AI review not run yet";
 
-/** The Publish row text, or undefined when the score (or the usual "—/10") should show. */
+/** The Publish row text, or undefined when the score (or the usual "no score") should show. */
 export function describePublishRowStatusV1(input: PublishRowStatusInputV1): string | undefined {
   if (input.hasScore) {
     return undefined;
