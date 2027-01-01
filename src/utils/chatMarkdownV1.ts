@@ -6,8 +6,9 @@
  * (`chatView.ts`) builds each piece with its own fixed tags and sets the words as text. HTML in a message stays
  * visible as typed, pictures are never loaded, and a link shows its address and is not clickable.
  *
- * What is not recognised is left exactly as written. Underscores never format, because `__init__` and `_private`
- * are far more common here than underscore emphasis, and the marks in a path such as `src/**` are left alone.
+ * What is not recognised is left exactly as written. Underscores format only around a whole paragraph, as in
+ * Ensemble's own notes, because `__init__` and `_private` are far more common here than underscore emphasis. The
+ * marks in a path such as `src/**` are left alone.
  */
 export type ChatInlineV1 =
   | string
