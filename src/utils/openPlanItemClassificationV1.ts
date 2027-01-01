@@ -20,13 +20,16 @@
  * Pure: no I/O. The test-evidence rule itself is not touched.
  */
 import { isTestDependentChecklistItemV1, normalizeChecklistItemTextV1 } from "./implementationChecklist";
+import { isPublishSettledItemV1 } from "./publishSettledItemV1";
 
 export type OpenPlanItemCategoryV1 =
   | "refused-by-round"
   | "awaiting-test-report"
   | "verified-by-review-no-report"
   | "claimed-built"
-  | "not-reached";
+  | "not-reached"
+  /** f10 item 4: only Publish Checks can run this check. */
+  | "waiting-for-publish";
 
 export interface ClassifiedOpenPlanItemV1 {
   readonly itemText: string;
@@ -63,6 +66,15 @@ const NOT_REACHED_REASON_V1 = "not reached: the round did not report it built or
 export function classifyOpenPlanItemV1(input: ClassifyOpenPlanItemInputV1): ClassifiedOpenPlanItemV1 {
   const roundReason = input.roundReason.trim();
   const testDependent = isTestDependentChecklistItemV1(input.itemText);
+  // First, before the round's own reason: a round that "could not" run a Publish check is expected.
+  if (isPublishSettledItemV1(input.itemText)) {
+    return {
+      itemText: input.itemText,
+      category: "waiting-for-publish",
+      testDependent,
+      reason: "only Publish Checks can run this check; Publish settles it",
+    };
+  }
   if (roundReason.length > 0) {
     return {
       itemText: input.itemText,
@@ -117,6 +129,7 @@ const CATEGORY_HEADINGS_V1: Readonly<Record<OpenPlanItemCategoryV1, string>> = {
   "verified-by-review-no-report": "Verified built by the review",
   "claimed-built": "Reported built by the round",
   "not-reached": "Not reached by the round",
+  "waiting-for-publish": "Waiting for Publish Checks",
 };
 
 const CATEGORY_ORDER_V1: readonly OpenPlanItemCategoryV1[] = [
@@ -125,6 +138,7 @@ const CATEGORY_ORDER_V1: readonly OpenPlanItemCategoryV1[] = [
   "awaiting-test-report",
   "claimed-built",
   "verified-by-review-no-report",
+  "waiting-for-publish",
 ];
 
 /** The card's evidence block: items grouped by category, each with its own reason. */
@@ -144,7 +158,8 @@ export function formatClassifiedOpenPlanItemsV1(items: readonly ClassifiedOpenPl
 /**
  * True when every open item is held only by missing test evidence (or is
  * review-verified and held only by it), so the real recovery is an editing
- * round that runs the named tests.
+ * round that runs the named tests. An item waiting for Publish Checks is never
+ * counted as one: no editing round can produce its evidence.
  */
 export function onlyMissingTestEvidenceV1(items: readonly ClassifiedOpenPlanItemV1[]): boolean {
   return (

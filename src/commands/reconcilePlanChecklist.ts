@@ -5,6 +5,7 @@ import {
   formatLatchAutoClearedLineV1,
   VerifiedCompleteReviewOutcomeV1,
 } from "../utils/latchAutoClearV1";
+import { hasOpenStopCardForStageV1 } from "../utils/stopCardReplacementV1";
 import { forwardInViewerV1 } from "../services/viewerForwardingV1";
 import { TaskInventory } from "../state/taskInventory";
 import { resolveTaskContext, ResolvedTaskContext } from "../utils/resolveTaskContext";
@@ -1551,7 +1552,9 @@ export async function runAutomaticChecklistReconciliationV1(
 export type ReconcileDecisionPostResultV1 =
   | { readonly kind: "posted" }
   | { readonly kind: "noChecklist" }
-  | { readonly kind: "noContext" };
+  | { readonly kind: "noContext" }
+  /** f10 item 4: a stop card for this stage is already open. The flag stays set; nothing to warn about. */
+  | { readonly kind: "suppressed-by-stop-card" };
 
 /**
  * Builds the evidence and posts the `reconcilePlanChecklist` decision for an
@@ -1610,7 +1613,9 @@ export async function postReconcilePlanChecklistDecisionV1(
    * verbatim and the checklist sentence is demoted to "Separately, …" so
    * the rejection is always read first.
    */
-  rejectionLeadNote?: string
+  rejectionLeadNote?: string,
+  /** True when the owner ran "Mark Plan Checklist Reconciled" themselves. */
+  options?: { readonly ownerAsked?: boolean }
 ): Promise<ReconcileDecisionPostResultV1> {
   // bugs4 item 15: with no triggering summary in scope, the claims that set the latch
   // are read back from the latching round's run log (complete lists only), so the card
@@ -2028,6 +2033,12 @@ export async function postReconcilePlanChecklistDecisionV1(
   const fastForwardState = getFastForwardRunStateV1(taskFolderPath);
   const ffResume = fastForwardResumeSuffixV1(taskFolderPath, fastForwardState);
 
+  // f10 item 4: the automatic card stays out of the way of a stop card for this stage; the owner's
+  // own command still posts it.
+  if (options?.ownerAsked !== true && hasOpenStopCardForStageV1(canonicalId, progress.currentStage)) {
+    return { kind: "suppressed-by-stop-card" };
+  }
+
   const decision = await postWorkflowDecisionV1(
     {
       decisionId,
@@ -2262,7 +2273,11 @@ export async function reconcilePlanChecklist(
     folderUri,
     resolved.canonicalId,
     resolved.taskFolderPath,
-    resolved.progress
+    resolved.progress,
+    undefined,
+    undefined,
+    undefined,
+    { ownerAsked: true }
   );
   if (result.kind === "noChecklist") {
     NotificationRouter.showWarning(

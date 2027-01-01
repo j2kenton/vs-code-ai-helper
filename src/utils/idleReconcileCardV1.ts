@@ -49,6 +49,8 @@ export interface IdleReconcileCardInputV1 {
    * determined, which keeps the card (absence is never positive evidence of "committed").
    */
   readonly trackedFilesHaveUncommittedChanges?: boolean;
+  /** f10 item 4: a latched-review, breaker or open-items card is open for the current stage. */
+  readonly stopCardOpen?: boolean;
 }
 
 /**
@@ -62,6 +64,9 @@ export function shouldBuildIdleReconcileCardV1(input: IdleReconcileCardInputV1):
     return false;
   }
   if (progress.status === "completed" || progress.status === "archived") {
+    return false;
+  }
+  if (input.stopCardOpen === true) {
     return false;
   }
   if (input.dismissals[input.taskKey] === idleReconcileGenerationV1(progress)) {

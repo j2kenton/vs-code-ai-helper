@@ -296,19 +296,26 @@ void describe("RC8 item 4: a clean review advances while the checklist is flagge
     }
   });
 
-  void it("(a2) latched, clean, every open item is a verification item: Move on is recommended", async () => {
-    const plan = [
-      "<!-- ensemble:implementation-checklist -->",
-      "",
-      "- [x] 1. Item one",
-      "- [ ] 2. Verify the fix by running the unit tests on the dev box",
-      "",
-    ].join("\n");
-    const { latchedCards, stage } = await route("latched-verification", { latched: true, review: CLEAN, plan });
+  const oneOpen = (item: string): string =>
+    ["<!-- ensemble:implementation-checklist -->", "", "- [x] 1. Item one", `- [ ] 2. ${item}`, ""].join("\n");
+  // Item one must be reviewer-verified for nothing ticked to be left unverified.
+  const verifiedOne = reviewText({ verified: ["1. Item one"] });
+
+  void it("(a2) latched, clean, every open item is one only Publish can settle: Move on is recommended", async () => {
+    const plan = oneOpen("Confirm the full check run listed in `publish-review.md`");
+    const { latchedCards, stage } = await route("latched-publish-only", { latched: true, review: verifiedOne, plan });
     assert.equal(stage, "impl-high-review");
     assert.equal(latchedCards.length, 1);
     const recommendation = latchedCards[0]!.recommendation;
     assert.equal(recommendation.kind === "option" ? recommendation.optionId : undefined, "moveOn");
+    assert.match(recommendation.reasoning, /Publish settles it/);
+  });
+
+  void it("(a2b) a check Publish does not run gets no Move on recommendation", async () => {
+    const plan = oneOpen("Verify the fix by running the unit tests on the dev box");
+    const { latchedCards } = await route("latched-verification", { latched: true, review: verifiedOne, plan });
+    assert.equal(latchedCards.length, 1);
+    assert.equal(latchedCards[0]!.recommendation.kind, "none");
   });
 
   void it("(a3) latched self-ticks do not advance without reviewer verification", async () => {

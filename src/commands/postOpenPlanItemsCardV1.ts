@@ -13,7 +13,18 @@ import {
   normalizeChecklistItemTextV1,
   unescapeChecklistItemTextV1,
 } from "../utils/implementationChecklist";
-import { parseReviewVerifiedCompleteV1 } from "../utils/reviewReadiness";
+import {
+  meetsAutoAdvanceThreshold,
+  parseReadiness,
+  parseReviewBlockersDetailed,
+  parseReviewVerifiedCompleteV1,
+} from "../utils/reviewReadiness";
+import { getAutoAdvanceScoreThreshold } from "../config/settings";
+import { resolveConfiguredReviewStages } from "../utils/modelSelection";
+import { computeNextStage } from "../utils/stageTransition";
+import { withMoveOnSummaryV1 } from "../utils/moveOnSummaryLoaderV1";
+import { assessPlanForMoveOnV1, isPublishOnlyMoveOnV1 } from "../utils/publishSettledItemV1";
+import { hasOpenBreakerCardV1, withdrawOlderStopCardsV1 } from "../utils/stopCardReplacementV1";
 import { detectTestsRefusedV1 } from "../utils/testsRefusedV1";
 import { postWorkflowDecisionV1 } from "../utils/workflowDecisionDispatchV1";
 import type { ChatTarget } from "../views/chatView";
@@ -96,7 +107,17 @@ export async function postOpenPlanItemsCardV1(input: {
           unescapeChecklistItemTextV1(item.text)
         )
       : [];
-  const cardInput = buildOpenPlanItemsNeedDecisionCardInputV1({
+  // f10 item 4: moving on is recommended only when every open item is Publish's to settle, nothing
+  // ticked is unverified and the latest review is clean.
+  const publishOnly = isPublishOnlyMoveOnV1(
+    assessPlanForMoveOnV1(planChecklist, input.planItemEvidence ?? [], input.planItemOwnerDecisions ?? [])
+  );
+  const nextStage =
+    publishOnly && newestReview && isCleanReviewTextV1(newestReview.text)
+      ? computeNextStage(input.stage, await resolveConfiguredReviewStages(folderUri))
+      : undefined;
+  const builtCardInput = buildOpenPlanItemsNeedDecisionCardInputV1({
+    ...(nextStage ? { publishOnlyNextStage: nextStage } : {}),
     ...(lastRoundTestsRefused
       ? { testsRefused: lastRoundTestsRefused, ...(allowedTestCommand ? { allowedTestCommand } : {}) }
       : {}),
@@ -120,6 +141,26 @@ export async function postOpenPlanItemsCardV1(input: {
     // from Apply Review with these live counters.
     resumeFastForwardV1: getFastForwardRunStateV1(folderUri.fsPath),
   });
-  const posted = await postWorkflowDecisionV1(cardInput, target);
+  // A breaker card already open says the same about the same items, and holds the task paused.
+  if (publishOnly && hasOpenBreakerCardV1(folderUri.fsPath, input.stage)) {
+    return { posted: true, openItemCount: openItemTexts.length };
+  }
+  const posted = await postWorkflowDecisionV1(
+    await withMoveOnSummaryV1(folderUri, input.stage, builtCardInput),
+    target
+  );
+  if (posted !== undefined) {
+    await withdrawOlderStopCardsV1(target, "openItems", publishOnly);
+  }
   return { posted: posted !== undefined, openItemCount: openItemTexts.length };
+}
+
+/** A review that meets the pass mark and raises no blocker. */
+function isCleanReviewTextV1(content: string): boolean {
+  const evidence = parseReviewBlockersDetailed(content);
+  return (
+    evidence.blockers.length === 0 &&
+    evidence.malformedLines.length === 0 &&
+    meetsAutoAdvanceThreshold(parseReadiness(content).score, getAutoAdvanceScoreThreshold())
+  );
 }

@@ -50,6 +50,8 @@ When the setting is confirmed, write each test, lint, type-check or build run th
 
 When the setting is unconfirmed, write no "Verified by Publish Checks:" item. Write an excluded owner step (`<!-- ensemble:excluded -->`) that names the expected command and tests and tells the owner, in its How to confirm, to check that this command appears under "Commands that ran" in `publish-review.md` and to run it by hand if it does not. A run the selected command does not cover (for example `build` when `verify` does not build) is an owner step too, never a "Verified by Publish Checks:" item.
 
+A check that only Publish can settle (a full check run, or anything read from `publish-review.md`) is written once, as an owner check or a "Verified by Publish Checks:" item. Never repeat it, or point at it, from acceptance criteria or a verification list. When writing a checklist, drop a line that only points at an owner check (for example "Confirm the full check run as described under Owner checks") instead of making it an item: no implementation round can settle such a line.
+
 Write every `<!-- ensemble:excluded -->` marker at the end of the item's own first line (its checkbox line or heading line), after the item's text, even when the item has What / Why / How sub-bullets below it. Never put the marker on a line of its own below those sub-bullets: a stray marker is flagged by the plan format check.
 
 Items under "Behaviour to confirm" describe what a person can observe (a screen, a message, a file's contents). They never contain a claim that a test, build, lint or type-check was run or passed; those claims belong only to "Verified by Publish Checks:" items.

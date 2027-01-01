@@ -57,6 +57,7 @@ import {
   describeChecklistGateGapV1,
   describeOpenAndHandOffsV1,
   listProvisionalTickedItemsV1,
+  listUncheckedChecklistItemTextsV1,
   listUnsettledPlanItemsV1,
   normalizeChecklistItemTextV1,
   resolveBlockerPlanReferencesV1,
@@ -70,6 +71,7 @@ import {
   BlockerResolver,
   describePlanDeviationV1,
   parseOwnerDecisionsNeededV1,
+  parseReviewBlockersDetailed,
   parseReviewVerifiedCompleteV1,
   ReviewBlocker,
 } from "./reviewReadiness";
@@ -83,6 +85,14 @@ import {
 } from "./workflowDecisionDispatchV1";
 import { countOpenCardsSettlingBlockersV1, describeAnswerCardsFirstV1 } from "./openCardsSettlingBlockersV1";
 import { withMoveOnSummaryV1 } from "./moveOnSummaryLoaderV1";
+import {
+  assessOpenItemsForMoveOnV1,
+  assessPlanForMoveOnV1,
+  describePublishSettlesItemsV1,
+  isPublishOnlyMoveOnV1,
+  type PublishMoveOnAssessmentV1,
+} from "./publishSettledItemV1";
+import { withdrawOlderStopCardsV1 } from "./stopCardReplacementV1";
 import {
   WorkflowDecisionOptionEffectV1,
   WorkflowDecisionOptionV1,
@@ -847,6 +857,11 @@ export interface BreakerCardContextV1 {
   /** Open items with no tick at all (neither a model claim nor an owner decision). */
   readonly unclaimedOpenItems: number;
   /**
+   * f10 item 4: absent when no open item is one only Publish can settle. `only` is true when
+   * nothing else is open and nothing ticked is unverified.
+   */
+  readonly publishSettled?: { readonly only: boolean; readonly items: readonly string[] };
+  /**
    * The gate's own count, worded once for every card: "N open, of which M are owner hand-offs;
    * T ticked, V verified by review, …". Absent when the plan has no countable checklist.
    */
@@ -864,6 +879,28 @@ export function recommendForBreakerCardV1(
   nextStageName: string | undefined
 ): WorkflowDecisionRecommendationV1 {
   const genuinelyBuildable = breaker.unclaimedOpenItems > 0 && !breaker.reviewAffirmsOpenItemsBuilt;
+  const rounds = `${breaker.zeroChangeRounds} implementation ${breaker.zeroChangeRounds === 1 ? "round" : "rounds"} in a row ` +
+    "changed no files";
+  if (breaker.publishSettled) {
+    if (breaker.publishSettled.only && nextStageName !== undefined) {
+      return {
+        kind: "option",
+        optionId: "advance",
+        reasoning:
+          `${rounds}, so another one would not either. ${describePublishSettlesItemsV1(breaker.publishSettled.items)} ` +
+          `Advancing to ${nextStageName} is the way on.`,
+      };
+    }
+    if (!breaker.publishSettled.only) {
+      return {
+        kind: "option",
+        optionId: "handleMyself",
+        reasoning:
+          `${rounds}. A check only Publish can run is open, but so are other open or unverified plan items ` +
+          "or review blockers, which need your decision first.",
+      };
+    }
+  }
   if (nextStageName !== undefined && !genuinelyBuildable) {
     return {
       kind: "option",
@@ -1752,18 +1789,7 @@ export async function askForOwnerEvidenceV1(
   }
 }
 
-/**
- * Post-1.0 fixes, item 9: a plan checklist item that only asks for a check to
- * be run or confirmed (a verification item) rather than for code to be built.
- * Used to decide which exit a latched-review card recommends: moving on is
- * reasonable when every open item is of this kind, building is not.
- */
-const VERIFICATION_ITEM_RE =
-  /^(?:step\s+\d+\s*[:—–-]\s*|\d+\.\s*)?(?:\*\*[^*]+\*\*\s*)?(?:verify|confirm|check\s+(?:that|whether)|manually|run\s+(?:the\s+)?(?:full\s+|unit\s+|targeted\s+)?(?:tests?|suite|lint|type[- ]?check|check-types|verify)|owner\s+check|inspect\s+(?:the\s+)?(?:effective|live))\b|verified by publish checks/i;
-
-export function isVerificationChecklistItemV1(itemText: string): boolean {
-  return VERIFICATION_ITEM_RE.test(itemText.trim());
-}
+export { isVerificationChecklistItemV1 } from "./publishSettledItemV1";
 
 /**
  * Post-1.0 fixes, item 9: the card a latched (`checklistProgressUnreliable`),
@@ -1793,7 +1819,9 @@ export async function postLatchedOpenItemsDecisionV1(
   const stageName = STAGE_DISPLAY_NAMES[stage];
   const nextStageName = STAGE_DISPLAY_NAMES[nextStage];
   const resumeFastForward = isFastForwardRunActiveV1(target.taskFolderPath);
-  const allVerification = open.items.length > 0 && open.items.length === open.total && open.items.every(isVerificationChecklistItemV1);
+  const assessment = await assessLatchedOpenItemsV1(target.taskFolderPath, open.items);
+  const allKnown = open.items.length === open.total;
+  const publishOnly = allKnown && isPublishOnlyMoveOnV1(assessment);
   const noun = open.total === 1 ? "plan item is" : "plan items are";
   const listed = open.items.map((item) => `- ${item}`).join("\n");
   const more = open.total > open.items.length ? `\n- …and ${open.total - open.items.length} more` : "";
@@ -1810,7 +1838,8 @@ export async function postLatchedOpenItemsDecisionV1(
       resumeKind: "continue",
       consequence:
         `Advances to ${nextStageName} and dispatches its next action${resumeFastForward ? ", continuing Fast Forward" : ""}, ` +
-        `exactly as a clean review does. ${open.total} ${noun} still open and will not be built there.`,
+        `exactly as a clean review does. ${open.total} ${noun} still open` +
+        (publishOnly ? "; Publish settles what is open." : " and will not be built there."),
       effect: {
         kind: "command",
         command: "vs-code-ai-helper.resumeAndSetTaskStage",
@@ -1841,17 +1870,25 @@ export async function postLatchedOpenItemsDecisionV1(
         "A clean review no longer holds the stage while the checklist is flagged as behind, but moving on with plan items " +
         "still open should be your decision, not the default.",
       options,
-      recommendation: allVerification
+      recommendation: publishOnly
         ? {
             kind: "option",
             optionId: "moveOn",
-            reasoning: "Every open item is a verification item, which a build round cannot complete.",
+            reasoning: describePublishSettlesItemsV1(assessment.publishItems),
           }
-        : {
-            kind: "option",
-            optionId: "backToImplementation",
-            reasoning: "At least one open item asks for work to be built.",
-          },
+        : assessment.buildItems.length > 0
+          ? {
+              kind: "option",
+              optionId: "backToImplementation",
+              reasoning: "At least one open item asks for work to be built.",
+            }
+          : {
+              kind: "none",
+              reasoning:
+                assessment.unverified.length > 0
+                  ? "Some ticked items are still unverified, so neither move is recommended."
+                  : "Some open checks are not ones Publish alone runs; decide whether each has been done.",
+            },
       gating: {
         holdsTaskPaused: false,
         unblocksProgress: true,
@@ -1860,7 +1897,46 @@ export async function postLatchedOpenItemsDecisionV1(
     }),
     { canonicalId: target.canonicalId, taskFolderPath: target.taskFolderPath, stage, taskName: target.taskName }
   );
+  if (posted !== undefined) {
+    await withdrawOlderStopCardsV1(target, "latched", publishOnly);
+  }
   return posted !== undefined;
+}
+
+/**
+ * f10 item 4: the latched card's open items against the plan of record: their full text (the card
+ * cuts long ones) and any ticked item still unverified.
+ */
+async function assessLatchedOpenItemsV1(
+  taskFolderPath: string,
+  shown: readonly string[]
+): Promise<PublishMoveOnAssessmentV1> {
+  try {
+    const folderUri = vscode.Uri.file(taskFolderPath);
+    const planText = await readTextIfExists(getCanonicalImplementationUri(folderUri));
+    if (planText !== undefined) {
+      const full = listUncheckedChecklistItemTextsV1(planText, Number.MAX_SAFE_INTEGER).items;
+      const read = await readTaskProgressStrictV1(folderUri, { expectedTaskFolder: path.basename(taskFolderPath) }).catch(
+        () => undefined
+      );
+      const progress = read?.ok ? read.decoded.progress : undefined;
+      const unverified = listProvisionalTickedItemsV1(
+        planText,
+        progress?.planItemEvidence ?? [],
+        progress?.planItemOwnerDecisions ?? []
+      ).map((item) => item.text);
+      return assessOpenItemsForMoveOnV1(
+        shown.map((item) => {
+          const start = item.replace(/(?:…|\.\.\.)\s*$/, "");
+          return full.find((candidate) => candidate.startsWith(start)) ?? item;
+        }),
+        unverified
+      );
+    }
+  } catch {
+    // Unreadable plan: judge the texts the card was given.
+  }
+  return assessOpenItemsForMoveOnV1(shown);
 }
 
 /**
@@ -2917,6 +2993,13 @@ export async function escalateReviewToHuman(
       taskName: progressHint?.displayName,
     });
     if (genericDecision !== undefined) {
+      if (breakerContext) {
+        await withdrawOlderStopCardsV1(
+          { canonicalId: normalizePath(folderUri.fsPath), taskFolderPath: folderUri.fsPath },
+          "breaker",
+          breakerContext.publishSettled?.only === true
+        );
+      }
       if (OWNER_EVIDENCE_PREFIX_RE.test(reason)) await postOwnerEvidenceQuestionV1(folderUri, stage, reason.trim(), progressHint?.displayName);
       return true;
     }
@@ -3054,11 +3137,21 @@ async function readBreakerCardContextV1(
   let reviewAffirmsOpenItemsBuilt = false;
   let provisional = 0;
   let gateCountNote: string | undefined;
+  let publishSettled: BreakerCardContextV1["publishSettled"];
+  let reviewHasBlockers = false;
   try {
     const planText = await readTextIfExists(getCanonicalImplementationUri(folderUri));
     const read = await readTaskProgressStrictV1(folderUri, { expectedTaskFolder: path.basename(folderUri.fsPath) });
     if (planText !== undefined && read.ok) {
       const motion = read.decoded.progress;
+      const assessment = assessPlanForMoveOnV1(
+        planText,
+        motion.planItemEvidence ?? [],
+        motion.planItemOwnerDecisions ?? []
+      );
+      if (assessment.publishItems.length > 0) {
+        publishSettled = { only: isPublishOnlyMoveOnV1(assessment), items: assessment.publishItems };
+      }
       const gate = countChecklistEvidenceProgressV1(
         planText,
         motion.planItemEvidence ?? [],
@@ -3071,6 +3164,8 @@ async function readBreakerCardContextV1(
       const filename = STAGE_ARTIFACT_FILENAMES[stage];
       const reviewText = filename ? await readTextIfExists(vscode.Uri.joinPath(folderUri, filename)) : undefined;
       if (reviewText !== undefined) {
+        const evidence = parseReviewBlockersDetailed(reviewText);
+        reviewHasBlockers = evidence.blockers.length > 0 || evidence.malformedLines.length > 0;
         reviewAffirmsOpenItemsBuilt = reviewNamesAllItemsBuiltV1(
           reviewText,
           listProvisionalTickedItemsV1(planText, motion.planItemEvidence ?? [], motion.planItemOwnerDecisions ?? []).map(
@@ -3089,6 +3184,10 @@ async function readBreakerCardContextV1(
     reviewAffirmsOpenItemsBuilt,
     unclaimedOpenItems: Math.max(0, planItemsOpen - provisional),
     ...(gateCountNote !== undefined ? { gateCountNote } : {}),
+    // Moving on is recommended only after a clean review.
+    ...(publishSettled
+      ? { publishSettled: { ...publishSettled, only: publishSettled.only && !reviewHasBlockers } }
+      : {}),
   };
 }
 

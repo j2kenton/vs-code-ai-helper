@@ -59,6 +59,7 @@ import {
   getQuotaObservation,
   isAuthenticationFailure,
   isCascadeEligibleFailureKind,
+  isPaymentRequiredFailureV1,
   isQuotaResetBeyondThresholdV1,
   parseQuotaResetV1,
   recordQuotaObservation,
@@ -68,7 +69,10 @@ import {
   buildChainAttemptListV1,
   chooseStopBehaviourV1,
   describeMidRoundOutcomeV1,
+  describeChainResetsV1,
+  formatResetClockV1,
   type BackupAttemptRecordV1,
+  type ChainResetV1,
 } from "../utils/stopBehaviourV1";
 import {
   authFailureRescueNoteV1,
@@ -1320,6 +1324,23 @@ export async function runImplementationForModel(options: {
   // that ran last): its own "tried and failed" record is the headline again.
   const headlineModelLabel = (): string | undefined =>
     options.modelId !== undefined && options.modelId.length > 0 ? labelForBackup(options.modelId) : undefined;
+  // f10 item 2: the first attempt, kept before the backup loop can replace the result, so a chain
+  // that fails throughout names every model, the first one first.
+  const firstResult = result;
+  const firstAttempt = {
+    providerLabel: primaryProviderLabel,
+    modelLabel: headlineModelLabel(),
+    errorMessage: result.errorMessage,
+    failureKind: result.failureKind,
+    capacity: result.providerCapacity === true,
+    signInFailed: authFailure,
+    resetAt:
+      resolveKnownResetAt() ??
+      (result.failureKind === "payment-required"
+        ? undefined
+        : parseQuotaResetV1(result.errorMessage, new Date())),
+  };
+  let backupSignInFailedLabel: string | undefined;
   if (
     (authFailure ? crossProviderAuthCandidates.length > 0 : isCascadeEligibleFailureKind(result.failureKind)) &&
     primaryLeftTreeClean &&
@@ -1390,8 +1411,9 @@ export async function runImplementationForModel(options: {
             label: labelForBackup(backupModel),
             outcome: "held-back",
             reason: `the stage's primary is known to be limited${
-              observation.resetAt ? ` until ${observation.resetAt}` : ""
+              observation.resetAt ? ` until ${formatResetClockV1(observation.resetAt, new Date())}` : ""
             }`,
+            ...(observation.resetAt ? { resetAt: observation.resetAt } : {}),
           });
           continue;
         }
@@ -1633,6 +1655,7 @@ export async function runImplementationForModel(options: {
       // Nothing rescued the round: the sign-in failure is the actionable headline, as it was when
       // an availability auth failure ended the cascade.
       result = lastBackupAuthFailure.result;
+      backupSignInFailedLabel = lastBackupAuthFailure.providerLabel;
       primaryProviderLabel = lastBackupAuthFailure.providerLabel;
       options.modelId = lastBackupAuthFailure.model;
     }
@@ -2110,8 +2133,8 @@ export async function runImplementationForModel(options: {
     // which is simply false for a `never-switch` stage that DOES have a
     // configured chain. Distinguish them from the resolved chain directly.
     const neverSwitchConfigured = chain !== undefined && chain.strategy === "never-switch";
-    const stagePrimaryModelV1 =
-      retryPrimaryCandidate ?? (chain ? getStageDisabledPrimaryV1(chain.originStage) : undefined);
+    const disabledStagePrimaryV1 = chain ? getStageDisabledPrimaryV1(chain.originStage) : undefined;
+    const stagePrimaryModelV1 = retryPrimaryCandidate ?? disabledStagePrimaryV1;
     const stagePrimaryLabelV1 =
       stagePrimaryModelV1 !== undefined ? labelForBackup(stagePrimaryModelV1) : undefined;
     // RC4 item 1: backups switched off on the stage's own chain never reach
@@ -2141,12 +2164,92 @@ export async function runImplementationForModel(options: {
         }
       }
     }
+    // f10 item 2: the same skipped-primary record when the cascade never ran because the
+    // remembered backup failed with an error that is not retried.
+    if (
+      retryPrimaryCandidate !== undefined &&
+      !terminalAuthFailure &&
+      !isCascadeEligibleFailureKind(result.failureKind) &&
+      !backupRecords.some((record) => record.label === stagePrimaryLabelV1)
+    ) {
+      const observation = getQuotaObservation(options.stage, retryPrimaryCandidate);
+      if (
+        observation !== undefined &&
+        (observation.state === "exhausted" || observation.state === "entitlement-blocked") &&
+        (observation.resetAt === undefined || Date.parse(observation.resetAt) > Date.now())
+      ) {
+        backupRecords.push({
+          label: labelForBackup(retryPrimaryCandidate),
+          outcome: "held-back",
+          reason: `the stage's primary is known to be limited${
+            observation.resetAt ? ` until ${formatResetClockV1(observation.resetAt, new Date())}` : ""
+          }`,
+          ...(observation.resetAt ? { resetAt: observation.resetAt } : {}),
+        });
+      }
+    }
+    const disabledStagePrimaryLabelV1 = disabledStagePrimaryV1 === undefined ? undefined : labelForBackup(disabledStagePrimaryV1);
+    const markedRecords = backupRecords.map((record) =>
+      record.label === stagePrimaryLabelV1 || record.label === disabledStagePrimaryLabelV1
+        ? { ...record, isPrimary: true }
+        : record
+    );
+    // Every failed model is named when a backup ran and nothing rescued the round. A sign-in
+    // failure on the first model alone keeps its own explanation below.
+    const lastTriedBackup = [...backupRecords].reverse().find((record) => record.outcome === "tried-and-failed");
+    const namesEveryModel =
+      backupRecords.length > 0 && (stopBehaviour !== "alert-and-stop" || result !== firstResult || lastTriedBackup !== undefined);
+    // Name whichever sign-ins actually failed. A backup's availability failure is a copy of the first
+    // result, diagnostic text included, so its own label is the only reliable sign of it.
+    const endingBackupSignInFailed =
+      backupSignInFailedLabel !== undefined ||
+      (result !== firstResult &&
+        (result.authFailure === true || isAuthenticationFailure(result.authDiagnosticText ?? result.errorMessage)));
+    const signInTargets = new Set([
+      ...(authFailure ? [firstAttempt.providerLabel] : []),
+      ...(endingBackupSignInFailed ? [primaryProviderLabel] : []),
+    ]);
+    const chainRemedyTextV1 = (): string => {
+      const now = new Date();
+      const resets: ChainResetV1[] = [];
+      const addReset = (label: string, resetAt: string | undefined, reason: string | undefined): void => {
+        if (resetAt !== undefined) {
+          resets.push({ label, resetAt, reason, far: isQuotaResetBeyondThresholdV1(resetAt, now) });
+        }
+      };
+      addReset(firstAttempt.providerLabel, firstAttempt.resetAt, firstAttempt.errorMessage);
+      for (const record of markedRecords) {
+        const fromReason =
+          record.outcome === "disabled" || isPaymentRequiredFailureV1(record.reason)
+            ? undefined
+            : parseQuotaResetV1(record.reason, now);
+        addReset(record.label, record.resetAt ?? fromReason, record.reason);
+      }
+      if (resets.length > 0) {
+        return describeChainResetsV1(resets, now);
+      }
+      return firstAttempt.failureKind === "payment-required"
+        ? "Add credits or choose a free model. Payment-required failures do not have a quota reset schedule."
+        : buildQuotaRemedyTextV1(undefined);
+    };
     // Item 8: the explanation belongs on the returned/recorded failure
     // itself (as the dirty-tree branch above already does by rewriting
     // `errorMessage`), not only on the transient `onProgress` stream — a run
     // log or chat entry built from the returned result must carry it too.
-    const explanation =
-      stopBehaviour === "alert-and-stop"
+    const explanation = namesEveryModel
+      ? describeMidRoundOutcomeV1(firstAttempt.providerLabel, firstAttempt.errorMessage, {
+          kind: "backupsExhausted",
+          failureKind: firstAttempt.failureKind,
+          ...(firstAttempt.capacity ? { capacity: true } : {}),
+          ...(firstAttempt.signInFailed ? { signInFailed: true } : {}),
+          ...(signInTargets.size > 0 ? { signInTo: [...signInTargets].join(" and ") } : {}),
+          // The first model is already the headline: never "held back" as well.
+          backups: markedRecords.filter(
+            (record) => !(record.outcome === "held-back" && record.label === firstAttempt.modelLabel)
+          ),
+          remedyText: chainRemedyTextV1(),
+        }, firstAttempt.modelLabel)
+      : stopBehaviour === "alert-and-stop"
         ? describeMidRoundOutcomeV1(primaryProviderLabel, result.errorMessage, {
             kind: "authFailureBackupWithheld",
             dirtyTree: result.filesChangedUnknown !== true && result.filesChanged.length > 0,
@@ -2155,14 +2258,11 @@ export async function runImplementationForModel(options: {
               if (chain === undefined || chain.strategy !== "switch-to-backup") {
                 return undefined;
               }
-              const records: BackupAttemptRecordV1[] = [];
-              for (const record of backupRecords) {
-                if (record.outcome === "tried-and-failed") {
-                  records.push(record);
-                }
-              }
+              const records: BackupAttemptRecordV1[] = markedRecords.filter(
+                (record) => !(record.outcome === "held-back" && record.label === firstAttempt.modelLabel)
+              );
               const disabledPrimary = getStageDisabledPrimaryV1(chain.originStage);
-              if (disabledPrimary !== undefined) {
+              if (disabledPrimary !== undefined && !records.some((record) => record.label === labelForBackup(disabledPrimary))) {
                 records.push({
                   label: labelForBackup(disabledPrimary),
                   outcome: "disabled",
@@ -2171,6 +2271,7 @@ export async function runImplementationForModel(options: {
                 });
               }
               for (const disabledModel of listStageDisabledBackupsV1(chain.originStage)) {
+                if (records.some((record) => record.label === labelForBackup(disabledModel))) continue;
                 records.push({
                   label: labelForBackup(disabledModel),
                   outcome: "disabled",
@@ -2197,15 +2298,6 @@ export async function runImplementationForModel(options: {
               return records.length > 0 ? records : undefined;
             })(),
           }, headlineModelLabel())
-        : backupRecords.length > 0
-          ? describeMidRoundOutcomeV1(primaryProviderLabel, result.errorMessage, {
-              kind: "backupsExhausted",
-              ...(result.providerCapacity === true ? { capacity: true } : {}),
-              backups: backupRecords.map((record) =>
-                record.label === stagePrimaryLabelV1 ? { ...record, isPrimary: true } : record
-              ),
-              remedyText: resolveFailureRemedyTextV1(),
-            }, headlineModelLabel())
         : !isCascadeEligibleFailureKind(result.failureKind)
           ? describeMidRoundOutcomeV1(primaryProviderLabel, result.errorMessage, {
               kind: "notCascadeEligible",
@@ -2240,18 +2332,20 @@ export async function runImplementationForModel(options: {
       const chainAttemptsV1 =
         backupRecords.length > 0
           ? buildChainAttemptListV1(
-              primaryProviderLabel,
-              headlineModelLabel(),
-              result.errorMessage,
-              backupRecords.map((record) =>
-                record.label === stagePrimaryLabelV1 ? { ...record, isPrimary: true } : record
-              )
+              firstAttempt.providerLabel,
+              firstAttempt.modelLabel,
+              firstAttempt.errorMessage,
+              markedRecords
             )
           : undefined;
       return withActualIdentity(
         {
           ...result,
           errorMessage: explanation,
+          // The failure that ended the chain, for a reader that classifies it.
+          ...(namesEveryModel && (result === firstResult ? lastTriedBackup?.reason : result.errorMessage)
+            ? { chainEndingErrorV1: result === firstResult ? lastTriedBackup?.reason : result.errorMessage }
+            : {}),
           ...(chainAttemptsV1 !== undefined && chainAttemptsV1.length > 0 ? { chainAttemptsV1 } : {}),
           ...(terminalAuthFailure ? { authFailure: true } : {}),
         },

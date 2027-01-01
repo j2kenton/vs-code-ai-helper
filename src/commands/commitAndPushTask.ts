@@ -29,7 +29,8 @@ import { runPublishScopeCheck } from "../utils/publishScopeCheck";
 import { describeSinceLastPublishPassV1 } from "../utils/lastPublishPassV1";
 import { beginCompletePublishRunV1, recordCompletePublishRunV1 } from "../utils/recordCompletePublishRunV1";
 import { checkPublishPreflight } from "../utils/publishPreflight";
-import { runGitCommand, resolveGitRepo, checkGitPublishReadiness, GitPublishReadiness, resolveHeadCommitSha, repoRelativePathV1 } from "../utils/gitRepoInfo";
+import { runGitCommand, resolveGitRepo, checkGitPublishReadiness, GitPublishReadiness, resolveHeadCommitSha, repoRelativePathV1, describeUpstreamRemoteV1 } from "../utils/gitRepoInfo";
+import { describePushFailureV1, type PushFailureTextV1 } from "../utils/pushFailureTextV1";
 import { buildCommitPushUnstagedListV1, describeCommitPushUnstagedListV1 } from "../utils/commitPushUnstagedListV1";
 import { refreshStaleReviewBannersForTaskV1 } from "../utils/reviewFreshness";
 import { runLintingFixes } from "./runLintingFixes";
@@ -3641,7 +3642,13 @@ export async function stageAndCommitCommitPushV1(
  *
  * @internal exported for the commitPush.v1 row and for testing
  */
-export type CommitPushPushResultV1 =
+export type CommitPushPushResultV1 = {
+  /** Short ID of the commit that was (or was not) pushed; "" when it could not be read. */
+  readonly commit: string;
+  readonly branch: string;
+  /** `<remote>/<branch>` the push was aimed at. */
+  readonly destination: string;
+} & (
   | {
       readonly kind: "completed";
       // The exact success text (plan §3.8: "the coordinator owns ...
@@ -3654,7 +3661,9 @@ export type CommitPushPushResultV1 =
       readonly kind: "notCompleted";
       readonly reason: Extract<CommitAndPushNotCompletedReasonV1, "pushFailed">;
       readonly detail: string;
-    };
+      readonly failure: PushFailureTextV1;
+    }
+);
 
 export async function pushCommitPushV1(
   resolvedTask: ResolvedTaskContext,
@@ -3670,32 +3679,43 @@ export async function pushCommitPushV1(
     },
     async (progress): Promise<CommitPushPushResultV1> => {
       progress.report({ message: "Pushing to remote..." });
+      const commit = await runGitCommand(repoRoot, "rev-parse", ["--short", "HEAD"])
+        .then(({ stdout }) => stdout.trim())
+        .catch(() => "");
+      const destination = hasUpstream ? pushDestination : `${singleRemote}/${currentBranch}`;
+      const pushed = { commit, branch: currentBranch, destination };
+      // English error text whatever the system language, so it can be recognised.
+      const pushEnv = { LC_ALL: "C" };
       try {
         if (hasUpstream) {
-          await runGitCommand(repoRoot, "push", []);
+          await runGitCommand(repoRoot, "push", [], pushEnv);
         } else if (singleRemote) {
-          await runGitCommand(repoRoot, "push", [
-            "-u",
-            singleRemote,
-            currentBranch,
-          ]);
+          await runGitCommand(repoRoot, "push", ["-u", singleRemote, currentBranch], pushEnv);
         }
         return {
+          ...pushed,
           kind: "completed",
           detail: `Successfully committed and pushed ${commitPushTaskLabel(resolvedTask)} to ${pushDestination}`,
         };
       } catch (error) {
         // Push failed after commit was created — keep the local commit.
         // Do NOT automatically roll back: this mutates the user's git
-        // history without their explicit instruction. Tell them how to
-        // undo manually.
+        // history without their explicit instruction.
+        const remote = await describeUpstreamRemoteV1(repoRoot, currentBranch, singleRemote);
+        const failure = describePushFailureV1({
+          errorText: getErrorMessage(error),
+          remoteName: remote.remoteName,
+          remoteUrl: remote.remoteUrl,
+          branch: hasUpstream ? remote.remoteBranch : currentBranch,
+        });
         return {
+          ...pushed,
           kind: "notCompleted",
           reason: "pushFailed",
+          failure,
           detail:
-            `Push failed. Your local commit was kept — it has NOT been rolled back automatically.\n\n` +
-            `To undo the commit manually: git reset --mixed HEAD~1\n\n` +
-            `Error: ${getErrorMessage(error)}`,
+            `Push failed: ${failure.reason}. Your local commit was kept — it has NOT been rolled back automatically.\n\n` +
+            `Next: ${failure.nextStep}`,
         };
       }
     }

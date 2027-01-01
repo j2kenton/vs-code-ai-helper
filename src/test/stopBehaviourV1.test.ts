@@ -11,7 +11,27 @@ import { describe, it } from "node:test";
 import {
   chooseStopBehaviourV1,
   describeMidRoundOutcomeV1,
+  describeChainResetsV1,
 } from "../utils/stopBehaviourV1";
+
+void describe("describeChainResetsV1 (f10 item 2)", () => {
+  // A fixed clock: 08:00 UTC is 10:00 in Jerusalem.
+  const now = new Date("2026-12-31T08:00:00.000Z");
+  const reason = "resets 11am (Asia/Jerusalem)";
+
+  void it("names the time in the provider's zone, and the date only when it is not today", () => {
+    const today = describeChainResetsV1(
+      [{ label: "Claude Code CLI", resetAt: "2026-12-31T09:00:00.000Z", reason, far: false }],
+      now
+    );
+    assert.match(today, /^Claude Code's limit resets at 11:00( \(Asia\/Jerusalem\))?; run it again after that\.$/);
+    const later = describeChainResetsV1(
+      [{ label: "Claude Code CLI", resetAt: "2027-01-03T09:00:00.000Z", reason, far: true }],
+      now
+    );
+    assert.match(later, /resets at 11:00.* on 3 Jan; switch the stage's model before rerunning rather than waiting\.$/);
+  });
+});
 
 void describe("chooseStopBehaviourV1", () => {
   void it("parks and schedules a quota failure with a known, near reset", () => {
@@ -212,6 +232,7 @@ void describe("describeMidRoundOutcomeV1", () => {
   void it("RC4 item 1: backupsExhausted names each backup, its outcome and the remedy", () => {
     const text = describeMidRoundOutcomeV1("Claude Code (sonnet@high)", "You've hit your session limit", {
       kind: "backupsExhausted",
+      failureKind: "quota",
       backups: [
         { label: "Copilot claude-sonnet-5.5", outcome: "tried-and-failed", reason: "model unavailable" },
         { label: "Codex gpt-5", outcome: "held-back", reason: "it produced no file changes in 3 recent round(s)" },
@@ -229,6 +250,7 @@ void describe("describeMidRoundOutcomeV1", () => {
   void it("RC4 item 1: backupsExhausted works with the unknown-reset remedy", () => {
     const text = describeMidRoundOutcomeV1("Claude Code", undefined, {
       kind: "backupsExhausted",
+      failureKind: "quota",
       backups: [{ label: "Copilot x", outcome: "held-back", reason: "unavailable: not signed in" }],
       remedyText: "Rerun this stage later, or switch the stage's model.",
     });

@@ -42,8 +42,11 @@ import { createAdmissionHeldNotifierV1 } from "./releaseStuckAdmissionMarkers";
 import {
   describeHandOverRoundFindingV1,
   findHandOverRoundFindingV1,
+  handOverRoundRanV1,
   findPendingDecisionForRoundV1,
 } from "../utils/handOverLedgerAgreementV1";
+import { withdrawLatchClearedOfferV1 } from "../utils/stopCardReplacementV1";
+import { describeRunLogResultBodyV1 } from "../utils/stopBehaviourV1";
 import {
   clearStageActionRefusalReasonV1,
   clearStageActionTerminalOutcomeV1,
@@ -827,6 +830,48 @@ export function describeDeclinedHandOverV1(
     : `the queued ${commandName} command returned without starting a round and recorded no cause; check the run log in the task's runs folder`;
 }
 
+/** f10 item 4: why an empty round that claimed nothing sets the flag. */
+const EMPTY_ROUND_LATCH_REASON_V1 =
+  "the review was clean and the implementation round changed nothing, but plan items are still unticked";
+
+/**
+ * f10 item 4: the one way the plan-checklist flag is set here. `apply` is used inside the write that
+ * sets it; `withdrawStaleOffer` then withdraws the "no longer flagged unreliable" card, which the
+ * flag just made untrue.
+ */
+/** @internal exported for testing */
+export function planChecklistLatchV1(folderUri: vscode.Uri): {
+  readonly apply: <T extends object>(current: T, reason: string) => T & {
+    checklistProgressUnreliable: true;
+    checklistProgressUnreliableSetAt: string;
+    checklistProgressUnreliableReason: string;
+    updatedAt: string;
+  };
+  readonly withdrawStaleOffer: () => Promise<void>;
+} {
+  let latched = false;
+  return {
+    apply: (current, reason) => {
+      latched = true;
+      const at = new Date().toISOString();
+      return {
+        ...current,
+        checklistProgressUnreliable: true,
+        checklistProgressUnreliableSetAt: at,
+        checklistProgressUnreliableReason: reason,
+        updatedAt: at,
+      };
+    },
+    withdrawStaleOffer: async () => {
+      if (!latched) return;
+      await withdrawLatchClearedOfferV1(
+        { canonicalId: normalizePath(folderUri.fsPath), taskFolderPath: folderUri.fsPath },
+        "the plan checklist is flagged unreliable again"
+      );
+    },
+  };
+}
+
 /** The manual step, naming the stage only when the action's own name does not already. */
 function handOverManualStepV1(stage: TaskStage, kind: HandOverKindV1): string {
   const action = kind === "implementation" ? "Run Implementation" : "Run Review with AI";
@@ -945,19 +990,28 @@ export async function warnHandOverNotStartedV1(
       return;
     }
   }
+  const statedReason =
+    cause === "declined"
+      ? options.downstreamReason ?? peekRecentStageActionRefusalReasonV1(folderUri.fsPath)
+      : undefined;
+  const typedRefusal = cause === "declined" ? peekRecentTypedStageActionRefusalV1(folderUri.fsPath) : undefined;
   const causeText =
     cause === "declined"
-      ? describeDeclinedHandOverV1(
-          kind,
-          options.downstreamReason ?? peekRecentStageActionRefusalReasonV1(folderUri.fsPath),
-          peekRecentTypedStageActionRefusalV1(folderUri.fsPath)
-        )
+      ? describeDeclinedHandOverV1(kind, statedReason, typedRefusal)
       : HAND_OVER_CAUSE_TEXT_V1[cause];
+  // f10 item 2: a round that ran is never described as not started when the only thing known
+  // about the follow-up is that no cause was recorded.
+  const noCauseForARoundThatRan =
+    finding !== undefined &&
+    handOverRoundRanV1(finding) &&
+    cause === "declined" &&
+    !statedReason?.trim() &&
+    !typedRefusal;
   // A gated round's own sentence IS the cause. For any other terminal round the
   // hand-over's genuine drop or decline reason is kept alongside it: what
   // happened to an earlier round must never hide why the follow-up did not run.
   const followUpCause =
-    finding?.kind === "terminal-round"
+    finding?.kind === "terminal-round" && !noCauseForARoundThatRan
       ? ` The automatic ${kind === "implementation" ? "Implementation round" : "review"} did not start because ${causeText}.`
       : "";
   const noticeText = finding
@@ -16284,7 +16338,7 @@ async function executeImplementationRun(
     result.filesChanged.length > 0
       ? result.filesChanged.map((f) => `- ${f}`).join("\n")
       : "_none recorded_"
-  }\n\n${formatRoundLineCountV1(roundLineCount)}\n\n${result.cascadeNoteV1 ? `${backupUsedRunLogNoteV1(result.cascadeNoteV1, result.storedModelId)}\n\n` : ""}${result.summary ?? result.errorMessage ?? ""}${
+  }\n\n${formatRoundLineCountV1(roundLineCount)}\n\n${result.cascadeNoteV1 ? `${backupUsedRunLogNoteV1(result.cascadeNoteV1, result.storedModelId)}\n\n` : ""}${describeRunLogResultBodyV1(result)}${
     // 1.19.8 report item 10, part 2: a failed CLI round keeps its exit code or signal and last output lines.
     result.status === "failed" && result.exitDiagnosticsV1 !== undefined
       ? `\n\n${formatCliExitDiagnosticsSectionV1(result.exitDiagnosticsV1)}`
@@ -17202,6 +17256,7 @@ async function executeImplementationRun(
       // rounds are deliberately let past that gate too, and this round
       // FINISHED regardless of classification, so its ledger state is
       // "completed" here too (see the gate block's own comment above).
+      const zeroChangeLatch = planChecklistLatchV1(folderUri);
       const zeroChangeTerminalization = await terminalizeRoundV1(
         implRoundId,
         "completed",
@@ -17216,14 +17271,12 @@ async function executeImplementationRun(
               zeroChangeRounds > 0 ? zeroChangeRounds : undefined
             );
             return checklistUnderrecordingConfirmedByReview && !current.checklistProgressUnreliable
-              ? {
-                  ...withStreak,
-                  checklistProgressUnreliable: true,
-                  checklistProgressUnreliableSetAt: new Date().toISOString(),
-                  checklistProgressUnreliableReason:
-                    "a zero-change implementation round reported plan-item completions that did not match the plan checklist",
-                  updatedAt: new Date().toISOString(),
-                }
+              ? zeroChangeLatch.apply(
+                  withStreak,
+                  checklistClaimedButUnmerged
+                    ? "a zero-change implementation round reported plan-item completions that did not match the plan checklist"
+                    : EMPTY_ROUND_LATCH_REASON_V1
+                )
               : withStreak;
           },
           roundOutcomeClassification: {
@@ -17240,6 +17293,7 @@ async function executeImplementationRun(
         }
       );
       const persistedRounds = zeroChangeTerminalization.ok ? zeroChangeTerminalization.progress : undefined;
+      await zeroChangeLatch.withdrawStaleOffer();
       await appendRoundOutcomeLogNoteV1(logUri, zeroChangeClassification);
       // wf10 item 3 / Part 5 step 13: the same fallback-provider circuit
       // breaker as the earlier gate — this branch reaches
@@ -17347,7 +17401,7 @@ async function executeImplementationRun(
               checklistMergeResult
             )
           : { kind: "noContext" as const };
-        if (reconcilePosted.kind !== "posted") {
+        if (reconcilePosted.kind !== "posted" && reconcilePosted.kind !== "suppressed-by-stop-card") {
           // No activating extension context (or nothing to reconcile yet) —
           // still tell the operator the counts are being stood down rather
           // than surfacing nothing at all.
@@ -17573,6 +17627,7 @@ async function executeImplementationRun(
         const breakerStage: TaskStage = priorProgress?.currentStage ?? postRunReviewStage;
         const breakerStopText = describeBreakerStopV1(breakerStage, zeroChangeRounds);
         recordStageActionRefusalReasonV1(folderUri.fsPath, breakerStopText);
+        const breakerLatch = planChecklistLatchV1(folderUri);
         const escalated = await escalateReviewToHuman(
           folderUri,
           breakerStage,
@@ -17626,11 +17681,10 @@ async function executeImplementationRun(
               remainingChecklistProgress !== undefined &&
               remainingChecklistProgress.remaining > 0
               ? {
-                  ...cleared,
-                  checklistProgressUnreliable: true,
-                  checklistProgressUnreliableSetAt: new Date().toISOString(),
-                  checklistProgressUnreliableReason:
-                    "an implementation round claimed checklist items that could not be merged, leaving unticked work",
+                  ...breakerLatch.apply(
+                    cleared,
+                    "an implementation round claimed checklist items that could not be merged, leaving unticked work"
+                  ),
                   ...latchingClaimsRecordPatchV1(checklistMergeResult),
                 }
               : cleared;
@@ -17640,6 +17694,7 @@ async function executeImplementationRun(
           // recommending another round after rounds that changed nothing.
           zeroChangeRounds
         );
+        await breakerLatch.withdrawStaleOffer();
         if (escalated) {
           // The breaker is a deliberate stop, not a bare decline: the reason
           // recorded above stays on the shared refusal channel so the ending the
@@ -17662,19 +17717,19 @@ async function executeImplementationRun(
       // would fire too late to stop the advance that already happened).
       if (checklistClaimedButUnmergedWithoutClearingReview) {
         const outstandingList = describeOutstandingChecklistItemsV1(planChecklist);
+        const unmergedLatch = planChecklistLatchV1(folderUri);
         const latchedProgress = await patchTaskProgressStrictV1(folderUri, (current) =>
           current.checklistProgressUnreliable
             ? undefined
             : {
-                ...current,
-                checklistProgressUnreliable: true,
-                checklistProgressUnreliableSetAt: new Date().toISOString(),
-                checklistProgressUnreliableReason:
-                  "an implementation round claimed checklist items that did not match any plan item, and no review has cleared the stage",
+                ...unmergedLatch.apply(
+                  current,
+                  "an implementation round claimed checklist items that did not match any plan item, and no review has cleared the stage"
+                ),
                 ...latchingClaimsRecordPatchV1(checklistMergeResult),
-                updatedAt: new Date().toISOString(),
               }
         );
+        await unmergedLatch.withdrawStaleOffer();
         const existingLog = await readTextIfExists(logUri);
         if (existingLog !== undefined) {
           const reconcileNote =
@@ -17698,7 +17753,7 @@ async function executeImplementationRun(
               checklistMergeResult
             )
           : { kind: "noContext" as const };
-        if (reconcilePosted.kind !== "posted") {
+        if (reconcilePosted.kind !== "posted" && reconcilePosted.kind !== "suppressed-by-stop-card") {
           NotificationRouter.showWarning(
             "Implementation reported nothing to fix, but its plan-item completions did not match the " +
               "plan of record and unticked items remain with no review clearing this stage. The checklist " +
@@ -18003,6 +18058,7 @@ async function executeImplementationRun(
     // Use patchTaskProgressStrictV1 to avoid overwriting unrelated fields.
     // This patch never writes `currentStage` — the stage move (if any)
     // already landed above via `enterStageV1`.
+    const unrecordedLatch = planChecklistLatchV1(folderUri);
     const persistedAfterRun = await patchTaskProgressStrictV1(folderUri, (currentProgress) => {
       const stageBase = currentProgress;
       // (2g) Record a failing post-round type-check so it surfaces even if
@@ -18122,14 +18178,10 @@ async function executeImplementationRun(
       // the bump, reconcilePlanChecklist's race check cannot see the very round
       // that warranted the latch, and would clear it.
       const stageRecorded = checklistStateUnrecorded
-        ? {
-            ...stageUpdated,
-            checklistProgressUnreliable: true,
-            checklistProgressUnreliableSetAt: new Date().toISOString(),
-            checklistProgressUnreliableReason:
-              "the round may have changed files but produced a synthetic or unusable summary, so checklist progress cannot be trusted",
-            updatedAt: new Date().toISOString(),
-          }
+        ? unrecordedLatch.apply(
+            stageUpdated,
+            "the round may have changed files but produced a synthetic or unusable summary, so checklist progress cannot be trusted"
+          )
         : stageUpdated;
 
       // A successful round (usable summary, or the sealed runner's synthetic
@@ -18363,6 +18415,7 @@ async function executeImplementationRun(
               : ` A continuation implementation round (${recovery.continuations} of ${MAX_INCOMPLETE_ROUND_CONTINUATIONS_V1}, ${recovery.mode}) has been scheduled to produce a usable report.`
             : "")
         : undefined;
+      await unrecordedLatch.withdrawStaleOffer();
       const reconcilePosted = persistedAfterRun
         ? await postReconcilePlanChecklistDecisionV1(
             folderUri,
@@ -18374,7 +18427,7 @@ async function executeImplementationRun(
             rejectionLeadNote
           )
         : { kind: "noContext" as const };
-      if (reconcilePosted.kind !== "posted") {
+      if (reconcilePosted.kind !== "posted" && reconcilePosted.kind !== "suppressed-by-stop-card") {
         NotificationRouter.showWarning(
           (rejectionLeadNote ? `${rejectionLeadNote} Separately: ` : "⚠️ ") +
             "The plan checklist is not a complete record for this task — its step counts are unverified " +

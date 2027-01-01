@@ -2181,6 +2181,34 @@ function classifyDeviationIntroductionV1(text: string): "carried" | "generic" | 
   return classifyDeviationLeadInV1(sentence);
 }
 
+const NOT_APPLIED_LEAD_IN_RE_V1 =
+  /^(?:(?:the\s+)?(?:(?:review(?:['’]s)?|non-blocking)\s+)?suggestions?\s+(?:(?:were|are|have)\s+)?not\s+(?:been\s+)?applied|(?:i|we) did not apply (?:the\s+)?(?:(?:review(?:['’]s)?|non-blocking)\s+)?suggestions?)[.!:]?$/i;
+const FOLLOWS_PLAN_LEAD_IN_RE_V1 =
+  /^(?:(?:the )?review says )?(?:the )?code follows the plan(?:['’]s wording)?(?: in (?:each|all (?:\w+ )?cases))?[.!:]?$/i;
+const LEFT_AS_PLANNED_BULLET_RE_V1 =
+  /\bwould depart from\b|\bthe plan chose (?:this|that)\b|\bthe plan['’]s (?:exact )?wording\b|\bnot (?:applied|done)\b|\bdid not apply\b|(?<!\bnot |\bno longer )\bfollows the plan\b/i;
+
+/** Does the text directly above a list say its suggestions were not applied, or that the code follows the plan? */
+function isNotAppliedLeadInV1(text: string): boolean {
+  const paragraph = (text.trim().split(/\n\s*\n/).pop() ?? "").replace(/\*\*|__/g, "").trim();
+  // Accept only complete, unqualified statements. An unfamiliar qualification is ambiguous and
+  // must leave the bullets visible as possible deviations, even if it is not in a deny-list.
+  const sentences = paragraph.split(/(?<=[.!])\s+/);
+  return sentences.every((sentence) =>
+    NOT_APPLIED_LEAD_IN_RE_V1.test(sentence) || FOLLOWS_PLAN_LEAD_IN_RE_V1.test(sentence)
+  );
+}
+
+/**
+ * f10 item 5: a bullet that itself says nothing was changed for it. Anything unclear, and anything
+ * describing a change that was made, is still a deviation: one must never be dropped silently.
+ */
+function isUnappliedSuggestionBulletV1(bullet: DeviationBulletV1): boolean {
+  if (bullet.children.length > 0) return false;
+  const text = bullet.lines.join(" ").replace(/\*\*|__/g, "");
+  return LEFT_AS_PLANNED_BULLET_RE_V1.test(text) && !describesDeviationV1(text);
+}
+
 export function parsePlanDeviationsV1(content: string): readonly ParsedOwnerDecisionBlockV1[] {
   const sectionBody = ownerDecisionSectionV1(content, "Plan deviations");
   if (!sectionBody) {
@@ -2201,13 +2229,16 @@ export function parsePlanDeviationsV1(content: string): readonly ParsedOwnerDeci
         return [];
       }
       let counted = true;
+      // f10 item 5: a lead-in saying suggestions were not applied holds until the next lead-in.
+      let notApplied = isNotAppliedLeadInV1(preamble);
       for (const root of roots) {
         if (root.introducedBy) {
           const kind = classifyDeviationIntroductionV1(root.introducedBy);
           pointsBack = kind === "carried";
           counted = !opensWithNone || kind !== undefined;
+          notApplied = isNotAppliedLeadInV1(root.introducedBy);
         }
-        if (counted) {
+        if (counted && !(notApplied && isUnappliedSuggestionBulletV1(root))) {
           items.push(...readDeviationItemsV1(root, pointsBack));
         }
       }

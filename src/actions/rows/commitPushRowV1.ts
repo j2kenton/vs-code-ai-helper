@@ -111,6 +111,7 @@ import {
   CommitAndPushCoreResultV1,
   CommitAndPushNotCompletedReasonV1,
   CommitAndPushTaskArg,
+  CommitPushPushResultV1,
   confirmCommitPushScopeV1,
   generateCommitPushPrDescriptionV1,
   isCommitPushRecordedPassReusableNowV1,
@@ -134,7 +135,10 @@ import { describeCommitPushEndedForChatV1, describeCommitPushNotCommittedV1 } fr
 import { recordOperationTerminalOutcomeV1 } from "../../utils/operationEndedLineV1";
 import { offerActionInChatV1 } from "../../utils/chatActionOfferV1";
 import { ResolvedTaskContext } from "../../utils/resolveTaskContext";
-import { checkGitPublishReadiness } from "../../utils/gitRepoInfo";
+import { checkGitPublishReadiness, countUnpushedCommitsV1, resolveHeadCommitSha } from "../../utils/gitRepoInfo";
+import { describeUnpushedCommitsV1, PULL_THEN_PUSH_STEP_V1 } from "../../utils/pushFailureTextV1";
+import { appendChatMessageV1 } from "../../utils/chatHistoryStore";
+import { claimTerminalLineV1, releaseOperationTerminalLineV1 } from "../../utils/terminalLineEmitterV1";
 import { NotificationRouter } from "../../utils/notificationRouter";
 import { formatNotificationTaskLabelV1 } from "../../utils/notificationTaskContextV1";
 import { STAGE_DISPLAY_NAMES } from "../../types/taskProgress";
@@ -493,6 +497,92 @@ async function postPreOperationEndingInChatV1(
   }).catch(() => undefined);
 }
 
+/**
+ * f10 item 1: the one lasting chat line for how a run that opened the operation ended.
+ * `undefined` when the commit-message step has already put a question in the chat.
+ */
+async function describeCommitPushEndingLineV1(
+  services: CommitPushServicesV1,
+  result: CommitAndPushCoreResultV1,
+  pushResult: CommitPushPushResultV1 | undefined
+): Promise<string | undefined> {
+  if (pushResult) {
+    return describePushResultLineV1(pushResult);
+  }
+  if (result.kind === "questionsPosted") {
+    return undefined;
+  }
+  if (result.kind === "noChanges") {
+    const nothing = "Nothing to commit, so nothing was pushed.";
+    const unpushed = await countUnpushedCommitsV1(services.resolvedTask.taskFolderPath);
+    return unpushed && unpushed.count > 0
+      ? `${nothing} ${describeUnpushedCommitsV1(unpushed)} Next: ${PULL_THEN_PUSH_STEP_V1}`
+      : nothing;
+  }
+  if (result.kind === "completed") {
+    // Only a push produces a completed result, and that is handled above.
+    return result.detail ?? "Committed and pushed.";
+  }
+  return describeCommitPushEndedForChatV1(
+    result.reason,
+    result.detail ?? COMMIT_PUSH_NOT_COMPLETED_DEFAULT_TEXT_V1[result.reason]
+  );
+}
+
+function describePushResultLineV1(pushResult: CommitPushPushResultV1): string {
+  if (pushResult.kind === "completed") {
+    return `Pushed ${pushResult.commit || "the commit"} to ${pushResult.destination}.`;
+  }
+  const { reason, nextStep } = pushResult.failure;
+  const committed = pushResult.commit ? `Committed ${pushResult.commit}` : "Committed";
+  return `${committed} on this machine, but **not pushed**: ${reason}. Next: ${nextStep}`;
+}
+
+/** The line for a run that threw: whether the commit had already been made. */
+async function describeUnexpectedEndingV1(
+  committingIn: { readonly repoRoot: string; readonly headBefore: string | undefined } | undefined,
+  pushResult: CommitPushPushResultV1 | undefined
+): Promise<string> {
+  if (pushResult) {
+    return describePushResultLineV1(pushResult);
+  }
+  const head = committingIn ? await resolveHeadCommitSha(committingIn.repoRoot) : undefined;
+  return head !== undefined && head !== committingIn?.headBefore
+    ? `Commit and push failed unexpectedly. Commit ${head.slice(0, 7)} was made on this machine but was ` +
+        `**not pushed**. Next: ${PULL_THEN_PUSH_STEP_V1}`
+    : "Commit and push failed unexpectedly. Nothing was committed or pushed.";
+}
+
+/**
+ * Posts the ending line and claims the operation's terminal line, so the chat trace cannot add a
+ * second one. The claim is given back if the write fails. Never throws.
+ */
+async function postCommitPushEndingLineV1(
+  services: CommitPushServicesV1,
+  op: TaskOperationHandle,
+  text: string | undefined
+): Promise<void> {
+  // The composite's root would otherwise add its own "succeeded" after a line that says otherwise.
+  const keys =
+    services.parentOperation?.label === "Complete, Commit and Push" ? [op.id, services.parentOperation.id] : [op.id];
+  const claimed = keys.filter((key) => claimTerminalLineV1(key, "operation"));
+  if (text === undefined) {
+    return;
+  }
+  try {
+    await appendChatMessageV1(services.resolvedTask.taskFolderPath, {
+      role: "assistant",
+      text,
+      stage: "publish",
+      at: new Date().toISOString(),
+    });
+  } catch {
+    for (const key of claimed) {
+      releaseOperationTerminalLineV1(key);
+    }
+  }
+}
+
 /** @internal exported for testing */
 export async function executeCommitPushV1(
   context: LifecycleExecutionContextV1
@@ -590,6 +680,9 @@ export async function executeCommitPushV1(
   }
 
   let result: CommitAndPushCoreResultV1 = { kind: "notCompleted", reason: "unexpectedError" };
+  // f10 item 1: what the chat line is built from, so a late cancel cannot hide a finished push.
+  let pushResult: CommitPushPushResultV1 | undefined;
+  let committingIn: { readonly repoRoot: string; readonly headBefore: string | undefined } | undefined;
   try {
     // Allow committing from completed stage only. The row's `eligibility`
     // below already gates this before `execute` ever runs; this recheck is
@@ -684,6 +777,7 @@ export async function executeCommitPushV1(
                 } else if (messageResult.kind === "notCompleted") {
                   result = { kind: "notCompleted", reason: messageResult.reason, detail: messageResult.detail };
                 } else {
+                  committingIn = { repoRoot, headBefore: await resolveHeadCommitSha(repoRoot) };
                   const commitResult = await stageAndCommitCommitPushV1(
                     services.resolvedTask,
                     repoRoot,
@@ -693,7 +787,7 @@ export async function executeCommitPushV1(
                   if (commitResult.kind === "notCompleted") {
                     result = { kind: "notCompleted", reason: commitResult.reason, detail: commitResult.detail };
                   } else {
-                    const pushResult = await pushCommitPushV1(
+                    pushResult = await pushCommitPushV1(
                       services.resolvedTask,
                       repoRoot,
                       confirmResult.gitReadiness
@@ -718,6 +812,7 @@ export async function executeCommitPushV1(
     // exception is a real bug: end the operation as failed and propagate —
     // it must never leak with the operation left registered as "running".
     if (!(error instanceof vscode.CancellationError)) {
+      await postCommitPushEndingLineV1(services, op, await describeUnexpectedEndingV1(committingIn, pushResult));
       taskOperations.end(op, "failed");
       throw error;
     }
@@ -743,6 +838,7 @@ export async function executeCommitPushV1(
   }
 
   const endState = deriveCommitPushOperationEndStateV1(op, result);
+  const chatLine = await describeCommitPushEndingLineV1(services, result, pushResult);
   if (result.kind === "notCompleted" && (endState === "cancelled" || endState === "failed")) {
     // bugs4 item 34: the chat's one "Ended: Commit and Push" line carries why
     // nothing was committed and what to do next, not only a notification.
@@ -754,6 +850,7 @@ export async function executeCommitPushV1(
       ),
     });
   }
+  await postCommitPushEndingLineV1(services, op, chatLine);
   taskOperations.end(op, endState);
   return finishCommitPushV1(result, context, taskLabel);
 }

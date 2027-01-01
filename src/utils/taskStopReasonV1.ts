@@ -6,6 +6,7 @@ import { STAGE_DISPLAY_NAMES, type TaskStage } from "../types/taskProgress";
 import type { DiagnosisRoundV1 } from "./diagnosisRoundHistoryV1";
 import type { StageModelSetting } from "./modelFallback";
 import { isAuthenticationFailure, isExplicitProviderUsageLimitV1, isPaymentRequiredFailureV1, isQuotaError } from "./quota";
+import { CHAIN_SIGN_IN_ADVICE_V1 } from "./stopBehaviourV1";
 
 export type StopCategoryV1 =
   | "not stopped"
@@ -37,6 +38,8 @@ export function classifyFailureTextV1(
   state?: string
 ): "cancelled" | "payment" | "usage limit" | "timeout" | "sign-in" | undefined {
   if (state === "cancelled" || /^\s*cancelled/i.test(text ?? "")) return "cancelled";
+  // An all-failed message opens with the first model's limit; its closing advice says a sign-in is needed.
+  if (CHAIN_SIGN_IN_ADVICE_V1.test(text ?? "")) return "sign-in";
   if (isPaymentRequiredFailureV1(text)) return "payment";
   if (isExplicitProviderUsageLimitV1(text)) return "usage limit";
   if (isTimeoutFailureTextV1(text)) return "timeout";

@@ -17,6 +17,9 @@ import { retirePendingWorkflowDecisionsForTaskV1 } from "../utils/workflowDecisi
 import { offerActionInChatV1 } from "../utils/chatActionOfferV1";
 import { describeTaskActionFailureV1 } from "../utils/taskActionOutcomeTextV1";
 import { reportTaskHeldRefusalV1 } from "../utils/taskHeldRefusalNoticeV1";
+import { appendChatMessageV1 } from "../utils/chatHistoryStore";
+import { countUnpushedCommitsV1 } from "../utils/gitRepoInfo";
+import { describeUnpushedCommitsV1 } from "../utils/pushFailureTextV1";
 
 /**
  * Accepted argument shapes for markTaskDone.
@@ -301,8 +304,26 @@ export async function markTaskDone(
         ? `${completedLabel} complete. Next task selected.`
         : `${completedLabel} complete. No remaining active tasks.`
     );
+
+    await mentionUnpushedCommitsV1(taskFolderUri.fsPath);
     }
   );
+}
+
+/** f10 item 1: says in the chat that commits are still only on this machine. Informs, never blocks. */
+export async function mentionUnpushedCommitsV1(taskFolderPath: string): Promise<void> {
+  try {
+    const unpushed = await countUnpushedCommitsV1(taskFolderPath);
+    if (!unpushed || unpushed.count === 0) return;
+    await appendChatMessageV1(taskFolderPath, {
+      role: "assistant",
+      text: describeUnpushedCommitsV1(unpushed),
+      stage: "publish",
+      at: new Date().toISOString(),
+    });
+  } catch {
+    // Completion has already happened; a line that cannot be written changes nothing.
+  }
 }
 
 /**

@@ -167,7 +167,111 @@ export interface BackupAttemptRecordV1 {
   readonly isPrimary?: boolean;
   /** The backup's own error, or the reason it was held back. */
   readonly reason: string;
+  /** When the model's limit lifts, for a model skipped because it was already known to be limited. */
+  readonly resetAt?: string;
 }
+
+/**
+ * What a run file says a round's outcome was: its summary, else its error. When every model failed,
+ * a partial summary must not hide which models failed, and why.
+ */
+export function describeRunLogResultBodyV1(result: {
+  readonly status: string;
+  readonly summary?: string;
+  readonly errorMessage?: string;
+  readonly chainEndingErrorV1?: string;
+  readonly chainAttemptsV1?: readonly unknown[];
+}): string {
+  const body = result.summary ?? result.errorMessage ?? "";
+  return result.status === "failed" && result.summary !== undefined && result.errorMessage !== undefined &&
+    (result.chainEndingErrorV1 !== undefined || (result.chainAttemptsV1?.length ?? 0) > 1)
+    ? `${body}\n\n${result.errorMessage ?? ""}`
+    : body;
+}
+
+/** f10 item 2: one model's known limit reset. */
+export interface ChainResetV1 {
+  readonly label: string;
+  readonly resetAt: string;
+  /** The provider's own message, read for the time zone it named. */
+  readonly reason?: string;
+  /** Beyond the "near" threshold: waiting is not the advice. */
+  readonly far: boolean;
+}
+
+/** A reset as "11:00", with the date when it is not today, in the zone the provider named. */
+export function formatResetClockV1(resetAtIso: string, now: Date, reason?: string): string {
+  const at = new Date(resetAtIso);
+  if (Number.isNaN(at.getTime())) return resetAtIso;
+  const named = /\(([A-Za-z_]+\/[A-Za-z0-9_+\-/]+)\)/.exec(reason ?? "")?.[1];
+  const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  let zone = named ?? local;
+  let day: Intl.DateTimeFormat;
+  try {
+    day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: zone });
+  } catch {
+    zone = local;
+    day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: zone });
+  }
+  const time = new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: zone,
+  }).format(at);
+  const date = day.format(at) === day.format(now) ? "" : ` on ${day.format(at)}`;
+  return `${time}${zone === local ? "" : ` (${zone})`}${date}`;
+}
+
+/** "Claude Code's limit resets at 11:00; run it again after that." One sentence per model, each once. */
+export function describeChainResetsV1(resets: readonly ChainResetV1[], now: Date): string {
+  const seen = new Set<string>();
+  return resets
+    .filter((reset) => {
+      if (seen.has(reset.label)) return false;
+      seen.add(reset.label);
+      return true;
+    })
+    .map(
+      (reset) =>
+        `${reset.label.replace(/ CLI$/, "")}'s limit resets at ${formatResetClockV1(reset.resetAt, now, reset.reason)}; ` +
+        (reset.far ? "switch the stage's model before rerunning rather than waiting." : "run it again after that.")
+    )
+    .join(" ");
+}
+
+/**
+ * f10 item 2: what happened to the first model, in words that match the kind of failure. Only a
+ * quota or payment failure is called a usage limit; an unrecognised error is shown as written.
+ */
+function firstFailureSentenceV1(
+  providerLabel: string,
+  errorMessage: string | undefined,
+  outcome: { readonly failureKind?: MidRoundFailureKindV1; readonly capacity?: boolean; readonly signInFailed?: boolean }
+): string {
+  const tail = errorMessage ? `: ${errorMessage.replace(/\s*\.\s*$/, "")}` : "";
+  if (outcome.capacity) {
+    return `${providerLabel}: the model was at capacity (a temporary overload at OpenAI)${tail}`;
+  }
+  if (outcome.signInFailed) return `${providerLabel} could not sign in${tail}`;
+  switch (outcome.failureKind) {
+    case "quota":
+    case "payment-required":
+      return `${providerLabel} hit a usage limit${tail}`;
+    case "temporarily-unavailable":
+      return `${providerLabel} was unavailable (an outage or a timeout)${tail}`;
+    case "model-entitlement":
+      return `${providerLabel} can't use this model with this account${tail}`;
+    default:
+      if (!errorMessage) return `${providerLabel} failed`;
+      return errorMessage.startsWith(`${providerLabel} failed`)
+        ? errorMessage.replace(/\s*\.\s*$/, "")
+        : `${providerLabel} failed${tail}`;
+  }
+}
+
+/** The closing advice of an all-failed message whose chain needs a sign-in (`signInTo`). */
+export const CHAIN_SIGN_IN_ADVICE_V1 = /Sign in to .+? again, then rerun this stage\./;
 
 export type MidRoundStopOutcomeV1 =
   | {
@@ -198,6 +302,12 @@ export type MidRoundStopOutcomeV1 =
       readonly remedyText: string;
       /** The failure was a provider "at capacity" reply, not a usage limit. */
       readonly capacity?: boolean;
+      /** f10 item 2: the first model's kind of failure; decides how it is described. */
+      readonly failureKind?: MidRoundFailureKindV1;
+      /** The first model's own failure was a sign-in failure. */
+      readonly signInFailed?: boolean;
+      /** Set when the run needs a sign-in: the provider to sign in to again. */
+      readonly signInTo?: string;
     }
   | {
       readonly kind: "handedToBackup";
@@ -330,10 +440,16 @@ export function buildChainAttemptListV1(
   const attempts: ChainAttemptV1[] = [];
   const keyOf = (label: string): string => label.trim().toLowerCase();
   const headlineLabel = (headlineModelLabel ?? primaryProviderLabel).trim();
-  if (headlineLabel.length > 0 && primaryRecord === undefined) {
+  // A primary record with another model's name means the headline model was not the primary
+  // (a remembered backup ran and the primary was skipped): both are listed.
+  const headlineIsAnotherModel =
+    primaryRecord !== undefined &&
+    headlineModelLabel !== undefined &&
+    keyOf(primaryRecord.label) !== keyOf(headlineModelLabel);
+  if (headlineLabel.length > 0 && (primaryRecord === undefined || headlineIsAnotherModel)) {
     attempts.push({
       label: headlineLabel,
-      isPrimary: true,
+      isPrimary: primaryRecord === undefined,
       outcome: "tried-and-failed",
       reason: headlineError?.trim() ?? "",
     });
@@ -389,13 +505,11 @@ export function describeMidRoundOutcomeV1(
     }
     case "backupsExhausted":
       return (
-        (outcome.capacity
-          ? `${primaryProviderLabel}: the model was at capacity (a temporary overload at OpenAI)`
-          : `${primaryProviderLabel} hit a usage limit`) +
-        (errorMessage ? `: ${errorMessage}` : "") +
+        firstFailureSentenceV1(primaryProviderLabel, errorMessage, outcome) +
         ". " +
         distinctBackupRecordsV1(outcome.backups, errorMessage, primaryProviderLabel, headlineModelLabel).map(describeBackupRecordV1).join(" ") +
-        ` ${outcome.remedyText}`
+        ` ${outcome.remedyText}` +
+        (outcome.signInTo ? ` Sign in to ${outcome.signInTo} again, then rerun this stage.` : "")
       );
     case "handedToBackup":
       return (

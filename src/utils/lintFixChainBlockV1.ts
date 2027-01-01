@@ -6,13 +6,19 @@
  */
 import { formatProviderErrorV1 } from "./providerErrorFormatterV1";
 import { isAuthenticationFailure, isPaymentRequiredFailureV1, isQuotaError } from "./quota";
-import type { ChainAttemptV1 } from "./stopBehaviourV1";
+import { CHAIN_SIGN_IN_ADVICE_V1, type ChainAttemptV1 } from "./stopBehaviourV1";
 
 export type FixChainBlockKindV1 = "quota" | "payment-required" | "auth";
+
+/** A message listing what happened to more than one model. */
+const CHAIN_RECORDS_V1 = /was tried and failed: |was held back: |is disabled in the stage's chain/;
 
 /** The kind of chain-level block a failed fix round's error describes, or undefined for anything else. */
 export function classifyFixChainBlockV1(errorMessage: string | undefined): FixChainBlockKindV1 | undefined {
   if (errorMessage === undefined || errorMessage.trim() === "") return undefined;
+  // f10 item 2: a chain message starts with the first model's failure; when it ends asking for a
+  // sign-in, the sign-in failure is what ended the chain.
+  if (CHAIN_SIGN_IN_ADVICE_V1.test(errorMessage)) return "auth";
   // Order matters: a 402 carries quota vocabulary, and an explicit quota reply can mention "token".
   if (isPaymentRequiredFailureV1(errorMessage)) return "payment-required";
   if (isQuotaError(errorMessage)) return "quota";
@@ -74,7 +80,14 @@ function readFixChainFailureFromTextV1(errorMessage: string | undefined): FixCha
   }
   // The headline names the primary's provider and its own failure ("X hit a usage limit: ..."). It is the
   // primary's outcome unless a record below already names that provider's model (the same attempt, said twice).
-  const headline = /^(?:AI final fixes failed: )?(.+?) hit a usage limit(?:: ((?:(?!Backup |The stage's primary ).)*))?/.exec(raw);
+  // The other f10 headlines count only in a message that lists more than one model.
+  const headline =
+    /^(?:AI final fixes failed: )?(.+?) hit a usage limit(?:: ((?:(?!Backup |The stage's primary ).)*))?/.exec(raw) ??
+    (CHAIN_RECORDS_V1.test(raw)
+      ? /^(?:AI final fixes failed: )?((?:(?!Backup |The stage's primary ).)+?)(?: was unavailable \(an outage or a timeout\)| can't use this model with this account| could not sign in|: the model was at capacity \(a temporary overload at OpenAI\)| failed)(?:: ((?:(?!Backup |The stage's primary ).)*))?/.exec(
+          raw
+        )
+      : null);
   const headlineLabel = headline?.[1]?.trim();
   if (
     headlineLabel !== undefined &&

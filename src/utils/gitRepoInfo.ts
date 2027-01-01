@@ -14,10 +14,16 @@ import { buildIndexLockFailureDiagnosisV1, isStaleIndexLockFailureV1 } from "./g
 export async function runGitCommand(
   cwd: string,
   command: string,
-  args: string[]
+  args: string[],
+  /** Extra environment variables for this one run, over the current environment. */
+  env?: Readonly<Record<string, string>>
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const gitProcess = spawn("git", [command, ...args], { cwd, shell: false });
+    const gitProcess = spawn("git", [command, ...args], {
+      cwd,
+      shell: false,
+      ...(env ? { env: { ...process.env, ...env } } : {}),
+    });
 
     let stdout = "";
     let stderr = "";
@@ -287,6 +293,58 @@ export async function countCommitsSinceSha(
     ]);
     const count = Number.parseInt(stdout.trim(), 10);
     return Number.isFinite(count) ? count : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The remote and remote branch a local branch pushes to, as far as git's config says. */
+export async function describeUpstreamRemoteV1(
+  repoRoot: string,
+  branch: string,
+  fallbackRemote?: string
+): Promise<{ remoteName: string; remoteUrl?: string; remoteBranch: string }> {
+  const read = async (command: string, args: string[]): Promise<string | undefined> => {
+    try {
+      return (await runGitCommand(repoRoot, command, args)).stdout.trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const remoteName = (await read("config", ["--get", `branch.${branch}.remote`])) ?? fallbackRemote ?? "origin";
+  const merge = await read("config", ["--get", `branch.${branch}.merge`]);
+  const remoteUrl = await read("remote", ["get-url", "--push", remoteName]);
+  return {
+    remoteName,
+    ...(remoteUrl ? { remoteUrl } : {}),
+    remoteBranch: merge?.replace(/^refs\/heads\//, "") ?? branch,
+  };
+}
+
+/**
+ * f10 item 1: commits on the current branch that its upstream does not have, counted from what
+ * this machine already knows (no fetch). Undefined when that cannot be told (no repository,
+ * detached HEAD, no upstream).
+ */
+export async function countUnpushedCommitsV1(
+  folderPath: string
+): Promise<{ count: number; branch: string; remoteName: string; remoteUrl?: string } | undefined> {
+  const repoRoot = await resolveGitRepo(folderPath);
+  if (!repoRoot) {
+    return undefined;
+  }
+  try {
+    const branch = (await runGitCommand(repoRoot, "rev-parse", ["--abbrev-ref", "HEAD"])).stdout.trim();
+    if (!branch || branch === "HEAD") {
+      return undefined;
+    }
+    const { stdout } = await runGitCommand(repoRoot, "rev-list", ["--count", "@{upstream}..HEAD"]);
+    const count = Number.parseInt(stdout.trim(), 10);
+    if (!Number.isFinite(count)) {
+      return undefined;
+    }
+    const { remoteName, remoteUrl } = await describeUpstreamRemoteV1(repoRoot, branch);
+    return { count, branch, remoteName, ...(remoteUrl ? { remoteUrl } : {}) };
   } catch {
     return undefined;
   }

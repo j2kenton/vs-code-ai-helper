@@ -6,6 +6,7 @@ Read the current plan and the review below, then produce a revised plan in Markd
 - Keeps the same overall structure as the current plan (restated goal, numbered steps, affected files/areas, risks/assumptions, acceptance criteria) unless the review calls for a different structure.
 - Notes, in a "Plan deviations" section (under `## Plan deviations`), any intentional deviation from the user request or prior plan with what was changed, why, and trade-offs.
 - Notes, in a short "Changes from previous plan" section at the end, what was changed and why.
+- Writes a check that only Publish can settle (a full check run, or anything read from `publish-review.md`) once, as an owner check or a "Verified by Publish Checks:" item, and never repeats it or points at it from acceptance criteria or a verification list. When writing a checklist, drop a line that only points at an owner check instead of making it an item.
 
 Owner evidence: before recording that a step needs owner evidence, consider what can be safely done by an agent directly: run a CLI in a throwaway folder outside the workspace, read accessible files, or run a read-only command. "Owner evidence needed" must state which of these it requires (the owner's machine, an account, a payment, or the owner's judgement) and why an agent cannot obtain it.
 

@@ -78,6 +78,15 @@ void describe("why a task stopped", () => {
     assert.match(result.lines.join("\n"), /never switches model/);
   });
 
+  void it("reads a limited model followed by a backup that could not sign in as sign-in", () => {
+    const result = failed(
+      "Claude Code CLI hit a usage limit: You've hit your 5-hour limit. Backup Copilot auto was tried and failed: " +
+        "401 Unauthorized. Claude Code CLI's limit resets at 11:00; run it again after that. " +
+        "Sign in to Copilot again, then rerun this stage."
+    );
+    assert.strictEqual(result.category, "sign-in");
+  });
+
   void it("reads a finished round with nothing queued, and a lost round", () => {
     assert.strictEqual(stop({ rounds: [round({ state: "completed" })] }).category, "finished with nothing queued");
     const lost = round({ state: "interrupted" });

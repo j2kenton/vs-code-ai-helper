@@ -6,6 +6,7 @@
  *
  * Pure: no vscode, no I/O.
  */
+import { PULL_THEN_PUSH_STEP_V1 } from "./pushFailureTextV1";
 
 export interface CommitPushFullListMessageInputV1 {
   readonly title: string;
@@ -38,7 +39,8 @@ export function buildFullListConfirmMessageV1(input: CommitPushFullListMessageIn
  * not complete. Whatever produced `text` (a decline, a git error, a failed push),
  * the line says what did not happen and what to do next:
  *  - text that already says nothing was committed is kept as written;
- *  - a failed push keeps its own statement (the local commit was kept) and gains a next step;
+ *  - a failed push keeps its own statement (the local commit was kept) and gains a next step
+ *    (f10: never "Commit & Push again", which has nothing left to commit);
  *  - anything else gets "Nothing was committed or pushed" and a next step added.
  */
 export function describeCommitPushEndedForChatV1(reason: string, text: string): string {
@@ -47,7 +49,8 @@ export function describeCommitPushEndedForChatV1(reason: string, text: string): 
     return `${base}.`;
   }
   if (reason === "pushFailed") {
-    return `${base}. Fix the push problem, then choose Commit & Push again to push the local commit.`;
+    // A failure that already carries its next step is not told twice.
+    return text.includes("Next: ") ? `${base}.` : `${base}. Push the local commit: ${PULL_THEN_PUSH_STEP_V1}`;
   }
   return `${base}. Nothing was committed or pushed. Fix that, then choose Commit & Push again.`;
 }

@@ -646,6 +646,11 @@ export interface ImplementationRunResult {
    * instead of parsing `errorMessage`.
    */
   chainAttemptsV1?: readonly import("../utils/stopBehaviourV1").ChainAttemptV1[];
+  /**
+   * f10 item 2: with a chain message that names every model, the error of the failure that ended
+   * the chain. A reader that classifies the failure uses this, not the whole message.
+   */
+  chainEndingErrorV1?: string;
   /** Stable provider-neutral failure classification; set on failed results only. */
   failureKind?: "quota" | "temporarily-unavailable" | "model-entitlement" | "payment-required" | "generic";
   /**

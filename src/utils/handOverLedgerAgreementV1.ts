@@ -109,7 +109,15 @@ export function describeHandOverRoundFindingV1(finding: HandOverLedgerFindingV1)
   if (finding.kind === "gated") {
     return `${ended} No follow-up round was started, deliberately: ${finding.gate.sentence.replace(/^No follow-up was scheduled;\s*/i, "")}`;
   }
-  return `${ended} No further round was started after it.`;
+  // f10 item 2: a failed round says why it failed.
+  const why = row.state === "failed" ? row.outcome?.rejectionReason?.trim() : undefined;
+  const reason = why ? ` Reason: ${/[.!?]$/.test(why) ? why : `${why}.`}` : "";
+  return `${ended}${reason} No further round was started after it.`;
+}
+
+/** A terminal row of a round that was actually started (not one dropped or cancelled unrun). */
+export function handOverRoundRanV1(finding: HandOverLedgerFindingV1): boolean {
+  return finding.row.state !== "dropped" && finding.row.state !== "cancelled";
 }
 
 /**

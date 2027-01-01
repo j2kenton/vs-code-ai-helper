@@ -1677,7 +1677,7 @@ export async function runLintingFixes(
                         };
                     if (result?.status === "failed") {
                       settleFixOperation("failed", result.errorMessage ?? "no reason was reported");
-                      const chainBlock = leftFailing ? classifyFixChainBlockV1(result.errorMessage) : undefined;
+                      const chainBlock = leftFailing ? classifyFixChainBlockV1(result.chainEndingErrorV1 ?? result.errorMessage) : undefined;
                       // bugs4 item 31: reset time once, no contradictory "no reset schedule", the models
                       // tried named once, and any switched-off backup pointed at on the card.
                       const chainFailure = readFixChainFailureV1(result.errorMessage, result.chainAttemptsV1);

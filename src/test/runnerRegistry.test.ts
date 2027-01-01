@@ -20,6 +20,10 @@ import {
   resolveModelForStage,
 } from "../utils/modelSelection";
 import { __quotaTestOnly, isAuthenticationFailure, recordQuotaObservation } from "../utils/quota";
+import { classifyFixChainBlockV1 } from "../utils/lintFixChainBlockV1";
+import { classifyFailureTextV1 } from "../utils/taskStopReasonV1";
+import { describeHandOverRoundFindingV1 } from "../utils/handOverLedgerAgreementV1";
+import { describeRunLogResultBodyV1 } from "../utils/stopBehaviourV1";
 import {
   resetCliCommandLookupCacheForTest,
   setClineEditableBarrierVerifiedForTestsV1,
@@ -2187,6 +2191,244 @@ void describe("runImplementationForModel", () => {
     }
   });
 
+  void it("f10 item 2: when every model fails, each is named with its own reason, first model first, with the reset time", async () => {
+    const originalSpawn = childProcess.spawn;
+    let primaryError = "You've hit your 5-hour limit · resets 11am (Asia/Jerusalem)";
+    childProcess.spawn = ((command: string) => {
+      const child = new EventEmitter() as import("node:child_process").ChildProcess;
+      Object.defineProperty(child, "pid", { value: 4324 });
+      child.stdout = new EventEmitter() as import("node:child_process").ChildProcess["stdout"];
+      child.stderr = new EventEmitter() as import("node:child_process").ChildProcess["stderr"];
+      child.stdin = Object.assign(new EventEmitter(), {
+        write: () => true,
+        end: () => undefined,
+      }) as unknown as import("node:child_process").ChildProcess["stdin"];
+      if (/^(which|where\.exe)$/.test(command)) {
+        process.nextTick(() => child.emit("close", 0));
+        return child;
+      }
+      process.nextTick(() => {
+        if (/claude/i.test(command)) {
+          child.stderr?.emit("data", Buffer.from(`${primaryError}\n`));
+        } else {
+          child.stdout?.emit(
+            "data",
+            Buffer.from(`${JSON.stringify({ type: "error", error: { name: "APIError", data: { message: primaryError } } })}\n`)
+          );
+        }
+        child.emit("close", 1);
+      });
+      return child;
+    }) as typeof childProcess.spawn;
+
+    const lm = lmStub();
+    const originalSelectChatModels = lm.selectChatModels;
+    lm.selectChatModels = (): Promise<vscode.LanguageModelChat[]> =>
+      Promise.resolve([{ id: "auto", name: "Auto" } as unknown as vscode.LanguageModelChat]);
+    const workspace = vscode.workspace as unknown as {
+      fs: {
+        readFile: (uri: vscode.Uri) => Promise<Uint8Array>;
+        writeFile: (uri: vscode.Uri, bytes: Uint8Array) => Promise<void>;
+      };
+    };
+    const originalReadFile = workspace.fs.readFile;
+    const originalWriteFile = workspace.fs.writeFile;
+    workspace.fs.readFile = (uri: vscode.Uri): Promise<Uint8Array> => fs.promises.readFile(uri.fsPath);
+    workspace.fs.writeFile = (uri: vscode.Uri, bytes: Uint8Array): Promise<void> => fs.promises.writeFile(uri.fsPath, bytes);
+
+    const metaRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-impl-f10-chain-"));
+    const now = new Date().toISOString();
+    let folderCounter = 0;
+    const freshFolder = (): vscode.Uri => {
+      const next = path.join(metaRoot, `task-${folderCounter++}`);
+      fs.mkdirSync(next, { recursive: true });
+      childProcess.execSync("git init", { cwd: next, stdio: "ignore" });
+      fs.writeFileSync(
+        path.join(next, "task-progress.json"),
+        JSON.stringify({ taskFolder: path.basename(next), currentStage: "impl", status: "active", createdAt: now, updatedAt: now }),
+        "utf8"
+      );
+      return vscode.Uri.file(next);
+    };
+    const run = (backup: Record<string, unknown>, modelId = "claude-cli:default") => {
+      __quotaTestOnly.clear();
+      const folder = freshFolder();
+      return runImplementationForModel({
+        modelId,
+        prompt: "Implement the requested change.",
+        workspaceUri: folder,
+        taskFolderUri: folder,
+        token: new vscode.CancellationTokenSource().token,
+        onProgress: () => undefined,
+        correlation: { actionKey: "implementation.v1" },
+        allowCrossProviderBackups: false,
+        stage: "impl",
+        runCrossProviderBackup: () =>
+          Promise.resolve({
+            status: "failed",
+            runnerId: "copilot",
+            filesChanged: [],
+            filesChangedUnknown: false,
+            failureKind: "generic",
+            ...backup,
+          } as unknown as Awaited<ReturnType<NonNullable<Parameters<typeof runImplementationForModel>[0]["runCrossProviderBackup"]>>>),
+      });
+    };
+
+    try {
+      const settings = installModelSettings({
+        impl: { primary: "claude-cli:default", backup: "auto", strategy: "switch-to-backup" },
+      });
+      let restoreSticky = (): void => settings.restore();
+      try {
+        const emptyId = "failed to start conversation: backend returned an empty conversation id";
+        const replay = await run({ errorMessage: emptyId });
+        const message = replay.errorMessage ?? "";
+        assert.match(message, /^.+ hit a usage limit: .*You've hit your 5-hour limit/);
+        assert.match(message, /Backup .*auto was tried and failed: failed to start conversation/);
+        assert.match(message, /'s limit resets at 11:00.*; run it again after that\./);
+        // "Usage limit" is said of Claude only, never of the backup.
+        assert.doesNotMatch(message.slice(message.indexOf("Backup ")), /usage limit/);
+        assert.doesNotMatch(message, /did not start|no cause|Rerun after reset/);
+        assert.deepStrictEqual(
+          replay.chainAttemptsV1?.map((attempt) => [attempt.isPrimary, attempt.outcome]),
+          [[true, "tried-and-failed"], [false, "tried-and-failed"]]
+        );
+        assert.strictEqual(replay.chainEndingErrorV1, emptyId);
+        // The ledger records this error as the failed round's reason, and the card quotes it.
+        const cardText = describeHandOverRoundFindingV1({
+          kind: "terminal-round",
+          row: {
+            roundId: "r",
+            attemptIds: [],
+            stage: "impl",
+            mode: "implementation",
+            startedAt: now,
+            endedAt: now,
+            state: "failed",
+            outcome: { rejectionReason: message, filesChanged: [] },
+          },
+        });
+        assert.ok(cardText.includes(message), cardText);
+        assert.doesNotMatch(cardText, /did not start|no cause/);
+        // The run file carries it too, even beside a partial summary.
+        assert.ok(describeRunLogResultBodyV1(replay).includes(message));
+        assert.ok(describeRunLogResultBodyV1({ ...replay, summary: "partial" }).includes(message));
+
+        const dirty = await run({ errorMessage: "it broke", filesChanged: ["a.ts"] });
+        assert.match(dirty.errorMessage ?? "", /hit a usage limit.*Backup .*auto was tried and failed: it broke/s);
+        assert.deepStrictEqual(dirty.filesChanged, ["a.ts"]);
+
+        const signIn = await run({ errorMessage: "401 Unauthorized: invalid api key", authFailure: true });
+        assert.match(signIn.errorMessage ?? "", /hit a usage limit.*auto was tried and failed: 401.*Sign in to Copilot again/s);
+        assert.strictEqual(classifyFixChainBlockV1(signIn.errorMessage), "auth");
+        assert.strictEqual(classifyFailureTextV1(signIn.errorMessage), "sign-in");
+
+        // The backup's sign-in is the one to renew, even after it changed files (or may have).
+        for (const changes of [{ filesChanged: ["a.ts"] }, { filesChangedUnknown: true }]) {
+          const dirtySignIn = await run({ errorMessage: "401 Unauthorized: invalid api key", authFailure: true, ...changes });
+          assert.match(dirtySignIn.errorMessage ?? "", /Sign in to Copilot again, then rerun this stage\./);
+          assert.strictEqual(classifyFailureTextV1(dirtySignIn.errorMessage), "sign-in");
+        }
+
+        // A backup that could not sign in at its availability check, after the primary's limit.
+        const signedInModels = lm.selectChatModels;
+        lm.selectChatModels = (): Promise<vscode.LanguageModelChat[]> => Promise.resolve([]);
+        try {
+          const unavailable = await run({});
+          assert.match(unavailable.errorMessage ?? "", /was held back: unavailable: .*Sign in to Copilot again, then rerun this stage\./s);
+          assert.strictEqual(classifyFailureTextV1(unavailable.errorMessage), "sign-in");
+        } finally {
+          lm.selectChatModels = signedInModels;
+        }
+
+        const limited = primaryError;
+        primaryError = "401 Unauthorized: invalid api key";
+        const bothSignIns = await run({ errorMessage: "401 Unauthorized: invalid api key", authFailure: true });
+        assert.match(bothSignIns.errorMessage ?? "", /could not sign in.*Sign in to Claude Code and Copilot again/s);
+        const primarySignInOnly = await run({ errorMessage: "it broke", filesChanged: ["a.ts"] });
+        assert.match(primarySignInOnly.errorMessage ?? "", /Sign in to Claude Code again, then rerun this stage\./);
+        const disabledPrimarySettings = installModelSettings({
+          impl: { primary: "auto", primaryEnabled: false, backups: ["claude-cli:default"], strategy: "switch-to-backup" },
+        });
+        try {
+          const disabledPrimary = await run({});
+          assert.match(disabledPrimary.errorMessage ?? "", /The stage's primary .*auto is disabled in the stage's chain/);
+          assert.doesNotMatch(disabledPrimary.errorMessage ?? "", /Backup .*auto is disabled/);
+          assert.ok(describeRunLogResultBodyV1({ ...disabledPrimary, summary: "partial" }).includes(disabledPrimary.errorMessage ?? ""));
+        } finally {
+          disabledPrimarySettings.restore();
+        }
+        const backupQuota = await run({ errorMessage: "You've hit your 5-hour limit · resets 11am (Asia/Jerusalem)", failureKind: "quota" });
+        assert.match(backupQuota.errorMessage ?? "", /could not sign in.*Backup .*auto was tried and failed: You've hit your 5-hour limit/s);
+        assert.match(backupQuota.errorMessage ?? "", /'s limit resets at 11:00.*; run it again after that\./);
+        assert.match(backupQuota.errorMessage ?? "", /Sign in to Claude Code again/);
+        assert.doesNotMatch(backupQuota.errorMessage ?? "", /does not automatically switch/);
+        assert.equal(backupQuota.chainEndingErrorV1, "You've hit your 5-hour limit · resets 11am (Asia/Jerusalem)");
+        lm.selectChatModels = (): Promise<vscode.LanguageModelChat[]> => Promise.reject(new Error("service offline"));
+        try {
+          const skipped = await run({});
+          assert.match(skipped.errorMessage ?? "", /was held back: unavailable: Copilot language models are unavailable: service offline/);
+        } finally {
+          lm.selectChatModels = signedInModels;
+        }
+        primaryError = limited;
+
+        // The remembered backup fails with an unrecognised error while the primary is known to be limited.
+        primaryError = "something unexpected happened";
+        __quotaTestOnly.clear();
+        const folder = freshFolder();
+        settings.restore();
+        const stickySettings = installModelSettings({
+          impl: { primary: "opencode-cli:default", backup: "opencode-cli:other", strategy: "switch-to-backup" },
+        });
+        restoreSticky = () => stickySettings.restore();
+        await recordQuotaObservation("impl", "opencode-cli:default", "quota", "You've hit your limit · resets 11am (Asia/Jerusalem)", undefined);
+        primaryError = "401 Unauthorized: invalid api key";
+        const stickySignIn = await runImplementationForModel({
+          modelId: "opencode-cli:other",
+          prompt: "Implement the requested change.",
+          workspaceUri: folder,
+          taskFolderUri: folder,
+          token: new vscode.CancellationTokenSource().token,
+          onProgress: () => undefined,
+          correlation: { actionKey: "implementation.v1" },
+          allowCrossProviderBackups: false,
+          stage: "impl",
+        });
+        assert.match(stickySignIn.errorMessage ?? "", /authentication failure on OpenCode/);
+        assert.match(stickySignIn.errorMessage ?? "", /The stage's primary .*default was held back/);
+        assert.doesNotMatch(stickySignIn.errorMessage ?? "", /Backup .*other was held back/);
+
+        primaryError = "something unexpected happened";
+        const sticky = await runImplementationForModel({
+          modelId: "opencode-cli:other",
+          prompt: "Implement the requested change.",
+          workspaceUri: folder,
+          taskFolderUri: folder,
+          token: new vscode.CancellationTokenSource().token,
+          onProgress: () => undefined,
+          correlation: { actionKey: "implementation.v1" },
+          allowCrossProviderBackups: false,
+          stage: "impl",
+        });
+        assert.doesNotMatch(sticky.errorMessage ?? "", /usage limit/);
+        assert.match(sticky.errorMessage ?? "", /something unexpected happened.*The stage's primary .*default was held back: .*known to be limited/s);
+        assert.match(sticky.errorMessage ?? "", /'s limit resets at /);
+        assert.strictEqual(sticky.chainAttemptsV1?.length, 2);
+      } finally {
+        restoreSticky();
+      }
+    } finally {
+      __quotaTestOnly.clear();
+      childProcess.spawn = originalSpawn;
+      lm.selectChatModels = originalSelectChatModels;
+      workspace.fs.readFile = originalReadFile;
+      workspace.fs.writeFile = originalWriteFile;
+      safeRemoveDir(metaRoot);
+    }
+  });
+
   // RC4 item 1: a CLI primary's usage limit on a clean tree reaches an enabled
   // Copilot backup through the sealed-pipeline callback, and only through it.
   void it("RC4 item 1: runs an enabled Copilot backup through runCrossProviderBackup when the CLI primary hits a usage limit", async () => {
@@ -2462,7 +2704,7 @@ void describe("runImplementationForModel", () => {
             assert.strictEqual(effectiveFailed.status, "failed");
             assert.ok(spawnCount - before >= 2, "the effective primary runs after the failing backup");
             assert.match(effectiveFailed.errorMessage ?? "", /The stage's primary .*default was tried and failed/);
-            assert.match(effectiveFailed.errorMessage ?? "", /auto is disabled in the stage's chain/);
+            assert.match(effectiveFailed.errorMessage ?? "", /The stage's primary .*auto is disabled in the stage's chain/);
             assert.match(effectiveFailed.errorMessage ?? "", /other is disabled in the stage's chain/);
           } finally {
             effectiveStub.restore();

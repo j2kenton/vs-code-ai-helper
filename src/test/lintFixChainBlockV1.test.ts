@@ -5,7 +5,7 @@
  */
 import * as assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { classifyFixChainBlockV1 } from "../utils/lintFixChainBlockV1";
+import { classifyFixChainBlockV1, readFixChainFailureV1 } from "../utils/lintFixChainBlockV1";
 import { cancelledFixHandbackV1, decideFixHandbackV1, describeFixChainBlockV1 } from "../utils/lintFixHandbackPolicyV1";
 import { classifyFailure, paymentRequiredMessageV1 } from "../utils/quota";
 
@@ -14,6 +14,21 @@ const CAPTURED_402 =
   "devpass-code hit a usage limit: HTTP 402 payment required: devpass-code CLI failed: APIError: You've reached the daily pacing " +
   "allowance on the lite plan. Upgrade for a higher daily allowance, or wait for the window to roll over — resets in 22 hours. " +
   "Enable pay-as-you-go overflow in your DevPass dashboard. Add credits or choose a free model.";
+
+void describe("readFixChainFailureV1 headlines (f10 item 2)", () => {
+  void it("reads the first model from both the old and the new headlines", () => {
+    const tail = " Backup Antigravity CLI x was tried and failed: empty conversation id.";
+    for (const headline of [
+      "Claude Code CLI hit a usage limit: resets soon.",
+      "Claude Code CLI was unavailable (an outage or a timeout): timed out.",
+      "Claude Code CLI can't use this model with this account: blocked.",
+      "Claude Code CLI could not sign in: 401.",
+      "Claude Code CLI failed: something odd.",
+    ]) {
+      assert.deepEqual(readFixChainFailureV1(headline + tail).triedModels, ["Claude Code CLI", "Antigravity CLI x"], headline);
+    }
+  });
+});
 
 void describe("classifyFixChainBlockV1", () => {
   void it("reads the captured HTTP 402 as payment-required", () => {

@@ -33,6 +33,7 @@ import {
   onlyMissingTestEvidenceV1,
 } from "../utils/openPlanItemClassificationV1";
 import { NotificationRouter } from "../utils/notificationRouter";
+import { describePublishSettlesItemsV1 } from "../utils/publishSettledItemV1";
 import { formatNotificationTaskLabelV1 } from "../utils/notificationTaskContextV1";
 import { FastForwardRunStateV1 } from "../utils/activeFastForwardRunsV1";
 import { computeNextStage } from "../utils/stageTransition";
@@ -636,6 +637,11 @@ export function buildOpenPlanItemsNeedDecisionCardInputV1(input: {
   readonly provisionalTickedItems?: readonly string[];
   /** True only when an editing round just ran and changed no files; a review or a hold must not claim that. */
   readonly editingRoundChangedNothing?: boolean;
+  /**
+   * f10 item 4: set when the latest review is clean, every open item is one only Publish can
+   * settle and nothing ticked is unverified; holds the stage that follows this one.
+   */
+  readonly publishOnlyNextStage?: TaskStage;
 }): Omit<CreateWorkflowDecisionInputV1, "decisionId"> {
   const { taskFolderPath, taskCanonicalId, stage, displayName, createdAt, resumeFastForwardV1 } = input;
   // bugs4 items 5 and 27: say why each item is open, from what the system knows.
@@ -796,6 +802,72 @@ export function buildOpenPlanItemsNeedDecisionCardInputV1(input: {
   const refusedRemedy = testsRefused ? formatTestsRefusedRemedyV1(testsRefused, input.allowedTestCommand) : "";
   // The owner-run card can only record a run of a command a waiting item names; Ensemble never invents one.
   const ownerRunOffered = partitionItemsByNamedCommandV1(awaitingReportTexts).groups.length > 0;
+  // f10 item 4: checks only Publish can run are not unbuilt, and no round here settles them.
+  const publishCount = classified.filter((item) => item.category === "waiting-for-publish").length;
+  const publishOnly = count > 0 && publishCount === count;
+  const publishExplanation = publishOnly
+    ? `Only Publish Checks can run ${count === 1 ? "this check" : "these checks"}, so no round here can settle ` +
+      `${count === 1 ? "it" : "them"}. Publish settles ${count === 1 ? "it" : "them"}.`
+    : publishCount > 0
+      ? ` The ${publishCount === 1 ? "item" : `${publishCount} items`} waiting for Publish Checks ` +
+        `${publishCount === 1 ? "is" : "are"} settled at Publish, not by a round here.`
+      : "";
+  // At Implementation the code review still has to run, so the items are left open for it.
+  const leaveForReview: WorkflowDecisionRecommendationV1 | undefined =
+    publishOnly && stage === "impl" && input.publishOnlyNextStage
+      ? {
+          kind: "option",
+          optionId: "leaveOpen",
+          reasoning: "Leaving them open lets the code review run first; Publish settles them.",
+        }
+      : undefined;
+  if (publishOnly && (stage === "impl-high-review" || stage === "impl-low-review") && input.publishOnlyNextStage) {
+    const nextStage = input.publishOnlyNextStage;
+    const nextStageName = STAGE_DISPLAY_NAMES[nextStage];
+    const moveOnOption: WorkflowDecisionOptionV1 = {
+      optionId: "moveOn",
+      label: "Move on",
+      resumeKind: "continue",
+      consequence:
+        `Advances to ${nextStageName} and dispatches its next action. ` +
+        `${count === 1 ? "The item stays" : "The items stay"} open until Publish Checks run.`,
+      effect: {
+        kind: "command",
+        command: "vs-code-ai-helper.resumeAndSetTaskStage",
+        args: [
+          {
+            taskFolderPath,
+            stage: nextStage,
+            resumeFastForward: resumeFastForwardV1 !== undefined,
+            expectedSourceStage: stage,
+          },
+        ],
+      },
+    };
+    return {
+      decisionKey: "openPlanItemsNeedDecision",
+      taskCanonicalId,
+      stage,
+      whatHappened:
+        (input.editingRoundChangedNothing ? "This round changed no files. " : "") +
+        `The plan checklist still has ${count} open ${plural}` +
+        (input.openSummary ? ` (plan-wide: ${input.openSummary})` : "") +
+        `:\n\n${evidenceLines}`,
+      whyUserNeeded: publishExplanation,
+      options: [moveOnOption, openPlanOption, leaveOption],
+      recommendation: {
+        kind: "option",
+        optionId: "moveOn",
+        reasoning: describePublishSettlesItemsV1(input.items.map((item) => item.itemText)),
+      },
+      gating: {
+        holdsTaskPaused: false,
+        unblocksProgress: false,
+        detail: "This card does not pause the task and dispatches nothing on its own; only its options act.",
+      },
+      createdAt,
+    };
+  }
   const baseOptions = testEvidenceOnly
     ? [runTestingRoundOption, ...(ownerRunOffered ? [ownerRanTestsOption] : []), decideOption, openPlanOption, leaveOption]
     : [decideOption, openPlanOption, leaveOption];
@@ -814,7 +886,9 @@ export function buildOpenPlanItemsNeedDecisionCardInputV1(input: {
       `The plan checklist still has ${count} open ${plural}` +
       (input.openSummary ? ` (plan-wide: ${input.openSummary})` : "") +
       `:\n\n${evidenceLines}`,
-    whyUserNeeded: allReviewVerified
+    whyUserNeeded: publishOnly
+      ? publishExplanation
+      : (allReviewVerified
       ? "The latest review verified every open item built. They stay open only because the boxes are unticked or " +
         "no passing test report is recorded; ticking them is your decision to make." +
         (refusedRemedy ? ` ${refusedRemedy}` : "")
@@ -823,11 +897,11 @@ export function buildOpenPlanItemsNeedDecisionCardInputV1(input: {
           (testsRefused
             ? refusedRemedy
             : "An Implementation round that runs the named tests can produce it; you can still settle the items yourself.")
-        : refusedCount === count
+        : refusedCount === count - publishCount
           ? "None of the open items look buildable by another round right now — each needs your decision: excluded, " +
             "already done, or genuinely still open."
           : "Some of these items need your decision; others are waiting on evidence a round can produce. Each item " +
-            "above says which.",
+            "above says which.") + publishExplanation,
     options: allReviewVerified ? [tickAllOption, ...baseOptions] : baseOptions,
     recommendation: allReviewVerified
       ? {
@@ -837,7 +911,9 @@ export function buildOpenPlanItemsNeedDecisionCardInputV1(input: {
             `The latest review verified all ${count} ${plural} built. Ticking them is one click and is recorded as ` +
             "your decision, not as a test report or a review verification.",
         }
-      : refusedRecommendation
+      : leaveForReview
+        ? leaveForReview
+        : refusedRecommendation
         ? refusedRecommendation
         : testEvidenceOnly
       ? {

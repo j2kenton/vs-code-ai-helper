@@ -14,6 +14,7 @@ import {
   type OwnerDecisionRowV1,
 } from "./implementationChecklist";
 import { handOffNeedsInstallV1, type MetHandOffV1 } from "./metHandOffsV1";
+import { isPublishSettledItemV1 } from "./publishSettledItemV1";
 
 /** What the task's rounds said about one open item: their newest note that says whether it was built. */
 export interface RoundItemNoteV1 {
@@ -176,10 +177,16 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
   const needsMachine: string[] = [];
   const awaitingKeys = new Set((facts.awaitingOwnerAnswer ?? []).map(normalizeChecklistItemTextV1));
   const awaitingAnswer: string[] = [];
+  const waitingForPublish: string[] = [];
   for (const text of unticked) {
     const key = normalizeChecklistItemTextV1(text);
     if (awaitingKeys.has(key)) {
       awaitingAnswer.push(text);
+      continue;
+    }
+    // f10 item 4: a check only Publish can run is neither unbuilt nor missing a round's evidence.
+    if (isPublishSettledItemV1(text)) {
+      waitingForPublish.push(text);
       continue;
     }
     const note = facts.roundNotes?.get(key);
@@ -219,6 +226,11 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
     ["Not ticked: not built, or not yet proven", unproven, "a review or a passing test report proves what is written"],
     ["Built but not checked", unchecked, "the next review checks what is built"],
     ["Waiting for test evidence", awaitingTests, "a round with a passing test report supplies the evidence"],
+    [
+      "Waiting for Publish Checks",
+      waitingForPublish,
+      waitingForPublish.length === 1 ? "Publish settles it" : "Publish settles them",
+    ],
     ["Owner hand-offs", handOffs, ownerCloses],
   ];
   const present = kinds.filter(([, items]) => items.length > 0);
@@ -254,6 +266,7 @@ export function buildMoveOnSummaryV1(facts: MoveOnFactsV1): string | undefined {
   if (untickedTests.length > 0) risks.push("a test item may be missing or unproven");
   if (needsMachine.length + unproven.length > 0) risks.push("something written may not work");
   if (unchecked.length + awaitingTests.length > 0) risks.push("something marked done may not work");
+  if (waitingForPublish.length > 0) risks.push("a check may fail at Publish");
   if (owed.length > 0) risks.push(`a hand-off check may fail${afterInstall === owed.length ? " after install" : ""}`);
   if (partial !== undefined) risks.push("a fault in a file it wasn't given in full goes unnoticed");
   lines.push(`If the gap is real: ${risks.join("; ") || "a remaining item is missed"}.`);

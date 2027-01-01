@@ -208,6 +208,7 @@ void describe("describeCommitPushEndedForChatV1 (bugs4 item 34)", () => {
     const text = describeCommitPushEndedForChatV1("pushFailed", "Push failed. Your local commit was kept.");
     assert.doesNotMatch(text, /Nothing was committed/);
     assert.match(text, /local commit/);
-    assert.match(text, /choose Commit & Push again/);
+    assert.doesNotMatch(text, /Commit & Push again/);
+    assert.match(text, /Sync Changes in Source Control/);
   });
 });

@@ -405,6 +405,41 @@ void describe("warnHandOverNotStartedV1 agrees with the ledger (bugs4 item 4)", 
     );
   });
 
+  void it("f10 item 2: a failed round carries its recorded reason, and is not also called not started for want of a cause", async () => {
+    const why =
+      "Claude Code CLI hit a usage limit: You've hit your 5-hour limit. Backup Antigravity CLI was tried and " +
+      "failed: backend returned an empty conversation id. Claude Code's limit resets at 11:00; run it again after that.";
+    const endedAt = new Date().toISOString();
+    await withTask(
+      (dir) =>
+        progressWith(
+          [
+            {
+              roundId: "r1",
+              attemptIds: ["a1"],
+              stage: "impl",
+              mode: "implementation",
+              startedAt: endedAt,
+              endedAt,
+              state: "failed",
+              outcome: { rejectionReason: why, filesChanged: [] },
+            },
+          ],
+          {},
+          dir
+        ),
+      async (dir, memento) => {
+        await warnHandOverNotStartedV1(vscode.Uri.file(dir), "t", "impl", "declined", "implementation");
+        const text =
+          new WorkflowDecisionStoreV1(memento)
+            .listPending(dir)
+            .find((d) => d.decisionKey === "chatActionOffer:runImplementationWithAI")?.whatHappened ?? "";
+        assert.ok(text.includes(why), text);
+        assert.doesNotMatch(text, /did not start|no cause/);
+      }
+    );
+  });
+
   void it("with no reason at all a declined hand-over names the command and what is known, never 'did not provide its refusal reason'", () => {
     const text = describeDeclinedHandOverV1("implementation", undefined);
     assert.match(text, /Run Implementation command returned without starting a round and recorded no cause/);

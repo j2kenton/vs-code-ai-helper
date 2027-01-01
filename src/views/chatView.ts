@@ -133,6 +133,11 @@ import {
   shouldBuildIdleReconcileCardV1,
   type IdleReconcileDismissalsV1,
 } from "../utils/idleReconcileCardV1";
+import {
+  hasOpenStopCardForStageV1,
+  isLatchClearedOfferV1,
+  LATCH_CLEARED_OFFER_KEY_V1,
+} from "../utils/stopCardReplacementV1";
 import { trackedFilesHaveUncommittedChangesV1 } from "../utils/idleReconcileGitV1";
 import {
   APPLY_OPTION_ID_V1,
@@ -3374,6 +3379,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       }
       return { stale: true, reason: derived.message };
     },
+    // f10 item 4: the "flag cleared, resume" offer says something false once the flag is set
+    // again. Matched by its own opening words, so other offers sharing its key stay.
+    [LATCH_CLEARED_OFFER_KEY_V1]: async (target, decision) => {
+      if (!isLatchClearedOfferV1(decision)) {
+        return { stale: false };
+      }
+      const read = await readTaskProgressStrictV1(vscode.Uri.file(target.taskFolderPath)).catch(() => undefined);
+      return read?.ok && read.decoded.progress.checklistProgressUnreliable === true
+        ? { stale: true, reason: "the plan checklist is flagged unreliable again" }
+        : { stale: false };
+    },
     // Part 11 (transition-driven withdrawal, safety-net half): a "Keep this
     // round's changes" / "Revert this round's changes" card is only
     // defensible while there is still something restorable — see
@@ -4924,7 +4940,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           // and once per render pass.
           const dismissals = this.readIdleReconcileDismissalsV1();
           const taskKey = normalizePath(target.taskFolderPath);
-          const cheapVerdict = shouldBuildIdleReconcileCardV1({ progress: idleProgress, dismissals, taskKey });
+          const stopCardOpen = hasOpenStopCardForStageV1(target.canonicalId, idleProgress.currentStage);
+          const cheapVerdict = shouldBuildIdleReconcileCardV1({
+            progress: idleProgress,
+            dismissals,
+            taskKey,
+            stopCardOpen,
+          });
           const uncommitted =
             cheapVerdict && idleProgress.currentStage === "publish"
               ? await trackedFilesHaveUncommittedChangesV1(target.taskFolderPath, idleProgress.implReviewFiles)
@@ -4935,6 +4957,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
               dismissals,
               taskKey,
               trackedFilesHaveUncommittedChanges: uncommitted,
+              stopCardOpen,
             })
           ) {
             activeDecisions.push(buildIdleReconcileDecisionV1(target));
