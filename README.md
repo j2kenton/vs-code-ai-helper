@@ -35,13 +35,13 @@ Reviews score each stage out of 10, and Ensemble can drive the loop for you. **F
 
 ## Screenshots
 
-![Task description stage - rough draft](images/screenshots/screenshot-1.png)
+![The Tasks view with a task open at Task Description, beside its task.md holding a rough three-line description](images/screenshots/screenshot-1.png)
 
-![Task description stage - ai generated version](images/screenshots/screenshot-2.png)
+![Chat With AI settling two questions about the task, beside task.md with the description the AI drafted](images/screenshots/screenshot-2.png)
 
-![High level plan review - diff](images/screenshots/screenshot-3.png)
+![Two rounds of a plan review side by side: 7/10 with two blockers, then 9/10 with none](images/screenshots/screenshot-3.png)
 
-![Publish stage](images/screenshots/screenshot-4.png)
+![The Publish stage: every earlier stage ticked, scores beside the four reviews, and a publish review of 10/10](images/screenshots/screenshot-4.png)
 
 ## Quick start
 
