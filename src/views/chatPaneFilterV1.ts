@@ -1,8 +1,8 @@
 /**
- * Search and filter for Chat With AI, worked the same way as the Notifications pane: title-bar icons,
- * VS Code's own input box and checkbox list, and a line at the top of the pane saying what is on.
+ * Search and filter for Chat With AI, worked from the box at the top of the pane: the search is typed in it, the
+ * filter menu drops from the icon inside it, and a line under it says what is on.
  *
- * As there, the search is session-only and the filter is remembered. The page (`chatView.ts`) does the
+ * As in the other panes, the search is session-only and the filter is remembered. The page (`chatView.ts`) does the
  * matching, because only it holds the text of a card; these are the parts that need no page.
  */
 /** What a row of the chat is, for the filter. */

@@ -251,9 +251,9 @@ void describe("pane search — package.json manifest", () => {
 
   void it("contributes all four commands with a title-bar entry in the right view", () => {
     const expected: Array<[string, string, string | undefined]> = [
-      ["searchTasks", "vs-code-ai-helper.tasksView", undefined],
+      ["findInTasks", "vs-code-ai-helper.tasksView", undefined],
       ["clearTasksSearch", "vs-code-ai-helper.tasksView", "vs-code-ai-helper.tasksSearchActive"],
-      ["searchNotifications", "vs-code-ai-helper.statusView", undefined],
+      ["findInNotifications", "vs-code-ai-helper.statusView", undefined],
       ["clearNotificationsSearch", "vs-code-ai-helper.statusView", "vs-code-ai-helper.notificationsSearchActive"],
     ];
     for (const [id, view, contextKey] of expected) {
@@ -277,8 +277,8 @@ void describe("pane search — package.json manifest", () => {
 
   void it("places each pane's clear-search entry immediately after its search entry, with nothing between", () => {
     const pairs: Array<[string, string]> = [
-      ["vs-code-ai-helper.searchTasks", "vs-code-ai-helper.clearTasksSearch"],
-      ["vs-code-ai-helper.searchNotifications", "vs-code-ai-helper.clearNotificationsSearch"],
+      ["vs-code-ai-helper.findInTasks", "vs-code-ai-helper.clearTasksSearch"],
+      ["vs-code-ai-helper.findInNotifications", "vs-code-ai-helper.clearNotificationsSearch"],
     ];
     for (const [searchCommand, clearCommand] of pairs) {
       const searchOrder = navOrder(searchCommand);

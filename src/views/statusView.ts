@@ -11,6 +11,7 @@ import { REVIEW_TARGETS } from "../utils/reviewReadiness";
 import { describeOperationModelSegmentV1 } from "../utils/operationModelSegmentV1";
 import { recordStageActionTerminalOutcomeV1 } from "../utils/stageActionRefusalV1";
 import { buildRunningRowTooltipV1, formatDurationV1 } from "./runningRowTooltipV1";
+import { PaneFilterV1, toggledChoicesV1 } from "./paneFilterMenuV1";
 
 export const STATUS_VIEW_ID = "vs-code-ai-helper.statusView";
 
@@ -356,6 +357,18 @@ export class StatusTreeProvider implements vscode.TreeDataProvider<StatusTreeNod
     await this.state?.update(LEVEL_FILTER_STATE_KEY, [...this.levelFilter]);
     this.refresh();
   }
+
+  /** What the filter menu needs (paneFilterMenuV1.ts). */
+  readonly filterMenu: PaneFilterV1 = {
+    isShown: (level) => (this.levelFilter as ReadonlySet<string>).has(level),
+    isNarrowed: () => this.levelFilter.size < ALL_LEVELS.length,
+    toggle: async (level) => {
+      const shown = toggledChoicesV1(this.levelFilter, level, ALL_LEVELS);
+      this.levelFilter = new Set(ALL_LEVELS.filter((each) => shown.has(each)));
+      this.refresh();
+      await this.state?.update(LEVEL_FILTER_STATE_KEY, [...this.levelFilter]);
+    },
+  };
 
   /**
    * Clear all status entries. Useful for testing.

@@ -77,6 +77,7 @@ import {
   SchedulingIntentStoreV1,
   SchedulingPostureV1,
 } from "../state/schedulingIntentV1";
+import { PaneFilterV1, toggledChoicesV1 } from "./paneFilterMenuV1";
 
 /**
  * The view ID for the tasks tree view (must match package.json)
@@ -1746,6 +1747,18 @@ export class TaskTreeProvider implements vscode.TreeDataProvider<TaskTreeNode>, 
       status => !(DEFAULT_HIDDEN_STATUSES as readonly string[]).includes(status)
     );
   }
+
+  /** What the filter menu needs (paneFilterMenuV1.ts). */
+  readonly filterMenu: PaneFilterV1 = {
+    isShown: (status) => this.selectedStatuses.has(status),
+    isNarrowed: () => this.defaultStatuses().some((status) => !this.selectedStatuses.has(status)),
+    toggle: async (status) => {
+      this.selectedStatuses = new Set(toggledChoicesV1(this.selectedStatuses, status, this.defaultStatuses()));
+      this.scheduleTreeRefreshV1();
+      await this.state?.update(this.filterKey, [...this.selectedStatuses]);
+      await this.state?.update(this.filterKnownStatusesKey, this.allStatuses());
+    },
+  };
 
   private static readonly STATUS_DESCRIPTIONS: Partial<Record<string, string>> = {
     creating: "Still being created (recovery entries)",

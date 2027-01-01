@@ -565,7 +565,9 @@ void describe("AuditTreeProviderV1 — search and status filter", () => {
     queue(["paused"]);
     await provider.chooseStatusFilter();
     const none = await provider.getChildren();
-    assert.equal(none[0]!.command?.command, "vs-code-ai-helper.filterAuditByStatus");
+    assert.equal(none[0]!.command?.command, "vs-code-ai-helper.resetAuditStatusFilter");
+    await provider.resetStatusFilter();
+    assert.equal((await provider.getChildren()).length, 2);
 
     queue([]);
     await provider.chooseStatusFilter();
@@ -574,31 +576,106 @@ void describe("AuditTreeProviderV1 — search and status filter", () => {
   });
 });
 
+void describe("AuditTreeProviderV1 — while the find box searches it", () => {
+  void it("opens every row down to a round's files, with a row's grey text in its label, and puts the rows back", async () => {
+    const { tasks } = makeWorkspace();
+    const provider = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => undefined });
+    const states = async (): Promise<[string | undefined, number | undefined][]> =>
+      (await provider.getChildren()).map((node) => {
+        const item = provider.getTreeItem(node);
+        return [item.id, item.collapsibleState];
+      });
+    const [opened] = await provider.getChildren();
+    provider.notifyToggled(opened!, true);
+    const before = await states();
+
+    provider.setFinding(true);
+    const rows = await walk(provider);
+    const items = rows.map((node) => provider.getTreeItem(node));
+    assert.ok(items.every((item) => item.collapsibleState !== vscode.TreeItemCollapsibleState.Collapsed));
+    const text = items.map((item) => item.label as string);
+    for (const part of ["src/a.ts", "src/gone.ts · no longer exists", "add a · "]) {
+      assert.ok(text.some((label) => label.startsWith(part)), part);
+    }
+    assert.ok(!rows.some((node) => node.label === "Raw files"), "every task has the same ones");
+    assert.equal(provider.isAllExpanded(), true);
+    assert.match(provider.getBanner()!, /^Every row is open/);
+    assert.ok(!before.some(([id]) => items.some((item) => item.id === id)), "the user's own rows are left alone");
+
+    provider.setSearchQuery("");
+    assert.deepEqual([provider.isFinding(), provider.getBanner()], [false, undefined]);
+    assert.deepEqual(await states(), before);
+  });
+
+  void it("ends with Collapse All, and drops a search that was on", async () => {
+    const { tasks } = makeWorkspace();
+    const provider = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => undefined });
+    provider.setSearchQuery("nothing has this");
+    provider.setFinding(true);
+    assert.equal(provider.getSearchQuery(), "");
+    assert.equal((await provider.getChildren()).length, 2);
+    provider.setAllExpanded(false);
+    assert.equal(provider.isFinding(), false);
+  });
+
+  void it("says when every row it was asked for is in", async () => {
+    const { tasks } = makeWorkspace();
+    const provider = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => undefined });
+    provider.setFinding(true);
+    const reading = walk(provider);
+    let isRead = false;
+    void reading.then(() => (isRead = true));
+    await provider.whenLoaded();
+    assert.equal(isRead, true);
+    let release = (): void => undefined;
+    const stuck = provider.getChildren({ label: "slow", children: () => new Promise((resolve) => (release = () => resolve([]))) });
+    await provider.whenLoaded(100);
+    release();
+    await stuck;
+  });
+
+  void it("the filter menu hides one status at a time, and unticking the last shows every status", async () => {
+    const { tasks } = makeWorkspace();
+    const provider = new AuditTreeProviderV1({ getTasks: () => tasks }, { get: () => undefined });
+    const menu = provider.filterMenu;
+    assert.equal(menu.isNarrowed(), false);
+    for (const status of ["creating", "active", "paused", "archived"]) await menu.toggle(status);
+    assert.deepEqual([menu.isShown("completed"), menu.isShown("active"), menu.isNarrowed()], [true, false, true]);
+    await menu.toggle("completed");
+    assert.deepEqual([menu.isShown("active"), menu.isNarrowed()], [true, false]);
+  });
+});
+
 void describe("Audit — package.json", () => {
   interface Entry {
     command: string;
+    submenu?: string;
     when?: string;
     group?: string;
     icon?: string;
   }
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "package.json"), "utf8")) as {
-    contributes: { commands: Entry[]; menus: Record<string, Entry[]> };
+    contributes: { commands: Entry[]; submenus: { id: string; icon?: string }[]; menus: Record<string, Entry[]> };
   };
   const find = (entries: Entry[], id: string): Entry =>
-    entries.find((entry) => entry.command === `vs-code-ai-helper.${id}`)!;
+    entries.find((entry) => (entry.command ?? entry.submenu) === `vs-code-ai-helper.${id}`)!;
   const titleBar = manifest.contributes.menus["view/title"]!;
 
   void it("has the Tasks icons in the Tasks order, with one place for Expand All and Collapse All", () => {
     const pairs = [
-      ["filterAuditByStatus", "filterTasksByStatus"],
+      ["paneFilterMenu.audit", "paneFilterMenu.tasks"],
+      ["paneFilterMenu.audit.narrowed", "paneFilterMenu.tasks.narrowed"],
       ["expandAllAudit", "expandAllTasks"],
       ["collapseAllAudit", "collapseAllTasks"],
-      ["searchAudit", "searchTasks"],
+      ["findInAudit", "findInTasks"],
       ["clearAuditSearch", "clearTasksSearch"],
     ] as const;
     const order = (id: string): number => Number(/@(\d+)$/.exec(find(titleBar, id).group!)![1]);
     for (const [audit, tasks] of pairs) {
-      assert.equal(find(manifest.contributes.commands, audit).icon, find(manifest.contributes.commands, tasks).icon);
+      const icon = (id: string): string | undefined =>
+        (find(manifest.contributes.commands, id) ?? manifest.contributes.submenus.find((menu) => menu.id === `vs-code-ai-helper.${id}`))?.icon;
+      assert.ok(icon(audit));
+      assert.equal(icon(audit), icon(tasks));
       assert.match(find(titleBar, audit).when!, /^view == vs-code-ai-helper\.auditView/);
     }
     const sortedBy = (side: 0 | 1): number[] => pairs.map((pair) => order(pair[side]));

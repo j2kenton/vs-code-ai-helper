@@ -194,6 +194,37 @@ void describe("TaskInventory strict refresh (plan §3.12 step 4)", () => {
     }
   });
 
+  void it("says when a row looks different, before the lists repaint, and not when a run only rewrote its file", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-inventory-rows-"));
+    const meta = path.join(root, ".ensemble");
+    fs.mkdirSync(meta, { recursive: true });
+    const config = installConfigStub(".ensemble");
+    const workspace = installWorkspaceFoldersStub([root]);
+    const bridge = installReadBridge();
+    TaskCreationStartupReconcilerV1.resetForTests();
+    try {
+      const inventory = new TaskInventory();
+      const seen: string[] = [];
+      inventory.onDidChangeRows(() => void seen.push("rows"));
+      inventory.onDidChange(() => void seen.push("all"));
+      const after = async (overrides: Record<string, unknown>): Promise<string[]> => {
+        seen.length = 0;
+        writeTaskFixture(meta, "2026-07-01_task_1", validProgress("2026-07-01_task_1", overrides));
+        await inventory.refresh();
+        return [...seen];
+      };
+      assert.deepEqual(await after({}), ["rows", "all"]);
+      assert.deepEqual(await after({ updatedAt: "2026-07-02T11:31:00.000Z" }), ["all"]);
+      assert.deepEqual(await after({ currentStage: "publish" }), ["rows", "all"]);
+      assert.deepEqual(await after({ currentStage: "publish", status: "paused" }), ["rows", "all"]);
+    } finally {
+      bridge.restore();
+      workspace.restore();
+      config.restore();
+      safeRemoveDir(root);
+    }
+  });
+
   void it("v1 fixes item 17: an unknown stage shows a row with the reason, announced once, beside a healthy task", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "ensemble-inventory-unloadable-"));
     const meta = path.join(root, ".ensemble");
