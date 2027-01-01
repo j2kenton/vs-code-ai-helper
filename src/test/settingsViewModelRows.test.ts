@@ -307,6 +307,25 @@ void describe("AI Models view — provider sign-in / usage button gating (ensemb
     assert.match(html, /aria-label="Connect OpenCode Zen: OpenCode Zen">Connect<\/button>/);
   });
 
+  void it("ties a provider's note to its checkbox, and shows it as the name's tooltip", async () => {
+    const session = runWebviewSession(extractWebviewScript());
+    const discoveryNote = 'Built-in list: "claude" was not found.';
+    await session.deliver(
+      initMessage({
+        providers: [
+          { ...CLAUDE_PROVIDER, discoveryNote },
+          { ...CLAUDE_PROVIDER, id: "copilot", label: "GitHub Copilot" },
+        ],
+      })
+    );
+    const html = session.byId("provider-selection").innerHTML;
+    const escaped = "Built-in list: &quot;claude&quot; was not found.";
+    assert.ok(html.includes(`<label title="${escaped}"><input type="checkbox" data-provider="claude-cli"`));
+    assert.match(html, /data-provider="claude-cli" [^>]*aria-describedby="provider-note-claude-cli"/);
+    assert.ok(html.includes(`id="provider-note-claude-cli" role="status">${escaped}</div>`));
+    assert.doesNotMatch(html, /data-provider="copilot" [^>]*aria-describedby/);
+  });
+
   void it("renders only the usage button when only that flag is on", async () => {
     const session = runWebviewSession(extractWebviewScript());
     await session.deliver(
