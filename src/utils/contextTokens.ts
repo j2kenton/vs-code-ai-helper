@@ -128,8 +128,9 @@ export interface StageContextInput {
    * At least one pending workflow decision is scoped to THIS stage — the
    * chat is holding a question the user has not answered.
    *
-   * Gates the swap of this stage's "Respond to AI" inline button for
-   * "Review Pending Decision" (menus match /-decisionPending/). Deliberately
+   * Shows "Review Pending Decision" on this stage's row (menus match
+   * /-decisionPending/), in place of its chat button where it has one and
+   * beside the run buttons on a review or Publish row. Deliberately
    * a stage-level token even though the same condition already produces one
    * on the task row: a paused task hides every stage action except the chat
    * button, so the stage row is where the only reachable action lives.
@@ -351,9 +352,8 @@ export function buildStageContextValue(input: StageContextInput): string {
     tokens.push(input.redoAvailable ? "redo-available" : "revert-available");
   }
 
-  // Pending decision: swaps this stage's "Respond to AI" inline button for
-  // "Review Pending Decision" (menus match /-decisionPending/). Kept before
-  // the trailing modelable token so /-modelable$/ clauses keep matching, the
+  // Pending decision: shows "Review Pending Decision" on this stage's row
+  // (menus match /-decisionPending/). Kept before the trailing modelable token so /-modelable$/ clauses keep matching, the
   // same rule has-backup above follows.
   if (input.hasPendingDecision) {
     tokens.push("decisionPending");

@@ -1257,12 +1257,13 @@ export class StageNode extends vscode.TreeItem {
     }
     // RC3 item 7 / RC5 item 3: the Publish row's inline buttons replaced
     // separate checks/review buttons — say what they do and where the rest
-    // went. The wand is always shown, like the review rows' wand.
-    if (stage === "publish") {
+    // went. The wand is always shown, like the review rows' wand. Only while
+    // the row has those buttons: Publish is the current stage and not paused.
+    if (stage === "publish" && status === "current" && !isEffectivelyPausedSyncV1(task.folderUri.fsPath, task.progress)) {
       tooltipStr +=
         "\n\nRuns Publish Checks, then the Publish review. \"Fix Linting & Code Errors\" (the wand) fixes what the " +
-        "last Publish Checks reported, and does nothing if they passed or have not run. The separate Run Publish " +
-        "Checks and Review with AI actions are in this row's right-click menu.";
+        "last Publish Checks reported, and does nothing if they passed or have not run. More is in this row's " +
+        "right-click menu, such as View Changes and Release.";
     }
     this.tooltip = new vscode.MarkdownString(tooltipStr, true);
 

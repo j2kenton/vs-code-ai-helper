@@ -66,6 +66,15 @@ void describe("Publish row title and tooltip (RC3 item 7)", () => {
     }
   });
 
+  void it("leaves the buttons' explanation off a Publish row that has no such buttons", () => {
+    const task = makeTask();
+    const paused = { ...task, progress: { ...task.progress, status: "paused" as const } };
+    for (const [row, status] of [[task, "outstanding"], [task, "done"], [paused, "current"]] as const) {
+      const node = new StageNode(row as never, "publish", status, undefined);
+      assert.doesNotMatch((node.tooltip as vscode.MarkdownString).value, /Runs Publish Checks|right-click menu/);
+    }
+  });
+
   void it("adds no Publish-only tooltip text for a non-publish stage", () => {
     const task = makeTask({ passed: false });
     const node = new StageNode(task as never, "impl", "current", undefined);

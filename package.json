@@ -1185,17 +1185,17 @@
         {
           "command": "vs-code-ai-helper.archiveTask",
           "when": "view == vs-code-ai-helper.tasksView && (viewItem =~ /^task-active/ || viewItem =~ /^task-paused/ || viewItem =~ /^task-completed/)",
-          "group": "inline@4"
+          "group": "1_task@4"
         },
         {
           "command": "vs-code-ai-helper.pinTask",
           "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /^task/ && !(viewItem =~ /-pinned$/) && !(viewItem =~ /^task-archived/)",
-          "group": "inline@90"
+          "group": "1_task@3"
         },
         {
           "command": "vs-code-ai-helper.unpinTask",
           "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /^task/ && viewItem =~ /-pinned$/",
-          "group": "inline@90"
+          "group": "1_task@3"
         },
         {
           "command": "vs-code-ai-helper.setStageAsCurrent",
@@ -1295,22 +1295,17 @@
         {
           "command": "vs-code-ai-helper.viewStageChanges",
           "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /^stage-publish-current/ && !(viewItem =~ /-paused/)",
-          "group": "inline@30"
+          "group": "2_changes@1"
         },
         {
           "command": "vs-code-ai-helper.revertStageChanges",
           "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /^stage-publish-current/ && viewItem =~ /-revert-available/ && !(viewItem =~ /-paused/)",
-          "group": "inline@35"
+          "group": "2_changes@2"
         },
         {
           "command": "vs-code-ai-helper.redoStageChanges",
           "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /^stage-publish-current/ && viewItem =~ /-redo-available/ && !(viewItem =~ /-paused/)",
-          "group": "inline@36"
-        },
-        {
-          "command": "vs-code-ai-helper.chatWithStage",
-          "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /^stage-publish-current/ && !(viewItem =~ /-decisionPending/)",
-          "group": "inline@40"
+          "group": "2_changes@2"
         },
         {
           "command": "vs-code-ai-helper.respondToStageDecision",
@@ -1325,7 +1320,7 @@
         {
           "command": "vs-code-ai-helper.release",
           "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /^stage-publish-current/ && !(viewItem =~ /-paused/)",
-          "group": "inline@60"
+          "group": "publish@3"
         },
         {
           "command": "vs-code-ai-helper.markTaskDone",
@@ -1339,8 +1334,13 @@
         },
         {
           "command": "vs-code-ai-helper.chatWithStage",
-          "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /-modelable$/ && !(viewItem =~ /^stage-publish-current/) && !(viewItem =~ /-decisionPending/)",
+          "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /-modelable$/ && !(viewItem =~ /-decisionPending/) && (viewItem =~ /-paused/ || (!(viewItem =~ /review-current/) && !(viewItem =~ /^stage-publish-current/)))",
           "group": "inline@7"
+        },
+        {
+          "command": "vs-code-ai-helper.chatWithStage",
+          "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /-modelable$/ && !(viewItem =~ /-decisionPending/)",
+          "group": "1_chat@1"
         },
         {
           "command": "vs-code-ai-helper.respondToStageDecision",
@@ -1350,17 +1350,17 @@
         {
           "command": "vs-code-ai-helper.viewStageChanges",
           "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /^stage/ && !(viewItem =~ /^stage-publish-current/) && !(viewItem =~ /-paused/)",
-          "group": "inline@8"
+          "group": "2_changes@1"
         },
         {
           "command": "vs-code-ai-helper.revertStageChanges",
           "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /^stage/ && viewItem =~ /-revert-available/ && !(viewItem =~ /^stage-publish-current/) && !(viewItem =~ /-paused/)",
-          "group": "inline@9"
+          "group": "2_changes@2"
         },
         {
           "command": "vs-code-ai-helper.redoStageChanges",
           "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /^stage/ && viewItem =~ /-redo-available/ && !(viewItem =~ /^stage-publish-current/) && !(viewItem =~ /-paused/)",
-          "group": "inline@9"
+          "group": "2_changes@2"
         },
         {
           "command": "vs-code-ai-helper.deleteStageBackup",
@@ -1383,9 +1383,14 @@
           "group": "inline@2"
         },
         {
+          "command": "vs-code-ai-helper.renameTask",
+          "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /^task/",
+          "group": "1_task@1"
+        },
+        {
           "command": "vs-code-ai-helper.renameTaskWithAI",
           "when": "view == vs-code-ai-helper.tasksView && viewItem =~ /^task/",
-          "group": "inline@3"
+          "group": "1_task@2"
         },
         {
           "command": "vs-code-ai-helper.scheduleTaskResume",
